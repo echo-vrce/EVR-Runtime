@@ -26,12 +26,14 @@ constexpr std::uint64_t kMnuMaster = 0xAC360E41E4EDE056ULL;
 constexpr std::uint64_t kPlayCard = 0xa3d3ef315cb999dbULL;
 constexpr std::uint64_t kCreateCard = 0xff5375e5a4dee29dULL;
 constexpr std::uint64_t kJoinCard = 0x097b785350a61c5fULL;
+constexpr std::uint64_t kTutorialsCard = 0xd763e348e835f249ULL;  // the stock third card
 constexpr std::uint64_t kTransformType = evr::Symbol64("CTransformCR");
 
 std::vector<std::uint8_t> g_served;  // the page we serve; stays alive for the game
 std::vector<std::uint8_t> g_table;   // the transform table we serve
 
-// PLAY and JOIN VIA CODE trade places, so the menu reads PLAY, JOIN VIA CODE, TUTORIALS, CREATE GAME.
+// The stock order is JOIN VIA CODE, PLAY, TUTORIALS, CREATE GAME. PLAY trades places with JOIN VIA CODE, then
+// TUTORIALS with CREATE GAME, so the menu reads PLAY, JOIN VIA CODE, CREATE GAME, TUTORIALS.
 bool SwapPlayJoin(const void* original, std::uint64_t size, const void** out, std::uint64_t* outSize, void*) {
   const auto* p = static_cast<const std::uint8_t*>(original);
   std::string why;
@@ -40,10 +42,15 @@ bool SwapPlayJoin(const void* original, std::uint64_t size, const void** out, st
     evr::Log(evr::LogLevel::Warning, "[EVR.MENU] PLAY / JOIN VIA CODE not swapped: %s", why.c_str());
     return false;
   }
+  std::vector<std::uint8_t> moved = evr_menu_slots::SwapPoses(result, kTutorialsCard, kCreateCard, &why);
+  if (why.empty())
+    result = std::move(moved);
+  else
+    evr::Log(evr::LogLevel::Warning, "[EVR.MENU] TUTORIALS / CREATE GAME not swapped: %s", why.c_str());
   g_table = std::move(result);
   *out = g_table.data();
   *outSize = g_table.size();
-  evr::Log(evr::LogLevel::Info, "[EVR.MENU] PLAY and JOIN VIA CODE swapped");
+  evr::Log(evr::LogLevel::Info, "[EVR.MENU] cards placed: PLAY, JOIN VIA CODE, CREATE GAME, TUTORIALS");
   return true;
 }
 

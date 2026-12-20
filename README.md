@@ -96,8 +96,7 @@ cmake -S runtime -B runtime/build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Releas
 cmake --build runtime/build -j8
 ```
 
-builds `runtime/build/evr-runtime.dll`. For the party tablets, configure a separate build directory with
-`-DEVR_PARTY=ON` (for example `runtime/build-party`).
+builds `runtime/build/evr-runtime.dll`, with tablet parties (`src/party`) built in.
 
 ## Testing
 

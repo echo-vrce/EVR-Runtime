@@ -69,8 +69,9 @@ static void Log(const char* fmt, ...) {
 //      (synchronously) just before it asks for the logged-in user, so we ask it for the real app-scoped id, the real
 //      org-scoped id (the OVR-ORG number) and the Oculus username. Nothing else pops Meta's message queue now (pnsovr
 //      pops ours), so we pump it here until both replies arrive or a short timeout passes.
-//   3. a generated identity: a random 16-digit id and "EchoVR-<last 4>", saved to "ovr_user_generated.txt" in the
-//      game's plugins folder so it stays the same across launches and runtime updates. It fills whatever (2) missed.
+//   3. a generated identity, made once per player: a random 16-digit id and a random "EchoVR-XXXXXXXX" name (system
+//      cryptographic generator), saved to %LOCALAPPDATA%\EVR-Runtime\ovr_identity.txt -- per Windows user and outside
+//      the game folder, so it survives reinstalls and updates and a shared game folder never duplicates a player.
 // Resolution runs on the first id query (never from DllMain: it may call into Meta's DLL and write a file).
 // ---------------------------------------------------------------------------
 static const ovrID kUserID = 0x4563686f56525231ull;  // "EchoVRR1": only until resolution has run
@@ -150,43 +151,119 @@ static void LoadIdentity(void) {
   }
 }
 
-static uint64_t SplitMix(uint64_t* s) {
-  uint64_t z = (*s += 0x9E3779B97F4A7C15ull);
-  z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
-  z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
-  return z ^ (z >> 31);
+// Cryptographic random bytes (RtlGenRandom, advapi32's SystemFunction036). Falls back to a timer-seeded mix only if
+// the system generator is somehow unavailable. Never called from DllMain (it may load advapi32).
+typedef BOOLEAN(WINAPI* RtlGenRandomFn)(PVOID, ULONG);
+static void RandomBytes(void* out, ULONG n) {
+  static RtlGenRandomFn gen;
+  if (!gen) {
+    HMODULE adv = LoadLibraryA("advapi32.dll");
+    if (adv) gen = (RtlGenRandomFn)(void*)GetProcAddress(adv, "SystemFunction036");
+  }
+  if (gen && gen(out, n)) return;
+  LARGE_INTEGER qpc;
+  QueryPerformanceCounter(&qpc);
+  uint64_t x = (uint64_t)qpc.QuadPart ^ GetTickCount64() ^ ((uint64_t)GetCurrentProcessId() << 32) ^
+               (uint64_t)(uintptr_t)out;
+  for (ULONG k = 0; k < n; ++k) {
+    x += 0x9E3779B97F4A7C15ull;
+    uint64_t z = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    ((uint8_t*)out)[k] = (uint8_t)(z ^ (z >> 31));
+  }
+  Log("warning: system random generator unavailable; used a timer-seeded fallback");
 }
 
-// The saved generated identity, created on first use.
+// A fresh identity: a 16-digit id (like Meta's) and "EchoVR-" + 8 characters from a 32-letter alphabet without
+// look-alikes (0/O, 1/I): 32^8 = ~1.1e12 names and 9e15 ids, both drawn from the system's cryptographic generator,
+// so two players drawing the same name or id is practically impossible.
+static void NewIdentity(ovrID* id, char* name, size_t n) {
+  static const char kAlphabet[] = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+  uint64_t r;
+  RandomBytes(&r, sizeof r);
+  *id = 1000000000000000ull + r % 9000000000000000ull;
+  uint8_t b[8];
+  RandomBytes(b, sizeof b);
+  char made[16] = "EchoVR-";
+  for (int k = 0; k < 8; ++k) made[7 + k] = kAlphabet[b[k] & 31];
+  made[15] = 0;
+  CopyName(name, n, made);
+}
+
+// The old short generated name ("EchoVR-" + 4 digits): only 10,000 of them, so it is replaced on migration.
+static int IsShortGeneratedName(const char* s) {
+  if (strncmp(s, "EchoVR-", 7) != 0) return 0;
+  for (int k = 7; k < 11; ++k)
+    if (s[k] < '0' || s[k] > '9') return 0;
+  return s[11] == 0;
+}
+
+// Where this player's identity lives: %LOCALAPPDATA%\EVR-Runtime\ovr_identity.txt. Per Windows user and outside the
+// game folder, so it survives reinstalls and runtime updates, and a copied or shared game folder never carries it to
+// another player. Falls back to the game's plugins folder only if LOCALAPPDATA is unavailable.
+static int IdentityPath(char* out, size_t n) {
+  char base[MAX_PATH];
+  DWORD len = GetEnvironmentVariableA("LOCALAPPDATA", base, sizeof base);
+  if (len == 0 || len >= sizeof base) return 0;
+  char dir[MAX_PATH];
+  snprintf(dir, sizeof dir, "%s\\EVR-Runtime", base);
+  CreateDirectoryA(dir, NULL);
+  DWORD a = GetFileAttributesA(dir);
+  if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY)) return 0;
+  snprintf(out, n, "%s\\ovr_identity.txt", dir);
+  return 1;
+}
+
+// Write id/name to path through a temporary file, so a crash mid-write never leaves a half identity.
+static int SaveIdentity(const char* path, ovrID id, const char* name) {
+  char tmp[MAX_PATH + 8];
+  snprintf(tmp, sizeof tmp, "%s.tmp", path);
+  FILE* f = fopen(tmp, "w");
+  if (!f) return 0;
+  int ok = fprintf(f, "id=%llu\nname=%s\n", (unsigned long long)id, name) > 0;
+  ok = (fclose(f) == 0) && ok;
+  if (ok) ok = MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+  if (!ok) DeleteFileA(tmp);
+  return ok;
+}
+
+// This player's saved generated identity, created on first use. A game-folder file from older builds
+// (plugins\ovr_user_generated.txt) is moved over once, keeping its id (so a community server that already linked
+// that id still knows the player) but replacing a short name, and then deleted from the game folder.
 static void GeneratedIdentity(ovrID* id, char* name, size_t n) {
-  char dir[MAX_PATH], path[MAX_PATH];
-  PluginsDir(dir, sizeof dir);
-  snprintf(path, sizeof path, "%sovr_user_generated.txt", dir);
+  char path[MAX_PATH], plugins[MAX_PATH], legacy[MAX_PATH];
+  PluginsDir(plugins, sizeof plugins);
+  snprintf(legacy, sizeof legacy, "%sovr_user_generated.txt", plugins);
+  const int perUser = IdentityPath(path, sizeof path);
+  if (!perUser) snprintf(path, sizeof path, "%s", legacy);
+
   char saved[64] = "";
-  if (ReadUserFile(path, id, saved, sizeof saved)) {
-    if (saved[0]) CopyName(name, n, saved);
+  if (ReadUserFile(path, id, saved, sizeof saved) && saved[0] && !IsShortGeneratedName(saved)) {
+    CopyName(name, n, saved);
     Log("generated user %llu \"%s\" from %s", (unsigned long long)*id, saved, path);
     return;
   }
-  LARGE_INTEGER qpc;
-  QueryPerformanceCounter(&qpc);
-  FILETIME ft;
-  GetSystemTimeAsFileTime(&ft);
-  uint64_t seed = (uint64_t)qpc.QuadPart ^ ((uint64_t)ft.dwHighDateTime << 32 | ft.dwLowDateTime) ^
-                  ((uint64_t)GetCurrentProcessId() << 40) ^ ((uint64_t)GetCurrentThreadId() << 20) ^
-                  GetTickCount64() ^ (uint64_t)(uintptr_t)&seed;
-  for (int i = 0; i < 4; ++i) SplitMix(&seed);
-  *id = 1000000000000000ull + SplitMix(&seed) % 9000000000000000ull;  // 16 digits, like Meta's ids
-  char made[64];
-  snprintf(made, sizeof made, "EchoVR-%04u", (unsigned)(*id % 10000));
-  CopyName(name, n, made);
-  FILE* f = fopen(path, "w");
-  if (f) {
-    fprintf(f, "id=%llu\nname=%s\n", (unsigned long long)*id, made);
-    fclose(f);
+  ovrID newId = 0;
+  char newName[64] = "";
+  NewIdentity(&newId, newName, sizeof newName);
+
+  ovrID keep = 0;
+  char legacyName[64] = "";
+  const char* how = "new";
+  if (*id) {  // our own file, but with an old short name (or none): keep the id, new name
+    keep = *id;
+    how = "renamed";
+  } else if (perUser && ReadUserFile(legacy, &keep, legacyName, sizeof legacyName)) {
+    how = "moved from the game folder";
+  } else {
+    keep = 0;
   }
-  Log("generated new user %llu \"%s\" (%s %s)", (unsigned long long)*id, made, f ? "saved to" : "could not save",
-      path);
+  *id = keep ? keep : newId;
+  CopyName(name, n, newName);
+  const int saveOk = SaveIdentity(path, *id, name);
+  if (saveOk && perUser && strcmp(how, "moved from the game folder") == 0) DeleteFileA(legacy);
+  Log("generated user %llu \"%s\" (%s; %s %s)", (unsigned long long)*id, name, how,
+      saveOk ? "saved to" : "COULD NOT SAVE", path);
 }
 
 // Meta's Platform SDK, as pnsovr loaded it (never this stand-in).

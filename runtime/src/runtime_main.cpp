@@ -28,13 +28,12 @@
 #include "login/unlocks_probe.h"
 #include "menu/create_join.h"
 #include "menu/invite.h"
+#include "menu/regions.h"
 #include "menu/queue.h"
 #include "evr/crashlog.h"
 #include "evr/seh.h"
 #include "combat/combat.h"
-#if EVR_PARTY
 #include "party/party.h"
-#endif
 #include "updates/updates.h"
 
 namespace {
@@ -114,6 +113,16 @@ bool OvrDiagSetting() {
   }
 }
 
+// plugins\config.json "ovr_standin": "always" makes pnsovr use the OVR platform stand-in even when Meta's platform has a
+// signed-in Oculus user (login/ovr_platform.h); "auto" (default) uses Meta's when it has one.
+bool OvrAlwaysStandinSetting() {
+  try {
+    return ReadConfig().value("ovr_standin", std::string("auto")) == "always";
+  } catch (const nlohmann::json::exception&) {
+    return false;
+  }
+}
+
 // plugins\config.json "queue_estimate_scale": test aid for the FIND MATCH bar's unit (default 1).
 int QueueEstimateScaleSetting() {
   try {
@@ -176,9 +185,7 @@ extern "C" __declspec(dllexport) int EvrRuntimeStart(const char* version) {
   if (QueueGateSetting()) evr_queue::Install(QueueEstimateScaleSetting());  // before login: the queue mode is read when login settings arrive
   evr_wording::Install();  // a text filter: before InstallUiText
   evr::InstallUiText();
-#if EVR_PARTY
-  evr_party::Install();  // the Social object and party replies; registers a frame callback (cmake -DEVR_PARTY=ON)
-#endif
+  evr_party::Install();  // the Social object and party replies; registers a frame callback
   evr::InstallFrameHook();
   evr_friends::Install();  // registers its frame and event callbacks
   evr_content::Install(ContentSettings());  // the release's own package sets (after friends: same AddPackage hook)
@@ -190,6 +197,7 @@ extern "C" __declspec(dllexport) int EvrRuntimeStart(const char* version) {
   evr::InstallEventHook();
   evr::InstallActorHooks(logEvents);
   evr_invite::Install(logEvents > 0);
+  evr_regions::Install();  // SERVER REGION shows Atlas's live regions
   // No provider redirect (pnsovr -> pnsdemo): OVR stays active and the real pnsovr provider loads and inits normally.
   // We redirect pnsovr's LibOVRPlatform imports to our stand-in so the delisted app still gets entitlement and a
   // logged-in user, and its sign-in succeeds (login/ovr_platform.h). With "ovr_diag": true, the observe-only RadPlugin
@@ -197,7 +205,7 @@ extern "C" __declspec(dllexport) int EvrRuntimeStart(const char* version) {
   if (OvrDiagSetting())
     evr_ovrdiag::Install(OvrStandupSetting());
   else
-    evr_platform::Install();
+    evr_platform::Install(OvrAlwaysStandinSetting());
   evr_login::Install(version);
   if (logEvents > 0) evr_unlocks_probe::Install();
   evr_cdn::Start();

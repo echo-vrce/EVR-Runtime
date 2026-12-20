@@ -48,6 +48,8 @@ add_executable(evr_tests
   tests/updates/test_updates.cpp
   tests/earlyquit/test_lockout_rules.cpp
   tests/menu/test_wording.cpp
+  tests/menu/test_region_labels.cpp
+  tests/menu/test_guild_row.cpp
   tests/party/test_party_rules.cpp
   tests/content/test_content_sets.cpp
   tests/core/test_seh.cpp src/core/seh_pc.cpp)
@@ -93,19 +95,15 @@ add_library(evr_core STATIC src/core/core_pc.cpp src/core/resources_pc.cpp src/c
 target_include_directories(evr_core PUBLIC include)
 target_link_libraries(evr_core PUBLIC evr_minhook winhttp)
 
-add_library(evr_runtime SHARED src/runtime_main.cpp src/menu/create_join_pc.cpp src/menu/invite_pc.cpp
+add_library(evr_runtime SHARED src/runtime_main.cpp src/menu/create_join_pc.cpp src/menu/invite_pc.cpp src/menu/regions_pc.cpp
   src/friends/friends_install_pc.cpp src/friends/friends_panel_resources.cpp src/friends/friends_panel_pc.cpp
   src/friends/menu_friends_pack.cpp src/friends/menu_friends_profile.cpp src/friends/menu_friends_avatars.cpp
   src/social/social_pc.cpp src/login/login_pc.cpp src/login/ovr_platform_pc.cpp src/login/ovr_diag_pc.cpp
   src/login/unlocks_probe_pc.cpp src/cdn/cdn_pc.cpp src/updates/updates_pc.cpp
   src/earlyquit/lockout_pc.cpp src/menu/wording_pc.cpp src/menu/queue_pc.cpp
   src/content/content_pc.cpp src/cosmetics/cosmetics_pc.cpp)
-# Parties have never run in the game: off by default, so the normal build is the one safe to install.
-option(EVR_PARTY "Build the party code (src/party) into the runtime DLL" OFF)
-if(EVR_PARTY)
-  target_sources(evr_runtime PRIVATE src/party/party_pc.cpp)
-  target_compile_definitions(evr_runtime PRIVATE EVR_PARTY=1)
-endif()
+# Parties (src/party, tablet parties): built into every runtime DLL, stable and beta alike.
+target_sources(evr_runtime PRIVATE src/party/party_pc.cpp)
 # EchoCombat (src/combat): its content pack server, DroneFix, PowerBoost and VeilNet, built in. The sources were
 # MSVC plugins (EchoCombat's nevr-pack branch): compat.h is included first, shim/ stands in for Detours and nEVR's
 # plugin API, and each part's entry points get their own names; combat_pc.cpp starts them.

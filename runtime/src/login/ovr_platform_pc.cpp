@@ -7,6 +7,7 @@
 #include <windows.h>
 
 #include "evr/core.h"
+#include "evr/seh.h"
 
 namespace evr_platform {
 namespace {
@@ -85,6 +86,30 @@ void PatchSlot(void* slot, void* fn) {
   if (!VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old)) return;
   *reinterpret_cast<void**>(slot) = fn;
   VirtualProtect(slot, sizeof(void*), old, &old);
+}
+
+// pnsovr's IAT slot for one LibOVRPlatform64_1.dll import, or null.
+void* FindImportSlot(HMODULE pnsovr, const char* symbol) {
+  auto base = reinterpret_cast<std::uint8_t*>(pnsovr);
+  auto dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
+  if (dos->e_magic != IMAGE_DOS_SIGNATURE) return nullptr;
+  auto nt = reinterpret_cast<IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+  if (nt->Signature != IMAGE_NT_SIGNATURE) return nullptr;
+  const IMAGE_DATA_DIRECTORY& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+  if (dir.VirtualAddress == 0 || dir.Size == 0) return nullptr;
+  for (auto desc = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress); desc->Name != 0; ++desc) {
+    if (!NameIs(reinterpret_cast<const char*>(base + desc->Name), "LibOVRPlatform64_1.dll")) continue;
+    if (desc->OriginalFirstThunk == 0) return nullptr;
+    auto names = reinterpret_cast<IMAGE_THUNK_DATA64*>(base + desc->OriginalFirstThunk);
+    auto iat = reinterpret_cast<IMAGE_THUNK_DATA64*>(base + desc->FirstThunk);
+    for (; names->u1.AddressOfData != 0; ++names, ++iat) {
+      if (names->u1.Ordinal & IMAGE_ORDINAL_FLAG64) continue;
+      auto ibn = reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(base + names->u1.AddressOfData);
+      if (NameIs(reinterpret_cast<const char*>(ibn->Name), symbol)) return &iat->u1.Function;
+    }
+    return nullptr;
+  }
+  return nullptr;
 }
 
 // Walk pnsovr's import directory; for the LibOVRPlatform64_1.dll descriptor, redirect every named import whose symbol
@@ -177,16 +202,80 @@ void PinPopMessage(HMODULE pnsovr, HMODULE helper) {
            static_cast<unsigned>(slot - base));
 }
 
-bool g_done = false;
+// ---------------------------------------------------------------------------
+// Meta's platform or the stand-in: decided once, at pnsovr's first identity call.
+//
+// Meta's Oculus service only serves a user to an echovr.exe it trusts: one launched from the player's installed
+// store copy (<Oculus library>\Software\ready-at-dawn-echo-arena). Anywhere else its signature check fails
+// ("App running from non-trusted source", Oculus Service log) and every user call after it is refused with "Must call
+// get_signature first", which is what made pnsovr refuse login. From the store copy the same exe gets the player's
+// real Oculus account (name, app-scoped and OVR-ORG id), friends and entitlement.
+//
+// So pnsovr is left on Meta's platform until RadPluginMain's first identity call, ovr_GetLoggedInUserID (after Meta's
+// init and the entitlement check, before any user request is sent). That one import slot points at DecideUserId,
+// which asks Meta's real function: a non-zero id keeps Meta's platform for everything (stock path, real identity);
+// zero switches every import (and the ovr_PopMessage pointer) to the stand-in, which supplies its own identity.
+// "ovr_standin": "always" in plugins\config.json skips the decision and uses the stand-in from the start.
+// ---------------------------------------------------------------------------
+using GetIdFn = std::uint64_t (*)();
 
-// Arm the stand-in for a freshly mapped (or already present) pnsovr: redirect imports, pin its dynamically resolved
-// ovr_PopMessage, and pin entitled. The helper is pre-loaded by Install(); from the loader notification we only read
-// g_helper and do VirtualProtect + pointer writes.
+bool g_done = false;
+bool g_alwaysStandin = false;
+HMODULE g_pnsovr = nullptr;
+void* g_idSlot = nullptr;
+volatile LONG g_decided = 0;
+
+void UseStandin(HMODULE pnsovr) {
+  if (g_helper != nullptr && RedirectImports(pnsovr, g_helper) > 0) PinPopMessage(pnsovr, g_helper);
+}
+
+std::uint64_t DecideUserId() {
+  HMODULE meta = GetModuleHandleW(L"LibOVRPlatform64_1.dll");
+  auto real = meta ? reinterpret_cast<GetIdFn>(GetProcAddress(meta, "ovr_GetLoggedInUserID")) : nullptr;
+  if (InterlockedExchange(&g_decided, 1) != 0) {
+    // A second call raced the first decision: answer from whatever the slot points at now.
+    auto now = *reinterpret_cast<GetIdFn volatile*>(g_idSlot);
+    return now != &DecideUserId ? now() : (real ? real() : 0);
+  }
+  std::uint64_t id = 0;
+  if (real != nullptr) {
+    EVR_TRY { id = real(); }
+    EVR_EXCEPT(EXCEPTION_EXECUTE_HANDLER) { id = 0; }
+  }
+  if (id != 0) {
+    PatchSlot(g_idSlot, reinterpret_cast<void*>(real));
+    evr::Log(evr::LogLevel::Info,
+             "[EVR.OVR] Meta's platform has a signed-in Oculus user (app-scoped %llu): using it, not the stand-in",
+             static_cast<unsigned long long>(id));
+    return id;
+  }
+  evr::Log(evr::LogLevel::Info,
+           "[EVR.OVR] Meta's platform has no signed-in user (echovr.exe is not running from the Oculus store install, "
+           "or Oculus is not signed in): switching pnsovr to the stand-in");
+  UseStandin(g_pnsovr);
+  auto standin = g_helper ? reinterpret_cast<GetIdFn>(GetProcAddress(g_helper, "ovr_GetLoggedInUserID")) : nullptr;
+  return standin ? standin() : 0;
+}
+
+// Arm a freshly mapped (or already present) pnsovr: pin entitled, then either the stand-in right away ("always", or
+// when the decision slot cannot be found) or the decision slot. The helper is pre-loaded by Install(); from the
+// loader notification we only read g_helper and do VirtualProtect + pointer writes.
 void ArmPnsovr(HMODULE pnsovr) {
   if (g_done || pnsovr == nullptr) return;
   g_done = true;
-  if (g_helper != nullptr && RedirectImports(pnsovr, g_helper) > 0) PinPopMessage(pnsovr, g_helper);
   ForceEntitled(pnsovr);
+  if (g_helper == nullptr) return;
+  if (!g_alwaysStandin) {
+    g_pnsovr = pnsovr;
+    g_idSlot = FindImportSlot(pnsovr, "ovr_GetLoggedInUserID");
+    if (g_idSlot != nullptr) {
+      PatchSlot(g_idSlot, reinterpret_cast<void*>(&DecideUserId));
+      evr::Log(evr::LogLevel::Info, "[EVR.OVR] pnsovr stays on Meta's platform until its first user query");
+      return;
+    }
+    evr::Log(evr::LogLevel::Warning, "[EVR.OVR] pnsovr ovr_GetLoggedInUserID import not found; using the stand-in");
+  }
+  UseStandin(pnsovr);
 }
 
 // ---------------------------------------------------------------------------
@@ -224,7 +313,8 @@ void CALLBACK OnDll(ULONG reason, const DllNotificationData* data, PVOID) {
 
 }  // namespace
 
-bool Install() {
+bool Install(bool alwaysStandin) {
+  g_alwaysStandin = alwaysStandin;
   using Callback = void(CALLBACK*)(ULONG, const DllNotificationData*, PVOID);
   using Register = LONG(NTAPI*)(ULONG, Callback, PVOID, PVOID*);
   Helper();  // pre-load the stand-in here, in a normal context: never from the loader-lock-held notification below.
