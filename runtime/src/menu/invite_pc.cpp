@@ -352,6 +352,7 @@ void Create(std::string region, std::string expires, std::string guild) {
   out.error = out.ok ? "" : (r.error.empty() ? "unreadable" : r.error);
   Store(out);
   if (out.ok) CopyToClipboard(out.code);
+  evr_regions::NoteCreated();  // the share page opens for a refused create too
   g_repostFrames.store(30);
   evr::Log(out.ok ? evr::LogLevel::Info : evr::LogLevel::Warning,
            "[EVR.INVITE] create guild=%s region=\"%s\" (%s) expires=\"%s\" (%llds) -> %s%s match=%s expires_at=%s "

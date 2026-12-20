@@ -1,6 +1,7 @@
 // menu/regions.h: the CREATE GAME wizard's SERVER REGION picker shows Atlas's live regions (PC).
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 namespace evr_regions {
@@ -18,5 +19,13 @@ std::string CodeForShownRegion();
 
 /// The guild picked in the wizard's GUILD row (Atlas group id), or "" for the main (/set-lobby) guild.
 std::string ChosenGuild();
+
+/// A create was answered (made or refused): the game's SHARE INVITE page puts the AI row's stock texts back, so the GUILD texts are written
+/// again while it settles (only when the row is the GUILD row).
+void NoteCreated();
+
+/// Game-loop thread: sets the text of element `id` of `canvas` (the game's CUICanvasInstance::SetText). `text` must
+/// stay alive while the canvas shows it. False when the setter is not the expected build or the write faulted.
+bool SetCanvasText(void* canvas, std::uint32_t id, const char* text);
 
 }  // namespace evr_regions

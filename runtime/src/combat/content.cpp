@@ -59,6 +59,16 @@ create_a_fn Real_CreateFileA = CreateFileA;
 load_module_fn Real_LoadModule = nullptr;
 bool g_hooked = false;
 volatile bool g_served = false;
+// The hooks go in before the pack's files are hashed (hashing took 2+ s at start-up and lost the race with the game's
+// first data opens: 2026-12-20 18:50 / 20:01, "loaded too late", combat off). While g_pending, an open the pack would
+// serve waits on g_ready (at most kVerifyWaitMs), then gets the pack (verified) or the stock file (refused).
+volatile bool g_pending = false;
+HANDLE g_ready = nullptr;
+constexpr DWORD kVerifyWaitMs = 30000;
+struct Check { std::wstring path; std::string want; std::string label; };
+std::vector<Check> g_checks;                     // pack files: sha256 must match content.json
+struct StockCheck { std::wstring path; std::string stock, pack, pkg; };
+std::vector<StockCheck> g_stock_checks;          // the game's manifests: stock (or already this pack's)
 
 // Filled before the hooks go in, only read afterwards.
 std::map<std::wstring, std::wstring> g_files;   // stock path (full, lower case) -> pack file
@@ -218,11 +228,11 @@ bool LoadPack(const std::wstring &dir) {
         std::string want = item.value().is_string() ? item.value().get<std::string>() : std::string();
         for (char &c : want) c = (char)tolower((unsigned char)c);
         if (!IsPackPath(rel) || !IsHex(want, 64)) { PluginLogError("bad file entry '%s'", rel.c_str()); return false; }
-        std::string got = Sha256(PackFile(dir, rel));
-        if (got != want) {
-            PluginLogError("pack file %s is %s: reinstall EchoCombat", rel.c_str(), got.empty() ? "missing" : "changed");
+        if (GetFileAttributesW(PackFile(dir, rel).c_str()) == INVALID_FILE_ATTRIBUTES) {
+            PluginLogError("pack file %s is missing: reinstall EchoCombat", rel.c_str());
             return false;
         }
+        g_checks.push_back({PackFile(dir, rel), want, rel});   // hashed by VerifyPack, behind the hooks
         files[rel] = want;
     }
 
@@ -243,20 +253,7 @@ bool LoadPack(const std::wstring &dir) {
             return false;
         }
         const std::wstring stock_path = data + L"\\manifests\\" + Widen(pkg);
-        std::string got = Sha256(stock_path);
-        // A game whose data already has this pack's manifest (an install that patched EchoCombat into its own files)
-        // is served the same bytes: the pack's files and the gear match it exactly.
-        const bool applied = got == files[file];
-        if (applied) {
-            PluginLog("the game's manifest %s already is this pack's: serving the pack over it", pkg.c_str());
-        } else if (got != stock) {
-            PluginLogError("the game's manifest %s is %s (sha256 %s), not the one the pack was built from (%s) nor "
-                           "the pack's own: the game runs stock (restore the stock game files, e.g. verify them in "
-                           "the Oculus / Meta app; another mod may have changed them)",
-                           pkg.c_str(), got.empty() ? "missing" : "not stock", got.empty() ? "-" : got.c_str(),
-                           stock.c_str());
-            return false;
-        }
+        g_stock_checks.push_back({stock_path, stock, files[file], pkg});   // checked by VerifyPack
         mapped[Canonical(stock_path)] = PackFile(dir, file);
         g_first_packages.push_back(data + L"\\packages\\" + Widen(pkg) + L"_0");
         auto pit = m.find("packages");
@@ -312,6 +309,46 @@ bool LoadPack(const std::wstring &dir) {
     return true;
 }
 
+// The slow half of LoadPack, run once the hooks are in: every pack file's sha256, and each stock manifest is the one
+// the pack was built from (or already the pack's own: an install that patched EchoCombat into its files is served the
+// same bytes).
+bool VerifyPack() {
+    for (const Check &c : g_checks) {
+        std::string got = Sha256(c.path);
+        if (got != c.want) {
+            PluginLogError("pack file %s is %s: reinstall EchoCombat", c.label.c_str(), got.empty() ? "missing" : "changed");
+            return false;
+        }
+    }
+    for (const StockCheck &m : g_stock_checks) {
+        std::string got = Sha256(m.path);
+        if (got == m.pack) {
+            PluginLog("the game's manifest %s already is this pack's: serving the pack over it", m.pkg.c_str());
+        } else if (got != m.stock) {
+            PluginLogError("the game's manifest %s is %s (sha256 %s), not the one the pack was built from (%s) nor "
+                           "the pack's own: the game runs stock (restore the stock game files, e.g. verify them in "
+                           "the Oculus / Meta app; another mod may have changed them)",
+                           m.pkg.c_str(), got.empty() ? "missing" : "not stock", got.empty() ? "-" : got.c_str(),
+                           m.stock.c_str());
+            return false;
+        }
+    }
+    return true;
+}
+
+// An open the pack would serve, made while the pack is still being checked: wait for the answer.
+bool ServedAfterWait() {
+    if (g_pending && g_ready) {
+        DWORD r = WaitForSingleObject(g_ready, kVerifyWaitMs);
+        if (r != WAIT_OBJECT_0) {
+            static volatile LONG told = 0;
+            if (InterlockedExchange(&told, 1) == 0) PluginLogError("a game file open waited %lu ms for the pack check: served stock", kVerifyWaitMs);
+            return false;
+        }
+    }
+    return g_served;
+}
+
 // The game keeps its packages open from when it reads the manifests: a stock package that
 // can't be opened without sharing means it has, and serving now would mix pack scripts with
 // stock data.
@@ -325,16 +362,20 @@ bool DataAlreadyOpen() {
 }
 
 const std::wstring *PackFor(LPCWSTR name, DWORD access, DWORD disposition) {
-    if (!g_served || disposition != OPEN_EXISTING ||
+    if ((!g_served && !g_pending) || disposition != OPEN_EXISTING ||
         (access & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA | DELETE)))
         return nullptr;
     auto it = g_files.find(Canonical(name));
-    return it == g_files.end() ? nullptr : &it->second;
+    if (it == g_files.end()) return nullptr;
+    return ServedAfterWait() ? &it->second : nullptr;
 }
 
+volatile LONG g_data_seen = 0;
 HANDLE OpenW(LPCWSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disposition, DWORD flags,
              HANDLE tmpl) {
     if (t_in_hook || !name) return Real_CreateFileW(name, access, share, sa, disposition, flags, tmpl);
+    if ((wcsstr(name, L"manifests") || wcsstr(name, L"packages")) && InterlockedIncrement(&g_data_seen) <= 12)
+        PluginLog("game data open seen: %ls (%s)", name, PackFor(name, access, disposition) ? "the pack's" : "stock");
     t_in_hook = true;
     HANDLE h;
     if (const std::wstring *pack = PackFor(name, access, disposition)) {
@@ -358,7 +399,7 @@ HANDLE WINAPI Hooked_CreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSECU
 
 HANDLE WINAPI Hooked_CreateFileA(LPCSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disposition,
                                  DWORD flags, HANDLE tmpl) {
-    if (t_in_hook || !name || !g_served) return Real_CreateFileA(name, access, share, sa, disposition, flags, tmpl);
+    if (t_in_hook || !name || (!g_served && !g_pending)) return Real_CreateFileA(name, access, share, sa, disposition, flags, tmpl);
     wchar_t wide[MAX_PATH * 2];
     if (!MultiByteToWideChar(CP_ACP, 0, name, -1, wide, MAX_PATH * 2))
         return Real_CreateFileA(name, access, share, sa, disposition, flags, tmpl);
@@ -368,7 +409,7 @@ HANDLE WINAPI Hooked_CreateFileA(LPCSTR name, DWORD access, DWORD share, LPSECUR
 
 // The pack's copy of a script the game loads from ...\scripts\<hash>.dll, or nullptr.
 const std::string *ScriptFor(const char *path) {
-    if (!g_served) return nullptr;
+    if (!g_served && !g_pending) return nullptr;
     size_t len = strlen(path);
     if (len < 28) return nullptr;                    // "scripts\" + 16 hex + ".dll"
     const char *name = path + len - 20;
@@ -378,7 +419,8 @@ const std::string *ScriptFor(const char *path) {
     std::string key(name, 20);
     for (char &c : key) c = (char)tolower((unsigned char)c);
     auto it = g_scripts.find(key);
-    return it == g_scripts.end() ? nullptr : &it->second;
+    if (it == g_scripts.end()) return nullptr;
+    return ServedAfterWait() ? &it->second : nullptr;
 }
 
 void *__fastcall Hooked_LoadModule(const char *path, void *arg, int call_main, int reuse) {
@@ -409,19 +451,42 @@ bool Install() {
     const std::wstring dir = PluginRoot() + L"\\content\\" + Widen(kPackId);
     if (!LoadPack(dir)) return false;
     if (DataAlreadyOpen()) {
-        PluginLogError("loaded too late: the game has opened its data already. It must be listed with `early: true` "
-                       "in config.yaml (run install_nevr_local.bat again). The game runs stock");
+        PluginLogError("started too late: the game has opened its data already (the runtime's start was slow). The "
+                       "game runs stock this time; the next launch tries again");
         return false;
     }
     uint8_t *load = (uint8_t *)GetModuleHandleW(nullptr) + kLoadModuleRva;
-    const bool loader_ok = ExeTimestamp() == kLiveBuild && EchoCombatBytesMatch(load, kLoadModuleHead, sizeof(kLoadModuleHead));
+    // EVR-Runtime's map loader (maps/maps.h) starts first and may have put a 5-byte jmp on the loader already: Detours
+    // then hooks the map loader's detour, so both see every script load (ours first, theirs after).
+    const bool chained = load[0] == 0xE9 && EchoCombatBytesMatch(load + 5, kLoadModuleHead + 5, sizeof(kLoadModuleHead) - 5);
+    const bool loader_ok = ExeTimestamp() == kLiveBuild &&
+                           (EchoCombatBytesMatch(load, kLoadModuleHead, sizeof(kLoadModuleHead)) || chained);
+    if (loader_ok && chained) PluginLog("the script loader is already hooked (the map loader): chaining onto it");
     if (!g_scripts.empty() && !loader_ok) {
         PluginLogError("this isn't echovr.exe 631547 (its script loader differs): the game runs stock");
         return false;
     }
     Real_LoadModule = (load_module_fn)load;
+    g_ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!g_ready) { PluginLogError("no event for the pack check: the game runs stock"); return false; }
+    g_pending = true;                                // the hooks hold the pack's files until VerifyPack answers
+    // The game's CreateFileW / CreateFileA are kernel32.dll's exports: hook those. `CreateFileW` written here is this
+    // DLL's own import stub (MinGW), which the game never calls: the pack's manifests and packages were never served
+    // (only its scripts, through the module loader), 2026-12-20.
+    if (HMODULE k32 = GetModuleHandleW(L"kernel32.dll")) {
+        if (auto f = (create_w_fn)GetProcAddress(k32, "CreateFileW")) Real_CreateFileW = f;
+        if (auto f = (create_a_fn)GetProcAddress(k32, "CreateFileA")) Real_CreateFileA = f;
+    }
     DetourTransactionBegin();
     DetourUpdateThread(GetCurrentThread());
+    {
+        HMODULE m = nullptr;
+        wchar_t mn[MAX_PATH] = L"?";
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCWSTR)(void *)Real_CreateFileW, &m);
+        if (m) GetModuleFileNameW(m, mn, MAX_PATH);
+        PluginLog("hooking CreateFileW at %p (%ls)", (void *)Real_CreateFileW, wcsrchr(mn, L'\\') ? wcsrchr(mn, L'\\') + 1 : mn);
+    }
     DetourAttach(&(PVOID &)Real_CreateFileW, (PVOID)Hooked_CreateFileW);
     DetourAttach(&(PVOID &)Real_CreateFileA, (PVOID)Hooked_CreateFileA);
     if (!g_scripts.empty()) DetourAttach(&(PVOID &)Real_LoadModule, (PVOID)Hooked_LoadModule);
@@ -430,11 +495,20 @@ bool Install() {
         PluginLogError("hooking the file opens failed (%ld): the game runs stock", rc);
         Real_CreateFileW = CreateFileW;
         Real_CreateFileA = CreateFileA;
+        g_pending = false;
+        SetEvent(g_ready);
         return false;
     }
     g_hooked = true;
-    g_served = true;
-    PluginLog("serving the EchoCombat pack");
+    const ULONGLONG t0 = GetTickCount64();
+    const bool ok = VerifyPack();
+    g_served = ok;                                   // before g_pending drops: a waiter reads g_served after the event
+    MemoryBarrier();
+    g_pending = false;
+    SetEvent(g_ready);
+    if (!ok) return false;                           // hooks stay in, inert (g_served false): every open goes to stock
+    PluginLog("serving the EchoCombat pack (checked in %llu ms, %ld opens served while checking)",
+              (unsigned long long)(GetTickCount64() - t0), g_file_hits);
     return true;
 }
 

@@ -283,7 +283,10 @@ void PickServer() {
     ReleaseSRWLockExclusive(&g_lock);
 }
 
+volatile LONG g_sends_seen = 0, g_sends_v6 = 0;
 void SawSend(SOCKET s, const sockaddr *to) {
+    InterlockedIncrement(&g_sends_seen);
+    if (to && to->sa_family == AF_INET6) InterlockedIncrement(&g_sends_v6);
     if (!to || to->sa_family != AF_INET) return;
     const sockaddr_in &a = *(const sockaddr_in *)to;
     AcquireSRWLockExclusive(&g_lock);
@@ -318,10 +321,24 @@ bool ServerDest(Dest &out) {
     return ok;
 }
 
+// A packet a client got on socket `s` from `from`: is that the game server it is playing on right now?
+bool FromServer(SOCKET s, const sockaddr_in &from) {
+    Dest d;
+    return ServerDest(d) && d.sock == s && Same(d.addr, from);
+}
+
 extern volatile ULONGLONG g_last_answer;
+bool OverGame();
+void QueueOverGame(uint8_t type, uint32_t id);
 // Only the hello goes to a server that hasn't answered one: everything else (veil, RULES asks,
 // map switch ...) waits for an answer, so a server without EchoCombat never gets those.
+// A server that answered over the game's own connection (OverGame) gets everything that way and
+// nothing raw; the raw packets are only for servers without it.
 void SendToServer(uint8_t type, uint32_t id) {
+    if (OverGame()) {
+        QueueOverGame(type, id);
+        return;
+    }
     Dest d;
     if (!ServerDest(d)) return;
     ULONGLONG a = g_last_answer;
@@ -410,6 +427,10 @@ float *g_rules_total = nullptr;
 constexpr uint32_t RULES_BELOW_PAGE_END = 0x140;
 constexpr uint32_t CLASSIC_SHOWN = 0x11, CLASSIC_REQUESTS = 0x12, CLASSIC_WANT = 0x13;
 constexpr uint32_t STATION_CELLS = 0x14;        // +14..+16: equipment station cells shown per gear type
+// +38..+3A / +3B..+3D: the station's layout per gear type (EchoCombat tools/fix_station_layout.py, on the free bytes
+// the party guns' hook had): the grid moved down by n/8 cell, and a short last row centred (1).
+constexpr uint32_t STATION_Y = 0x38, STATION_CENTRE = 0x3B;
+constexpr int8_t STATION_GUN_Y = 4;               // the guns' grid sat half a cell higher than the other two (5/8 was ~2 px low)
 constexpr uint64_t CLASSIC_ITEMS = 4;           // each gear list's stock items come first
 uint8_t *g_rules = nullptr;                     // the RULES mailbox
 volatile LONG g_classic = 0;                    // server: LOADOUTS (LOADOUT_*)
@@ -539,10 +560,28 @@ constexpr uint32_t WANT_PAUSE = 0x20;           // in +13: a PAUSE ask, bit 0 th
 // it the line carries the hash, "0x33BBF6842DF97A3F", and a "private" search said public:
 // the hosted server refused every map button silently (2026-11-07).
 volatile LONG g_private_match = -1;             // server: -1 unknown, 0 / 1 from the session log
+volatile LONG g_combat_private = 0;             // server: ... and it is a Combat one (SERIES-10 ONLY, LOADOUTS)
 constexpr uint64_t kPrivateGametypes[] = {
     0x33bbf6842df97a3full,   // echo_combat_private
     0x09990965f4db8c03ull,   // echo_arena_private
 };
+constexpr uint64_t kCombatGametypes[] = {
+    0x3d5c3976578a321aull,   // echo_combat
+    0x33bbf6842df97a3full,   // echo_combat_private
+    0x4311cb2c132e9299ull,   // echo_combat_public_ai
+    0x61fc299f53160641ull,   // echo_combat_private_ai
+};
+bool IsCombatGametypeSym(uint64_t sym) {
+    for (uint64_t c : kCombatGametypes)
+        if (sym == c) return true;
+    return false;
+}
+bool IsCombatPrivateGametype(const char *gametype) {
+    if (!gametype) return false;
+    if (gametype[0] == '0' && (gametype[1] == 'x' || gametype[1] == 'X'))
+        return _strtoui64(gametype, nullptr, 16) == 0x33bbf6842df97a3full;
+    return !_stricmp(gametype, "echo_combat_private");
+}
 bool IsPrivateGametype(const char *gametype) {
     if (!gametype) return false;
     if (gametype[0] == '0' && (gametype[1] == 'x' || gametype[1] == 'X')) {
@@ -728,7 +767,9 @@ void InstantCapture() {
         *(volatile float *)g_capture_time = 0.001f;
 }
 
-void Handle(SOCKET s, const Packet &p, const sockaddr_in &from) {
+bool InCombatLevel();
+extern volatile ULONGLONG g_game_answer;
+void Handle(SOCKET s, const Packet &p, const sockaddr_in &from, bool via_game = false) {
     char buf[48];
     if (g_server) {
         Remember(s, from);
@@ -791,7 +832,9 @@ void Handle(SOCKET s, const Packet &p, const sockaddr_in &from) {
                 Log("MAP SWITCH to %s asked by %s", kMapNames[k], Addr(from, buf, sizeof(buf)));
             }
         }
-        if (rule_ask && (p.id & WANT_CHASSIS)) {                        // a podium asks for SERIES-10 ONLY
+        if (rule_ask && (p.id & WANT_CHASSIS) && !g_combat_private) {
+            Log("SERIES-10 ONLY asked by %s: refused (not a Combat private match)", Addr(from, buf, sizeof(buf)));
+        } else if (rule_ask && (p.id & WANT_CHASSIS)) {                 // a podium asks for SERIES-10 ONLY
             LONG want = (LONG)(p.id & 1);
             if (InterlockedExchange(&g_chassis, want) != want) {
                 if (g_rules) g_rules[CHASSIS_SHOWN] = (uint8_t)want;
@@ -800,7 +843,7 @@ void Handle(SOCKET s, const Packet &p, const sockaddr_in &from) {
                 Log("SERIES-10 ONLY %s (asked by %s): told %d client(s)", want ? "on" : "off", Addr(from, buf, sizeof(buf)), n);
             }
         }
-        if (rule_ask && p.id <= LOADOUT_NEW) {                          // a podium asks for LOADOUTS
+        if (rule_ask && p.id <= LOADOUT_NEW && g_combat_private) {      // a podium asks for LOADOUTS (Combat only)
             LONG want = (LONG)p.id;
             if (InterlockedExchange(&g_classic, want) != want) {
                 if (g_rules) g_rules[CLASSIC_SHOWN] = (uint8_t)want;
@@ -819,15 +862,36 @@ void Handle(SOCKET s, const Packet &p, const sockaddr_in &from) {
             LogDebug("%s %08x from %s: %srelayed to %d client(s)", What(p.type), p.id,
                 Addr(from, buf, sizeof(buf)), p.type != 'T' ? "token here, " : "", n);
         }
+    } else if (!via_game && OverGame()) {
+        // The server speaks VeilNet over the game's own (authenticated) connection: raw packets,
+        // which anyone can forge, are not taken any more.
+        static volatile LONG ignored = 0;
+        LONG n = InterlockedIncrement(&ignored);
+        if (n <= 5 || n % 1000 == 0)
+            Log("raw packet '%c' from %s ignored: VeilNet goes over the game connection (%ld so far)",
+                p.type >= 32 && p.type < 127 ? p.type : '?', Addr(from, buf, sizeof(buf)), n);
+    } else if (!via_game && !FromServer(s, from)) {
+        // A client takes VeilNet packets only from the game server it is playing on, on the game's own socket.
+        // (Before 2026-12-20 'K' (drone killed), 'M' (MEDIGUN) and the gear events were taken from anyone who
+        // could reach the game's port.)
+        static volatile LONG dropped = 0;
+        LONG n = InterlockedIncrement(&dropped);
+        if (n <= 5 || n % 1000 == 0)
+            Log("packet '%c' from %s dropped: not this game's server (%ld so far)", p.type >= 32 && p.type < 127 ? p.type : '?',
+                Addr(from, buf, sizeof(buf)), n);
     } else if (p.type == 'A') {
         Dest d;                                          // only the current server's answer counts
-        if (ServerDest(d) && Same(d.addr, from)) {
-            g_last_answer = GetTickCount64();
+        if (via_game || (ServerDest(d) && Same(d.addr, from))) {
+            ULONGLONG now = GetTickCount64();
+            if (via_game && !(g_game_answer && now - g_game_answer < SERVER_TIMEOUT))
+                Log("server answered over the game connection: VeilNet goes that way (no raw packets)");
+            if (via_game) g_game_answer = now;
+            g_last_answer = now;
             g_last_answer_flags = p.id;
         }
     } else if (p.type == 'L') {
         Dest d;
-        if (ServerDest(d) && Same(d.addr, from) && p.id < (uint32_t)MAP_COUNT && g_map_target != (LONG)p.id + 1) {
+        if ((via_game || (ServerDest(d) && Same(d.addr, from))) && p.id < (uint32_t)MAP_COUNT && g_map_target != (LONG)p.id + 1) {
             g_map_target = (LONG)p.id + 1;
             g_map_target_since = GetTickCount64();
             g_map_grey = 1;
@@ -835,7 +899,7 @@ void Handle(SOCKET s, const Packet &p, const sockaddr_in &from) {
         }
     } else if (p.type == 'R') {
         Dest d;
-        if (g_rules_total && ServerDest(d) && Same(d.addr, from) && *(volatile uint32_t *)g_rules_total != p.id) {
+        if (g_rules_total && (via_game || (ServerDest(d) && Same(d.addr, from))) && *(volatile uint32_t *)g_rules_total != p.id) {
             *(volatile uint32_t *)g_rules_total = p.id;
             float t;
             memcpy(&t, &p.id, 4);
@@ -845,8 +909,9 @@ void Handle(SOCKET s, const Packet &p, const sockaddr_in &from) {
         Dest d;
         uint8_t m = (p.id & 3) <= LOADOUT_NEW ? (uint8_t)(p.id & 3) : (uint8_t)LOADOUT_ALL;
         uint8_t c = (uint8_t)(p.id >> 2 & 1);
+        if (c && !InCombatLevel()) c = 0;               // SERIES-10 ONLY is a Combat rule: never shown elsewhere
         uint8_t q = (uint8_t)(p.id >> 8);
-        if (g_rules && ServerDest(d) && Same(d.addr, from)) {
+        if (g_rules && (via_game || (ServerDest(d) && Same(d.addr, from)))) {
             if (g_rules[RATE_SHOWN] != q) {
                 g_rules[RATE_SHOWN] = q;
                 Log("POINT RATE from the server: %d/4", (int)q);
@@ -887,6 +952,144 @@ void Handle(SOCKET s, const Packet &p, const sockaddr_in &from) {
         AddToken(Tokens(p.type));
         LogDebug("%s %08x from the server: token here", What(p.type), p.id);
     }
+}
+
+// --- VeilNet over the game's own connection ------------------------------------------
+// The game's broadcaster carries VeilNet's 16-byte packets as a reliable message of a type
+// of our own (VEILNET_MSG): MAC'd, encrypted, in order, from the server's authenticated peer
+// only. The game has no listener for the type; delivery (0xf80860) is hooked to take it out.
+// Sent with the broadcaster's own send (0xf89af0) under the game's lock (+30h), as the game's
+// CR15NetGame::Broadcast<T> does. A server without it (stock, older EchoRustServer) never
+// answers there: VeilNet then keeps its raw packets. EchoDecomp docs/protocol/broadcaster.md.
+constexpr uint64_t VEILNET_MSG = 0x034856d16f0cb56aull;          // mat_sym("SEchoCombatVeilNet"), EchoRustServer msg::VEILNET
+constexpr uintptr_t BCAST_SEND_RVA = 0xf89af0, BCAST_DELIVER_RVA = 0xf80860;
+constexpr uintptr_t NETGAME_BROADCASTER = 0x28c8, NETGAME_LOCK = 0x30;
+constexpr uint64_t PEER_SELF = 0xfffffffffffffffcull, PEER_ALL_PEERS = 0xfffffffffffffffdull;
+const uint8_t kBcastSendHead[] = {0x48, 0x8b, 0xc4, 0x48, 0x89, 0x58, 0x08, 0x4c, 0x89, 0x48, 0x20, 0x44, 0x89, 0x40, 0x18};
+const uint8_t kBcastDeliverHead[] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x4c, 0x89, 0x44, 0x24, 0x18, 0x55, 0x56, 0x57, 0x41, 0x54};
+using bcast_send_fn = void(__fastcall *)(uint64_t handle, uint64_t type, uint32_t mode, const void *data, uint64_t size,
+                                         const void *extra, uint64_t extra_len, uint64_t dest, uint64_t channel,
+                                         float weight, uint64_t key);
+using bcast_deliver_fn = uint64_t(__fastcall *)(uint64_t imp, uint64_t type, uint64_t user, uint64_t sender,
+                                                uint64_t data, uint64_t size);
+extern volatile uint64_t g_netgame;
+bcast_send_fn g_bcast_send = nullptr;
+bcast_deliver_fn g_real_deliver = nullptr;
+volatile ULONGLONG g_game_answer = 0;            // client: when the server last answered over the game connection
+
+bool OverGame() {
+    ULONGLONG a = g_game_answer;
+    return a && GetTickCount64() - a < SERVER_TIMEOUT;
+}
+
+SRWLOCK g_out_lock = SRWLOCK_INIT;
+Packet g_out[32];
+int g_out_n = 0;
+volatile LONG g_out_waiting = 0;
+
+void QueueOverGame(uint8_t type, uint32_t id) {
+    if (!g_bcast_send) return;
+    AcquireSRWLockExclusive(&g_out_lock);
+    if (g_out_n < 32) g_out[g_out_n++] = { MAGIC, type, {}, id, MAGIC2 };
+    g_out_waiting = g_out_n;
+    ReleaseSRWLockExclusive(&g_out_lock);
+}
+
+// The game's broadcaster handle and its implementation (the object delivery gets).
+uint64_t GameBroadcaster(uint64_t *imp) {
+    uint64_t ng = g_netgame;
+    *imp = 0;
+    if (!ng) return 0;
+    EVR_TRY {
+        uint64_t h = *(volatile uint64_t *)(ng + NETGAME_BROADCASTER);
+        if (h) *imp = *(volatile uint64_t *)h;
+        return *imp ? h : 0;
+    } EVR_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+// On the game's thread (delivery): the queued packets go out to the server. The game's lock is
+// only tried: held elsewhere, they wait for the next delivery.
+void FlushOverGame(uint64_t handle) {
+    if (!g_out_waiting || !g_bcast_send) return;
+    uint64_t ng = g_netgame;
+    if (!ng) return;
+    volatile LONG *lock = nullptr;
+    EVR_TRY {
+        lock = *(volatile LONG *volatile *)(ng + NETGAME_LOCK);
+    } EVR_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
+        return;
+    }
+    if (!lock) return;
+    bool got = false;
+    for (int i = 0; i < 2000 && !got; ++i) got = InterlockedCompareExchange(lock, 1, 0) == 0;
+    if (!got) return;
+    Packet out[32];
+    int n = 0;
+    AcquireSRWLockExclusive(&g_out_lock);
+    n = g_out_n;
+    memcpy(out, g_out, sizeof(Packet) * n);
+    g_out_n = 0;
+    g_out_waiting = 0;
+    ReleaseSRWLockExclusive(&g_out_lock);
+    EVR_TRY {
+        for (int i = 0; i < n; ++i)
+            g_bcast_send(handle, VEILNET_MSG, 0, &out[i], sizeof(Packet), nullptr, 0, PEER_ALL_PEERS, ~0ull, 1.0f, ~0ull);
+    } EVR_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
+        static volatile LONG faults = 0;
+        if (InterlockedIncrement(&faults) <= 3) LogWarning("sending over the game connection faulted");
+    }
+    InterlockedExchange(lock, 0);
+}
+
+uint64_t __fastcall HookedDeliver(uint64_t imp, uint64_t type, uint64_t user, uint64_t sender, uint64_t data, uint64_t size) {
+    if (type == VEILNET_MSG && !g_server) {
+        EVR_TRY {
+            uint64_t ours = 0;
+            uint64_t h = GameBroadcaster(&ours);
+            if (h && imp == ours && sender != PEER_SELF && size == sizeof(Packet) && data) {
+                Packet p;
+                memcpy(&p, (const void *)data, sizeof(p));
+                if (p.magic == MAGIC && p.magic2 == MAGIC2) {
+                    sockaddr_in none = {};
+                    Handle(INVALID_SOCKET, p, none, true);
+                }
+            } else {
+                static volatile LONG dropped = 0;
+                LONG n = InterlockedIncrement(&dropped);
+                if (n <= 5 || n % 1000 == 0)
+                    Log("VeilNet message dropped: %s (%ld so far)",
+                        sender == PEER_SELF ? "our own" : imp != ours ? "another connection's" : "not a VeilNet packet", n);
+            }
+        } EVR_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
+        }
+        return 0;                                    // the game has no listener for it
+    }
+    uint64_t r = g_real_deliver(imp, type, user, sender, data, size);
+    if (g_out_waiting && !g_server) {
+        uint64_t ours = 0;
+        uint64_t h = GameBroadcaster(&ours);
+        if (h && imp == ours) FlushOverGame(h);
+    }
+    return r;
+}
+
+bool HeadOk(uintptr_t rva, const uint8_t *head, size_t n, const char *name);
+bool HookOverGame() {
+    if (!HeadOk(BCAST_SEND_RVA, kBcastSendHead, sizeof(kBcastSendHead), "broadcaster send") ||
+        !HeadOk(BCAST_DELIVER_RVA, kBcastDeliverHead, sizeof(kBcastDeliverHead), "broadcaster delivery"))
+        return false;
+    g_real_deliver = (bcast_deliver_fn)(g_base + BCAST_DELIVER_RVA);
+    DetourTransactionBegin();
+    DetourUpdateThread(GetCurrentThread());
+    DetourAttach(&(PVOID &)g_real_deliver, (PVOID)HookedDeliver);
+    if (DetourTransactionCommit() != NO_ERROR) {
+        g_real_deliver = nullptr;
+        return false;
+    }
+    g_bcast_send = (bcast_send_fn)(g_base + BCAST_SEND_RVA);
+    return true;
 }
 
 // --- the hooks ----------------------------------------------------------------------
@@ -1086,6 +1289,7 @@ void LearnMatchType() {
                     strcpy_s(seen_type, gametype);
                     strcpy_s(seen_session, session);
                     g_private_match = IsPrivateGametype(gametype) ? 1 : 0;
+                    g_combat_private = IsCombatPrivateGametype(gametype) ? 1 : 0;
                     Log("session gametype %s (from nEVR's log, session %s): %s match", gametype,
                         session[0] ? session : "?", g_private_match ? "private" : "public");
                 }
@@ -1795,10 +1999,20 @@ void StationView(uint8_t *list, uint8_t *entries, uint64_t count, uint64_t skip)
             g_station_changed = GetTickCount64();
         }
         if (*row_count != count) { *row_count = count; g_station_changed = GetTickCount64(); }
-        // the station's cells in use for this row (the items and the lock after them), for
-        // tools/fix_station_cells.py: cells past it are moved off the canvas on the next layout
-        if (g_rules && k < 3 && g_rules[STATION_CELLS + k] != (uint8_t)(count + 1)) {
-            g_rules[STATION_CELLS + k] = (uint8_t)(count + 1);
+        // the station's cells in use for this row, for tools/fix_station_cells.py: cells past it are moved off the
+        // canvas on the next layout. The items only: the "next slot" lock after them (its picture is blanked by
+        // gear_icons.py, but its empty box stayed and pushed the grid) goes off the canvas too (2026-12-20).
+        if (g_rules && k < 3) {
+            const bool guns = list == *(uint8_t *volatile *)(g_base + WEAPON_LIST_RVA);
+            const uint8_t y = (uint8_t)(guns ? STATION_GUN_Y : 0);
+            if (g_rules[STATION_Y + k] != y || g_rules[STATION_CENTRE + k] != 1) {
+                g_rules[STATION_Y + k] = y;
+                g_rules[STATION_CENTRE + k] = 1;
+                g_station_changed = GetTickCount64();
+            }
+        }
+        if (g_rules && k < 3 && count && g_rules[STATION_CELLS + k] != (uint8_t)count) {
+            g_rules[STATION_CELLS + k] = (uint8_t)count;
             g_station_changed = GetTickCount64();
         }
         return;
@@ -1912,9 +2126,6 @@ const uint64_t kStockGuns[4] = {SYM_PULSAR, 0x2fd5839e4d605298ull, SYM_COMET, 0x
 const uint64_t kNewGuns[5] = {SYM_PROTOSTAR, 0xc8e8d0b1a883efedull, 0xe32dc7d9d18e4dbeull,
                               0xe32dc7c8d08948b5ull, SYM_MEDIGUN};                                     // magnum smg chain rifle medigun
 
-//: CONFETTI GUN, BUBBLE GUN, MONEY GUN (fix_party_guns.py; PowerBoost.dll holds them as the Pulsar)
-const uint64_t kPartyGuns[3] = {0x58bf8464917ddffeull, 0xcf9247c008baa680ull, 0x1b0ee501760c0660ull};
-
 bool InList(const uint64_t *list, int n, uint64_t item) {
     for (int k = 0; k < n; ++k)
         if (list[k] == item) return true;
@@ -1936,7 +2147,7 @@ uint64_t ClassicSwap(int slot, uint64_t item, const char **what) {
         if (slot == 2 && InList(kNewOrdnances, 3, item)) { if (what) *what = "LOADOUTS CLASSIC -> DETONATOR"; return SYM_DETONATOR; }
         return 0;
     }
-    if (InList(kPartyGuns, 3, item)) return 0;                          // party guns: always allowed
+    // (the party guns -- CONFETTI / BUBBLE / MONEY GUN -- are gone from the release: a saved one is "not a gun" below)
     if (!InList(kStockGuns, 4, item) && !InList(kNewGuns, 5, item)) {   // not a gun (an ordnance picked as one)
         if (what) *what = "not a gun -> PULSAR";
         return SYM_PULSAR;
@@ -2148,16 +2359,39 @@ netflag_fn g_real_net_flag;                      // set once hooked (clients)
 // merge, 2026-11-19: arena private matches got S10).
 bool InCombatLevel() {
     if (!g_netgame) return false;
+    uint64_t gametype = ~0ull, level = 0, session_level = ~0ull;
+    bool read = false;
     EVR_TRY {
+        // The session's own game type and level (client lobby, CR15NetClientLobby *(netgame+40h): +6A0h the game
+        // type CreateSession checks with IsArenaGameType / IsCombatGameType, +6A8h the level; specs/decomp
+        // core-netgame.md, client lobby request). The owner JSON "level" alone was not enough: S10 showed up in Arena
+        // (2026-12-20). Both must say Combat; anything unreadable or unknown is not Combat (fail closed).
+        uint64_t client_lobby = *(uint64_t *)(g_netgame + 0x40);
+        if (client_lobby) {
+            gametype = *(volatile uint64_t *)(client_lobby + 0x6A0);
+            session_level = *(volatile uint64_t *)(client_lobby + 0x6A8);
+        }
         uint64_t lobby = NetLobby(g_netgame);
-        if (!lobby) return false;
-        uint64_t level = 0;
-        ((owner_get_symbol_fn)(g_base + OWNER_GET_SYMBOL_RVA))(lobby, &level, "level", ~0ull);
-        for (uint64_t l : LEVEL_SYM)
-            if (level == l) return true;
+        if (lobby) ((owner_get_symbol_fn)(g_base + OWNER_GET_SYMBOL_RVA))(lobby, &level, "level", ~0ull);
+        read = true;
     } EVR_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
     }
-    return false;
+    bool combat_map = false;
+    for (uint64_t l : LEVEL_SYM)
+        if (level == l) combat_map = true;
+    const bool combat = read && combat_map && IsCombatGametypeSym(gametype);
+    static uint64_t said_type = 0, said_level = 0, said_session_level = 0;
+    static int said_combat = -1;
+    if (gametype != said_type || level != said_level || session_level != said_session_level || (int)combat != said_combat) {
+        said_type = gametype;
+        said_level = level;
+        said_session_level = session_level;
+        said_combat = combat;
+        Log("session: game type %016llx, level %016llx (session %016llx): %s", (unsigned long long)gametype,
+            (unsigned long long)level, (unsigned long long)session_level,
+            combat ? "Combat (SERIES-10 ONLY may apply)" : "not Combat (SERIES-10 ONLY never applies)");
+    }
+    return combat;
 }
 
 int __fastcall HookedNetFlag(uint64_t netgame, uint64_t sym) {
@@ -2214,6 +2448,10 @@ void ApplyChassisRule() {
     if (!combat) {                                   // another level: its chassis are the engine's own
         g_chassis_applied = 0;                       // (the calls kept are the last level's objects)
         g_chassis_call_count = 0;
+        if (g_rules && g_rules[CHASSIS_SHOWN]) {     // a Combat match's rule does not follow the player out
+            g_rules[CHASSIS_SHOWN] = 0;
+            Log("SERIES-10 ONLY: off (left Combat)");
+        }
         return;
     }
     LONG on = ChassisOn() ? 1 : 0;
@@ -2404,6 +2642,18 @@ DWORD WINAPI Tick(LPVOID) {
                 // A server that never answers has no EchoCombat: after HELLO_TRIES unanswered
                 // hellos it gets no more, until the game connects again (another server, or this
                 // one after the game stopped sending to it) or it answers.
+                // Over the game connection: a hello every 2 s while the server answers there (its answers
+                // keep VeilNet on it); unanswered, 5 tries, then one every 30 s.
+                if (g_bcast_send) {
+                    uint64_t imp = 0;
+                    GameBroadcaster(&imp);
+                    static uint64_t hello_imp = 0;
+                    static int game_tries = 0;
+                    if (imp != hello_imp) { hello_imp = imp; game_tries = 0; }
+                    const bool up = OverGame();
+                    if (imp && (up || game_tries < 5 || game_tries % 15 == 0)) QueueOverGame('H', 0);
+                    game_tries = up ? 0 : game_tries + 1;
+                }
                 static sockaddr_in hello_to = {};
                 static int unanswered = 0;
                 constexpr int HELLO_TRIES = 5;
@@ -2415,13 +2665,19 @@ DWORD WINAPI Tick(LPVOID) {
                     ULONGLONG a = g_last_answer;
                     if (!Same(d.addr, hello_to)) { hello_to = d.addr; unanswered = 0; }
                     else if (a && now - a < SERVER_TIMEOUT) unanswered = 0;
-                    if (unanswered < HELLO_TRIES) {
+                    if (unanswered < HELLO_TRIES && !OverGame()) {
                         SendToServer('H', 0);
                         if (++unanswered == HELLO_TRIES && !(a && now - a < SERVER_TIMEOUT)) {
                             char buf[48];
                             Log("server %s never answered: no EchoCombat there, no more hellos", Addr(d.addr, buf, sizeof(buf)));
                         }
                     }
+                }
+                static ULONGLONG sends_logged_at = 0;
+                if (!sends_logged_at || (now - sends_logged_at > 60000 && !ServerDest(d))) {
+                    sends_logged_at = now ? now : 1;
+                    Log("game sends seen so far: %ld (%ld IPv6)%s", g_sends_seen, g_sends_v6,
+                        ServerDest(d) ? "" : ", no server yet");
                 }
                 if (ServerDest(d) && !Same(d.addr, logged_server)) {
                     logged_server = d.addr;
@@ -2527,6 +2783,7 @@ void SawLog(const char *fmt, va_list args) {
         ResetRules();
         EVR_TRY {
             g_private_match = IsPrivateGametype(gametype) ? 1 : 0;
+            g_combat_private = IsCombatPrivateGametype(gametype) ? 1 : 0;
             g_match_from_log = 1;
             Log("session gametype %s: %s match", gametype ? gametype : "?", g_private_match ? "private" : "public");
         } EVR_EXCEPT (EXCEPTION_EXECUTE_HANDLER) {
@@ -2878,6 +3135,22 @@ bool Install(bool server) {
     g_oc = (Shared *)(g_base + OC_TOKEN_RVA);
     g_server = server;
     if (g_server) *(volatile LONG *)(g_base + EQUIP_RVA + 0x14) = 1;   // equip_guard: a client's check only
+    // The game's own sendto / recvfrom are ws2_32.dll's exports: hook those, never this DLL's own import
+    // stubs (a jump through our import table the game never calls).
+    if (HMODULE ws = GetModuleHandleW(L"ws2_32.dll")) {
+        if (auto f = (sendto_fn)GetProcAddress(ws, "sendto")) Real_sendto = f;
+        if (auto f = (recvfrom_fn)GetProcAddress(ws, "recvfrom")) Real_recvfrom = f;
+    }
+    {
+        HMODULE m1 = nullptr, m2 = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)(void *)Real_sendto, &m1);
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)(void *)Real_recvfrom, &m2);
+        wchar_t n1[MAX_PATH] = L"?", n2[MAX_PATH] = L"?";
+        if (m1) GetModuleFileNameW(m1, n1, MAX_PATH);
+        if (m2) GetModuleFileNameW(m2, n2, MAX_PATH);
+        Log("sendto %p (%ls), recvfrom %p (%ls)", (void *)Real_sendto, wcsrchr(n1, L'\\') ? wcsrchr(n1, L'\\') + 1 : n1,
+            (void *)Real_recvfrom, wcsrchr(n2, L'\\') ? wcsrchr(n2, L'\\') + 1 : n2);
+    }
     DetourTransactionBegin();
     DetourUpdateThread(GetCurrentThread());
     DetourAttach(&(PVOID &)Real_sendto, Hooked_sendto);
@@ -2887,6 +3160,8 @@ bool Install(bool server) {
     g_hooked = true;
     Log(g_server ? "server: relaying UMBRAL VEIL over the game's own connection"
                  : "client: UMBRAL VEIL goes over the game's own connection");
+    if (!g_server) Log(HookOverGame() ? "game connection: VeilNet can go over it (EchoRustServer answers there)"
+                                      : "game connection: unexpected echovr.exe build, raw VeilNet packets only");
     if (!g_server) Log(HookApplyItem() ? "SERIES-10 ONLY: LoadAndApplyItem / ApplyItem hooked"
                                        : "SERIES-10 ONLY: unexpected echovr.exe build, chassis not swapped");
     Log(HookDispatch() ? "LOADOUTS / PAUSE: event dispatch hooked"
@@ -2914,6 +3189,7 @@ void Uninstall() {
     for (int i = 0; i < kLogHooks; ++i)
         if (g_real_log[i]) DetourDetach(&(PVOID &)g_real_log[i], (PVOID)kHookedLog[i]);
     if (g_real_dispatch) DetourDetach(&(PVOID &)g_real_dispatch, (PVOID)HookedDispatch);
+    if (g_real_deliver) DetourDetach(&(PVOID &)g_real_deliver, (PVOID)HookedDeliver);
     if (g_real_dce) DetourDetach(&(PVOID &)g_real_dce, (PVOID)HookedDCE);
     if (g_real_dce_inner) DetourDetach(&(PVOID &)g_real_dce_inner, (PVOID)HookedDceInner);
     if (g_real_dce_inner2) DetourDetach(&(PVOID &)g_real_dce_inner2, (PVOID)HookedDceInner2);

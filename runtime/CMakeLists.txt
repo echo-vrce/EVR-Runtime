@@ -50,6 +50,7 @@ add_executable(evr_tests
   tests/menu/test_wording.cpp
   tests/menu/test_region_labels.cpp
   tests/menu/test_guild_row.cpp
+  tests/menu/test_config_list.cpp
   tests/party/test_party_rules.cpp
   tests/content/test_content_sets.cpp
   tests/core/test_seh.cpp src/core/seh_pc.cpp)
@@ -95,7 +96,8 @@ add_library(evr_core STATIC src/core/core_pc.cpp src/core/resources_pc.cpp src/c
 target_include_directories(evr_core PUBLIC include)
 target_link_libraries(evr_core PUBLIC evr_minhook winhttp)
 
-add_library(evr_runtime SHARED src/runtime_main.cpp src/menu/create_join_pc.cpp src/menu/invite_pc.cpp src/menu/regions_pc.cpp
+add_library(evr_runtime SHARED src/runtime_main.cpp src/menu/create_join_pc.cpp src/menu/invite_pc.cpp src/menu/regions_pc.cpp src/menu/config_switch_pc.cpp
+  src/maps/maps_pc.cpp
   src/friends/friends_install_pc.cpp src/friends/friends_panel_resources.cpp src/friends/friends_panel_pc.cpp
   src/friends/menu_friends_pack.cpp src/friends/menu_friends_profile.cpp src/friends/menu_friends_avatars.cpp
   src/social/social_pc.cpp src/login/login_pc.cpp src/login/ovr_platform_pc.cpp src/login/ovr_diag_pc.cpp

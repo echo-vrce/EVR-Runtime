@@ -23,12 +23,14 @@
 #include "menu/wording.h"
 #include "friends/friends_install.h"
 #include "login/login.h"
+#include "maps/maps.h"
 #include "login/ovr_platform.h"
 #include "login/ovr_diag.h"
 #include "login/unlocks_probe.h"
 #include "menu/create_join.h"
 #include "menu/invite.h"
 #include "menu/regions.h"
+#include "menu/config_switch.h"
 #include "menu/queue.h"
 #include "evr/crashlog.h"
 #include "evr/seh.h"
@@ -82,6 +84,14 @@ int LogEventsSetting() {
 bool CombatSetting() {
   try {
     return ReadConfig().value("combat", true);
+  } catch (const nlohmann::json::exception&) {
+    return true;
+  }
+}
+
+bool MapsSetting() {
+  try {
+    return ReadConfig().value("maps", true);
   } catch (const nlohmann::json::exception&) {
     return true;
   }
@@ -165,6 +175,9 @@ extern "C" __declspec(dllexport) int EvrRuntimeStart(const char* version) {
            b.timestamp, b.sizeOfImage);
   evr::InstallCrashLog();  // first: names any later crash in evr-runtime.log
   evr::InstallFaultGuard();  // after the crash log: a fault a guard catches is not logged as a crash
+  // Custom and seasonal levels: first of every patch, since the map loader refuses functions another hook changed.
+  if (MapsSetting()) evr_maps::Start();
+  else evr::Log(evr::LogLevel::Info, "[EVR.MAPS] off (config.json \"maps\": false)");
   const bool server = IsServerLaunch();
   // EchoCombat, on clients and servers alike (a combat server runs its scripts): its content before the game reads
   // its manifests, its gear once the runtime's own hooks are in (combat/combat.h).
@@ -198,6 +211,7 @@ extern "C" __declspec(dllexport) int EvrRuntimeStart(const char* version) {
   evr::InstallActorHooks(logEvents);
   evr_invite::Install(logEvents > 0);
   evr_regions::Install();  // SERVER REGION shows Atlas's live regions
+  evr_config_switch::Install();  // CHANGE LOBBY becomes CHANGE CONFIG
   // No provider redirect (pnsovr -> pnsdemo): OVR stays active and the real pnsovr provider loads and inits normally.
   // We redirect pnsovr's LibOVRPlatform imports to our stand-in so the delisted app still gets entitlement and a
   // logged-in user, and its sign-in succeeds (login/ovr_platform.h). With "ovr_diag": true, the observe-only RadPlugin

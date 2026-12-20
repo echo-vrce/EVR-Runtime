@@ -34,6 +34,7 @@
 #include "evr/frame.h"
 #include "evr/seh.h"
 #include "evr/ui_text.h"
+#include "menu/config_switch.h"
 #include "menu/guild_row.h"
 #include "menu/region_labels.h"
 #include "social/social.h"
@@ -65,6 +66,8 @@ std::vector<std::string> g_written;       // the region labels as written, kRegi
 std::atomic<bool> g_regionTextDirty{false};  // a guild switch changed the regions: rewrite the shown one
 std::atomic<void*> g_rowCanvas{nullptr};  // the row's canvas, as the game last showed or hid it
 std::atomic<bool> g_rowTextDirty{false};  // the frame callback writes the GUILD texts again
+std::atomic<void*> g_shareCanvas{nullptr};  // the SHARE INVITE page's canvas (the type picker's), as last seen
+std::atomic<long long> g_rewriteUntil{0};  // steady ms: keep writing them until then (the summary page after a create)
 std::condition_variable g_wake;
 bool g_wakeFlag = false;  // under g_mutex
 
@@ -311,10 +314,18 @@ bool SetRowText(void* canvas, std::uint32_t id, const char* text) {
 }
 
 // The GUILD row's label and value (the game writes them only for a type with AI).
+long long NowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+std::uint64_t CanvasAsset(void* canvas);
+
 void WriteRowTexts() {
   if (!g_rowTextDirty.exchange(false) || !g_guildRow.load() || g_canvasSetText == nullptr) return;
   void* canvas = g_rowCanvas.load();
   if (canvas == nullptr) return;
+  const bool summary = NowMs() < g_rewriteUntil.load();
   std::string name;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -326,11 +337,32 @@ void WriteRowTexts() {
   kept[1] = name;
   const bool ok = SetRowText(canvas, gr::kLabelElement, kept[0].c_str()) &&
                   SetRowText(canvas, gr::kValueElement, kept[1].c_str());
-  evr::Log(ok ? evr::LogLevel::Info : evr::LogLevel::Warning, "[EVR.REGIONS] GUILD row shows %s%s", name.c_str(),
-           ok ? "" : " (write failed)");
+  // After a create: the SHARE INVITE page's 4th row too (the pointer checked: a canvas of a reloaded menu is gone).
+  if (summary) {
+    void* share = g_shareCanvas.load();
+    if (share != nullptr && CanvasAsset(share) == gr::kPickerCanvas) {
+      SetRowText(share, gr::kShareLabelElement, kept[0].c_str());
+      SetRowText(share, gr::kShareValueElement, kept[1].c_str());
+    }
+  }
+  static std::string logged;
+  if (!ok || name != logged) {
+    evr::Log(ok ? evr::LogLevel::Info : evr::LogLevel::Warning, "[EVR.REGIONS] GUILD row shows %s%s", name.c_str(),
+             ok ? "" : " (write failed)");
+    logged = ok ? name : std::string();
+  }
 }
 
+
 void Frame() {
+  // After a create the game moves to its summary page and puts the AI row's stock texts back on the same canvas
+  // (through no setter hooked here): write the GUILD texts again, every 100 ms, while that page settles.
+  static long long lastRewrite = 0;
+  const long long now = NowMs();
+  if (now < g_rewriteUntil.load() && now - lastRewrite >= 100) {
+    lastRewrite = now;
+    g_rowTextDirty.store(true);
+  }
   WriteRowTexts();
   if (!g_hasPending.load()) return;
   std::lock_guard<std::mutex> lock(g_mutex);
@@ -390,6 +422,7 @@ bool IsRowElement(void* canvas, std::uint32_t id) {
 
 // The game hides the AI row for a type with no AI: it stays shown, as the GUILD row.
 void ElementVisibleHook(void* canvas, std::uint32_t id, int on) {
+  if (canvas != nullptr) evr_config_switch::OnElementVisible(canvas, CanvasAsset(canvas), id, on);
   if ((id == gr::kLeftArrowHover || id == gr::kRightArrowHover) && g_guildRow.load() && canvas == g_rowCanvas.load()) {
     // The arrow's hover sprite: shown again while it is shown is a click (the game ignores the row's clicks here).
     static std::atomic<bool> hovered[2];
@@ -409,6 +442,7 @@ void ElementVisibleHook(void* canvas, std::uint32_t id, int on) {
   if (IsRowElement(canvas, id)) {
     const bool guildRow = on == 0;
     if (id != gr::kPickerElement) g_rowCanvas.store(canvas);
+    else g_shareCanvas.store(canvas);
     if (g_guildRow.exchange(guildRow) != guildRow) {
       evr::Log(evr::LogLevel::Info, "[EVR.REGIONS] wizard row: %s", guildRow ? "GUILD" : "AI DIFFICULTY");
       Wake();
@@ -455,6 +489,14 @@ std::string CodeForShownRegion() {
   if (key < 0 || g_written.empty()) return {};
   const auto it = g_codes.find(Squash(g_written[static_cast<std::size_t>(key) % g_written.size()]));
   return it == g_codes.end() ? std::string() : it->second;
+}
+
+bool SetCanvasText(void* canvas, std::uint32_t id, const char* text) {
+  return canvas != nullptr && text != nullptr && g_canvasSetText != nullptr && SetRowText(canvas, id, text);
+}
+
+void NoteCreated() {
+  if (g_guildRow.load()) g_rewriteUntil.store(NowMs() + 3000);
 }
 
 std::string ChosenGuild() {

@@ -43,6 +43,11 @@ inline constexpr std::uint32_t kLeftArrowHover = 55;   // the arrows' hover spri
 inline constexpr std::uint32_t kRightArrowHover = 59;
 inline constexpr std::uint32_t kRegionValueElement = 28;  // SERVER REGION's value text
 
+// The SHARE INVITE page after a create is the picker canvas: its 4th row's label and value texts. The game fills
+// them with AI DIFFICULTY / BEGINNER for a lobby too.
+inline constexpr std::uint32_t kShareLabelElement = 23;
+inline constexpr std::uint32_t kShareValueElement = 24;
+
 struct Guild {
   std::string id;
   std::string name;

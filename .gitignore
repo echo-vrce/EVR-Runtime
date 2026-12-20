@@ -12,3 +12,6 @@
 # PC Oculus Platform stand-in build artifact
 runtime/ovrplatform/LibOVRPlatform64_1.dll
 /dev
+
+# local scratch (listening tests, captures)
+/_local/
