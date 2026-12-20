@@ -29,6 +29,7 @@ struct Frame {
   alignas(16) CONTEXT ctx;
   Frame* prev = nullptr;
   volatile DWORD code = 0;
+  void* volatile addr = nullptr;  // the faulting instruction's address (ExceptionAddress), for logging
   volatile bool faulted = false;
   bool armed = false;
 
@@ -51,3 +52,4 @@ struct Frame {
 #define EVR_TRY if (::evr::seh::Frame evr_seh_frame_; evr_seh_capture(&evr_seh_frame_.ctx), evr_seh_frame_.Enter())
 #define EVR_EXCEPT(filter) else if (evr_seh_frame_.Accept(static_cast<long>(filter)); true)
 #define EVR_EXCEPTION_CODE() (evr_seh_frame_.code)
+#define EVR_EXCEPTION_ADDR() (evr_seh_frame_.addr)

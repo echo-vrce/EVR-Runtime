@@ -96,7 +96,7 @@ target_link_libraries(evr_core PUBLIC evr_minhook winhttp)
 add_library(evr_runtime SHARED src/runtime_main.cpp src/menu/create_join_pc.cpp src/menu/invite_pc.cpp
   src/friends/friends_install_pc.cpp src/friends/friends_panel_resources.cpp src/friends/friends_panel_pc.cpp
   src/friends/menu_friends_pack.cpp src/friends/menu_friends_profile.cpp src/friends/menu_friends_avatars.cpp
-  src/social/social_pc.cpp src/login/login_pc.cpp
+  src/social/social_pc.cpp src/login/login_pc.cpp src/login/ovr_platform_pc.cpp src/login/ovr_diag_pc.cpp
   src/login/unlocks_probe_pc.cpp src/cdn/cdn_pc.cpp src/updates/updates_pc.cpp
   src/earlyquit/lockout_pc.cpp src/menu/wording_pc.cpp src/menu/queue_pc.cpp
   src/content/content_pc.cpp src/cosmetics/cosmetics_pc.cpp)

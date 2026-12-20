@@ -8,3 +8,7 @@
 
 # local tooling / scratch (holds the revault MCP bearer token)
 .mcp.json
+
+# PC Oculus Platform stand-in build artifact
+runtime/ovrplatform/LibOVRPlatform64_1.dll
+/dev

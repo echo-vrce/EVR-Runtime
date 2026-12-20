@@ -52,6 +52,7 @@ LONG CALLBACK OnFault(EXCEPTION_POINTERS* info) {
   TlsSetValue(slot, f->prev);
   f->armed = false;
   f->code = code;
+  f->addr = info->ExceptionRecord->ExceptionAddress;
   f->faulted = true;
   const DWORD flags = info->ContextRecord->ContextFlags;
   *info->ContextRecord = f->ctx;

@@ -23,6 +23,8 @@
 #include "menu/wording.h"
 #include "friends/friends_install.h"
 #include "login/login.h"
+#include "login/ovr_platform.h"
+#include "login/ovr_diag.h"
 #include "login/unlocks_probe.h"
 #include "menu/create_join.h"
 #include "menu/invite.h"
@@ -89,6 +91,24 @@ bool CombatSetting() {
 bool QueueGateSetting() {
   try {
     return ReadConfig().value("queue_gate", false);
+  } catch (const nlohmann::json::exception&) {
+    return false;
+  }
+}
+
+// plugins\config.json "ovr_diag": true installs the pnsovr RadPlugin instrumentation (login/ovr_diag.h) in place of
+// the entitlement hook, to diagnose the OVR provider standup. "ovr_standup": true additionally drives pnsovr's
+// RadPlugin setup (implies ovr_diag). Both off by default.
+bool OvrStandupSetting() {
+  try {
+    return ReadConfig().value("ovr_standup", false);
+  } catch (const nlohmann::json::exception&) {
+    return false;
+  }
+}
+bool OvrDiagSetting() {
+  try {
+    return ReadConfig().value("ovr_diag", false) || OvrStandupSetting();
   } catch (const nlohmann::json::exception&) {
     return false;
   }
@@ -170,8 +190,14 @@ extern "C" __declspec(dllexport) int EvrRuntimeStart(const char* version) {
   evr::InstallEventHook();
   evr::InstallActorHooks(logEvents);
   evr_invite::Install(logEvents > 0);
-  // No provider redirect (pnsovr -> pnsdemo): nEVR signs the player in (echovrce.com/device) and the runtime runs on
-  // top of it, using nEVR's token for friends and parties (social/social_pc.cpp).
+  // No provider redirect (pnsovr -> pnsdemo): OVR stays active and the real pnsovr provider loads and inits normally.
+  // We redirect pnsovr's LibOVRPlatform imports to our stand-in so the delisted app still gets entitlement and a
+  // logged-in user, and its sign-in succeeds (login/ovr_platform.h). With "ovr_diag": true, the observe-only RadPlugin
+  // instrumentation (login/ovr_diag.h) takes that hook's place.
+  if (OvrDiagSetting())
+    evr_ovrdiag::Install(OvrStandupSetting());
+  else
+    evr_platform::Install();
   evr_login::Install(version);
   if (logEvents > 0) evr_unlocks_probe::Install();
   evr_cdn::Start();
