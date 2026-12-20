@@ -74,7 +74,8 @@ VEIL, CIRCUIT BREAKER (was NEUTRON), TRANSLOCATOR, OVERCHARGE, MEDIGUN) and the 
   a Combat game type AND the level a Combat map; fails closed), client packets accepted only from the server
   (`FromServer`), SERIES-10 ONLY and LOADOUTS only in Combat private matches (never Arena).
 - Server side is done: EchoRustServer `src/engine/veilnet.rs`, `session.rs`, `mod.rs`, `msg.rs` (`VEILNET`), in both
-  `EchoRustServer` and the `EchoRustServer-arena` worktree (the live servers run the arena build). Not committed there.
+  `EchoRustServer` (branch `suhtm-tests`) and `xmas-season` (the live servers run that build), both pushed to
+  heisthecat31/Echo-RS. EchoCombat: `nevr-pack` (builds the pack) and `main`, pushed.
 
 **c. PowerBoost, DroneFix** (`powerboost.cpp`, `dronefix.cpp`): OVERCHARGE, MEDIGUN, the drone (health, model, fx),
 CIRCUIT BREAKER's effects on the follow update, Wine clock fix (servers only). Party guns are REMOVED from the release
