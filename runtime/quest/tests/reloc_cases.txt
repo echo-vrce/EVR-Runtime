@@ -1,0 +1,51 @@
+# Relocator test vectors. One case per line: name|A|T|O|input|expected
+#   A = address of the input instruction, T = the address it refers to, O = where the copy is emitted.
+#   input and expected are GNU as source (';' separates lines); gen_vectors.sh assembles the input at A and the
+#   expected sequence at O with `ld --defsym T=<T> -Ttext=<addr>`, so both encodings come from the assembler+linker.
+# Edges: B/BL imm26 = [-2^27, 2^27-4]; B.cond/CBZ/LDR literal imm19 = [-2^20, 2^20-4]; TBZ imm14 = [-2^15, 2^15-4];
+#        ADR imm21 = [-2^20, 2^20-1]; ADRP pages = [-2^32, 2^32-4096].
+b_fwd_edge_near|0x40000000|0x47fffffc|0x40000000|b T|b T
+b_fwd_edge_far|0x40000000|0x47fffffc|0x3ffffffc|b T|ldr x17, 1f;ret x17;1: .quad T
+b_back_edge_near|0x40000000|0x38000000|0x40000000|b T|b T
+b_back_edge_far|0x40000000|0x38000000|0x40000004|b T|ldr x17, 1f;ret x17;1: .quad T
+b_moved_near|0x40000000|0x40000400|0x40100000|b T|b T
+bl_near|0x40000000|0x40000100|0x40002000|bl T|bl T
+bl_far|0x40000000|0x47fffffc|0x3ffffffc|bl T|ldr x17, 1f;adr x30, 2f;ret x17;1: .quad T;2:
+bcond_fwd_edge_near|0x40000000|0x400ffffc|0x40000000|b.eq T|b.eq T
+bcond_fwd_edge_far|0x40000000|0x400ffffc|0x3ffffffc|b.eq T|b.ne 2f;ldr x17, 1f;ret x17;1: .quad T;2:
+bcond_back_edge_near|0x40000000|0x3ff00000|0x40000000|b.lt T|b.lt T
+bcond_back_edge_far|0x40000000|0x3ff00000|0x40000004|b.hi T|b.ls 2f;ldr x17, 1f;ret x17;1: .quad T;2:
+bcond_al_far|0x40000000|0x40000100|0x50000000|b.al T|ldr x17, 1f;ret x17;1: .quad T
+cbz_x_edge_near|0x40000000|0x400ffffc|0x40000000|cbz x3, T|cbz x3, T
+cbz_x_far|0x40000000|0x400ffffc|0x3ffffffc|cbz x3, T|cbnz x3, 2f;ldr x17, 1f;ret x17;1: .quad T;2:
+cbnz_w_back_near|0x40000000|0x3ff00000|0x40000000|cbnz w2, T|cbnz w2, T
+cbnz_w_back_far|0x40000000|0x3ff00000|0x40000004|cbnz w2, T|cbz w2, 2f;ldr x17, 1f;ret x17;1: .quad T;2:
+tbz_fwd_edge_near|0x40000000|0x40007ffc|0x40000000|tbz w5, #3, T|tbz w5, #3, T
+tbz_fwd_edge_far|0x40000000|0x40007ffc|0x3ffffffc|tbz w5, #3, T|tbnz w5, #3, 2f;ldr x17, 1f;ret x17;1: .quad T;2:
+tbnz_b40_back_near|0x40000000|0x3fff8000|0x40000000|tbnz x9, #40, T|tbnz x9, #40, T
+tbnz_b40_back_far|0x40000000|0x3fff8000|0x40000004|tbnz x9, #40, T|tbz x9, #40, 2f;ldr x17, 1f;ret x17;1: .quad T;2:
+adr_fwd_edge_near|0x40000000|0x400fffff|0x40000000|adr x4, T|adr x4, T
+adr_fwd_edge_far|0x40000000|0x400fffff|0x3ffffffc|adr x4, T|ldr x4, 1f;b 2f;1: .quad T;2:
+adr_back_edge_near|0x40000000|0x3ff00000|0x40000000|adr x0, T|adr x0, T
+adr_back_far|0x40000000|0x3ff00000|0x40000004|adr x0, T|ldr x0, 1f;b 2f;1: .quad T;2:
+adrp_near|0x40000000|0x52345000|0x40001000|adrp x6, T|adrp x6, T
+adrp_fwd_edge_near|0x40000000|0x13ffff000|0x40000000|adrp x6, T|adrp x6, T
+adrp_fwd_edge_far|0x40000000|0x13ffff000|0x3ffff000|adrp x6, T|ldr x6, 1f;b 2f;1: .quad T;2:
+adrp_back_edge_near|0x140000000|0x40000000|0x140000ffc|adrp x1, T|adrp x1, T
+adrp_back_edge_far|0x140000000|0x40000000|0x140001000|adrp x1, T|ldr x1, 1f;b 2f;1: .quad T;2:
+ldr_w_edge_near|0x40000000|0x400ffffc|0x40000000|ldr w7, T|ldr w7, T
+ldr_w_far|0x40000000|0x400ffffc|0x3ffffffc|ldr w7, T|ldr x7, 1f;b 2f;1: .quad T;2: ldr w7, [x7]
+ldr_x_back_edge_near|0x40000000|0x3ff00000|0x40000000|ldr x8, T|ldr x8, T
+ldr_x_far|0x40000000|0x3ff00000|0x40000004|ldr x8, T|ldr x8, 1f;b 2f;1: .quad T;2: ldr x8, [x8]
+ldrsw_far|0x40000000|0x40000100|0x50000000|ldrsw x10, T|ldr x10, 1f;b 2f;1: .quad T;2: ldrsw x10, [x10]
+ldr_s_far|0x40000000|0x40000100|0x50000000|ldr s1, T|ldr x17, 1f;b 2f;1: .quad T;2: ldr s1, [x17]
+ldr_d_far|0x40000000|0x40000100|0x50000000|ldr d2, T|ldr x17, 1f;b 2f;1: .quad T;2: ldr d2, [x17]
+ldr_q_far|0x40000000|0x40000100|0x50000000|ldr q31, T|ldr x17, 1f;b 2f;1: .quad T;2: ldr q31, [x17]
+ldr_q_edge_near|0x40000000|0x400ffffc|0x40000000|ldr q3, T|ldr q3, T
+prfm_near|0x40000000|0x40000100|0x40000200|prfm pldl1keep, T|prfm pldl1keep, T
+prfm_far|0x40000000|0x40000100|0x50000000|prfm pldl1keep, T|nop
+plain_stp|0x40000000|0x0|0x50000000|stp x29, x30, [sp, #-16]!|stp x29, x30, [sp, #-16]!
+plain_paciasp|0x40000000|0x0|0x50000000|paciasp|paciasp
+plain_ret|0x40000000|0x0|0x50000000|ret|ret
+plain_blr|0x40000000|0x0|0x50000000|blr x3|blr x3
+plain_ldr_sp|0x40000000|0x0|0x50000000|ldr x0, [sp, #8]|ldr x0, [sp, #8]

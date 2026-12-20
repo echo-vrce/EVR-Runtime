@@ -1,0 +1,333 @@
+// The Quest party object against a STAND-IN of the game (no libr15, no network): a fake CJson, a fake login
+// connection that records what SClientData::Send would carry, fake game callbacks, and a stand-in for the friends
+// folder's roster (evr_social::Friends). Slots are called through the vtable the way the game calls them (x0 = the
+// object), with the Quest signatures (ids returned in x0).
+#include <gtest/gtest.h>
+
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "features/party/party_object.h"
+#include "party/party_rules.h"
+#include "social/social.h"
+
+using namespace evr::quest::party;
+using namespace evr_party;
+
+// ---- stand-in for features/friends (social.h's roster) ----
+namespace evr_social {
+static Roster g_roster;
+std::uint32_t Roster::Online() const {
+    std::uint32_t n = 0;
+    for (const Friend& f : friends_) n += f.online ? 1 : 0;
+    return n;
+}
+bool Roster::IdAt(std::uint32_t row, std::uint64_t* id) const {
+    if (row >= Count()) return false;
+    *id = friends_[row].id;
+    return true;
+}
+const Friend* Roster::Find(std::uint64_t id) const {
+    for (const Friend& f : friends_)
+        if (f.id == id) return &f;
+    return nullptr;
+}
+const Roster& Friends() { return g_roster; }
+static int g_refreshes = 0;
+void RefreshSoon() { ++g_refreshes; }
+}  // namespace evr_social
+
+namespace {
+
+constexpr std::uint64_t kMe = 123456789012345678ULL;
+constexpr std::uint64_t kParty = 0x1122334455667788ULL;
+constexpr std::uint64_t kAliceKey = 0xa11ce;  // the roster's Symbol64 key for a friend
+constexpr std::uint64_t kPeer = 7;
+
+// fake CJson: word 0 points to a heap std::string holding the text
+std::string* Text(void* json) {
+    std::string* s;
+    std::memcpy(&s, json, 8);
+    return s;
+}
+std::uint32_t FakeDecode(void* json, const char* text, std::uint64_t n) {
+    std::string* s = Text(json);
+    if (!s) {
+        s = new std::string;
+        std::memcpy(json, &s, 8);
+    }
+    s->assign(text, n);
+    return 0;
+}
+void FakeReset(void* json) {
+    if (std::string* s = Text(json)) s->clear();
+}
+std::uint32_t FakeEncode(const void* json, char* buf, std::uint64_t* size, std::uint32_t, const char*) {
+    std::string* s;
+    std::memcpy(&s, json, 8);
+    const std::string t = s && !s->empty() ? *s : "{}";
+    if (t.size() > *size) return 1;
+    std::memcpy(buf, t.data(), t.size());
+    *size = t.size();
+    return 0;
+}
+
+struct Sent {
+    void* broadcaster;
+    std::uint64_t peer, symbol;
+    std::vector<std::uint8_t> bytes;
+};
+std::vector<Sent> g_sent;
+int g_broadcasterKnown = 1;
+std::uint8_t g_broadcaster[64];
+bool FakeSend(void* b, std::uint64_t peer, std::uint64_t symbol, const void* item, std::uint64_t n) {
+    if (!g_broadcasterKnown || b != g_broadcaster) return false;
+    const auto* p = static_cast<const std::uint8_t*>(item);
+    g_sent.push_back({b, peer, symbol, std::vector<std::uint8_t>(p, p + n)});
+    return true;
+}
+bool g_gameCode = true;
+bool FakeIsGameCode(const void*) { return g_gameCode; }
+std::uint64_t g_self = kMe;
+std::uint64_t FakeSelf() { return g_self; }
+
+// fake game callbacks: delegate {instance, method[16], proxy}
+std::vector<std::pair<int, std::uint32_t>> g_calls;
+void Proxy0(void* inst, void*) { g_calls.push_back({static_cast<int>(reinterpret_cast<std::uintptr_t>(inst)), 0}); }
+void ProxyU32(void* inst, void*, std::uint32_t v) {
+    g_calls.push_back({static_cast<int>(reinterpret_cast<std::uintptr_t>(inst)), v});
+}
+std::uint64_t ProxyGate(void*, void*) { return 1; }
+
+alignas(16) std::uint8_t g_callbacks[15 * 0x20];
+void MakeCallbacks() {
+    std::memset(g_callbacks, 0, sizeof(g_callbacks));
+    for (int i = 0; i < 15; ++i) {
+        void* inst = reinterpret_cast<void*>(static_cast<std::uintptr_t>(100 + i));
+        void* fn = i == 7 ? reinterpret_cast<void*>(&ProxyGate)
+                          : (i == 2 || i == 9 || i == 10 || i == 14) ? reinterpret_cast<void*>(&ProxyU32)
+                                                                       : reinterpret_cast<void*>(&Proxy0);
+        if (i == 11) fn = nullptr;  // MemberLeft takes (id, name): not exercised here
+        std::memcpy(g_callbacks + 0x20 * i, &inst, 8);
+        std::memcpy(g_callbacks + 0x20 * i + 0x18, &fn, 8);
+    }
+}
+
+template <typename F>
+F Slot(std::size_t i) {
+    return reinterpret_cast<F>(Vtable()[i]);
+}
+
+void Fresh() {
+    GameOps ops;
+    ops.jsonDecode = FakeDecode;
+    ops.jsonReset = FakeReset;
+    ops.jsonEncode = FakeEncode;
+    ops.sendToPeer = FakeSend;
+    ops.isGameCode = FakeIsGameCode;
+    ops.selfId = FakeSelf;
+    g_sent.clear();
+    g_calls.clear();
+    g_broadcasterKnown = 1;
+    g_gameCode = true;
+    g_self = kMe;
+    evr_social::g_roster.friends_.clear();
+    evr_social::Friend alice;
+    alice.id = kAliceKey;
+    alice.userId = "alice-user";
+    alice.name = "Test Alpha";
+    alice.online = true;
+    evr_social::g_roster.friends_.push_back(alice);
+    Build(ops);
+    MakeCallbacks();
+    void* obj = Object();
+    Slot<std::uint64_t (*)(void*, std::uint32_t, const void*)>(9)(obj, 8, g_callbacks);  // Initialize
+    Slot<void (*)(void*, std::uint32_t)>(15)(obj, 0);                                      // SetLocalUser(0)
+}
+
+std::vector<std::uint8_t> Two(std::uint64_t a, std::uint64_t b) {
+    std::vector<std::uint8_t> v;
+    Append64(v, a);
+    Append64(v, b);
+    return v;
+}
+
+void Login() { Dispatch(g_broadcaster, kLoginSuccess, kPeer, nullptr, 0); }
+void Update() { Slot<void (*)(void*, const void*)>(14)(Object(), nullptr); }
+
+}  // namespace
+
+TEST(PartyObject, VtableHasTheQuestSlotsAndGuards) {
+    Fresh();
+    void* vptr;
+    std::memcpy(&vptr, Object(), 8);
+    EXPECT_EQ(vptr, static_cast<const void*>(Vtable()));
+    for (std::size_t i = 0; i < kQuestSlots + 10; ++i) EXPECT_NE(Vtable()[i], nullptr) << i;
+    // A guard slot past the table answers 0 instead of running off the end.
+    EXPECT_EQ(Slot<std::uint64_t (*)(void*)>(kQuestSlots)(Object()), 0u);
+}
+
+TEST(PartyObject, AccessorKeepsTheStockObject) {
+    Fresh();
+    int stock = 0;
+    EXPECT_EQ(Accessor(&stock), &stock);
+    EXPECT_EQ(Accessor(nullptr), Object());
+}
+
+// Lane Y2's pick (design (a)), the three accessor branches (lane B10). kStockVptr stands in for libpnsovr base +
+// 0x6a1478; a fake stock object is 0xbb0 bytes whose word 0 is its vptr.
+constexpr std::uint64_t kStockVptr = 0x7a00000000ULL + 0x6a1478;
+TEST(PartyObject, AccessorReplacesTheStockCNSOVRSocial) {
+    Fresh();
+    SetStockSocialVptr(kStockVptr);
+    alignas(16) static std::uint8_t stock[0xbb0] = {};
+    std::memcpy(stock, &kStockVptr, 8);
+    EXPECT_EQ(Accessor(stock), Object());
+    std::uint64_t still = 0;
+    std::memcpy(&still, stock, 8);
+    EXPECT_EQ(still, kStockVptr);  // nothing written into the stock object
+    SetStockSocialVptr(0);
+}
+
+TEST(PartyObject, AccessorKeepsAnUnknownStockObject) {
+    Fresh();
+    SetStockSocialVptr(kStockVptr);
+    alignas(16) static std::uint8_t other[0x40] = {};
+    const std::uint64_t vp = kStockVptr + 0x100;
+    std::memcpy(other, &vp, 8);
+    EXPECT_EQ(Accessor(other), static_cast<void*>(other));
+    EXPECT_EQ(Accessor(other), static_cast<void*>(other));  // second call: same answer (logged once)
+    SetStockSocialVptr(0);
+}
+
+TEST(PartyObject, AccessorNullGivesOursWhateverTheVptr) {
+    Fresh();
+    SetStockSocialVptr(kStockVptr);
+    EXPECT_EQ(Accessor(nullptr), Object());
+    SetStockSocialVptr(0);
+    EXPECT_EQ(Accessor(nullptr), Object());
+    // with no known vptr a stock object whose word 0 is 0 is still kept (0 never matches)
+    alignas(16) static std::uint8_t zero[0x40] = {};
+    EXPECT_EQ(Accessor(zero), static_cast<void*>(zero));
+}
+
+TEST(PartyObject, Slot30IsLocalId) {
+    Fresh();
+    auto localId = Slot<std::uint64_t (*)(void*, std::uint32_t)>(30);
+    EXPECT_EQ(localId(Object(), 0), 0u);
+    EXPECT_EQ(localId(Object(), 1), 0xFFFFFFFFu);
+    EXPECT_EQ(localId(Object(), 7), 0xFFFFFFFFu);
+}
+
+TEST(PartyObject, InviteCreatesThePartyAndSendsOnFrameThroughTheLoginConnection) {
+    Fresh();
+    Slot<void (*)(void*, std::uint64_t)>(8)(Object(), kAliceKey);  // SendInviteInternal(friend)
+    EXPECT_EQ(QueuedCount(), 1u);
+    Frame();
+    EXPECT_TRUE(g_sent.empty());  // no login connection seen yet: kept
+    Login();
+    Frame();
+    ASSERT_EQ(g_sent.size(), 1u);
+    EXPECT_EQ(g_sent[0].symbol, sym::kCreate);
+    EXPECT_EQ(g_sent[0].peer, kPeer);
+    EXPECT_EQ(QueuedCount(), 0u);
+
+    EXPECT_TRUE(Dispatch(g_broadcaster, sym::kCreateSuccess, kPeer, Two(kParty, kMe).data(), 16));  // taken
+    Update();
+    ASSERT_FALSE(g_calls.empty());
+    EXPECT_EQ(g_calls[0].first, 100);  // callback 0 = created
+    EXPECT_EQ(PartyId(), kParty);
+    EXPECT_EQ(Slot<std::uint32_t (*)(void*)>(25)(Object()), 1u);               // IsHost
+    EXPECT_EQ(Slot<std::uint64_t (*)(void*)>(24)(Object()), kMe);              // Host, in x0
+    EXPECT_EQ(Slot<std::uint64_t (*)(void*, std::uint32_t)>(28)(Object(), 0), kMe);  // MemberId(0), in x0
+    EXPECT_EQ(Slot<std::uint32_t (*)(void*)>(27)(Object()), 1u);               // MemberCount
+    const Work w = WaitForWork(0);
+    ASSERT_EQ(w.invites.size(), 1u);
+    EXPECT_EQ(w.invites[0], "alice-user");
+}
+
+TEST(PartyObject, NoAccountIdMeansNothingQueued) {
+    Fresh();
+    g_self = 0;
+    Slot<void (*)(void*, std::uint64_t)>(8)(Object(), kAliceKey);
+    Slot<void (*)(void*, std::uint32_t, std::uint64_t)>(41)(Object(), 0, kAliceKey);  // OpenNewSendInviteUI(target)
+    EXPECT_EQ(QueuedCount(), 0u);
+}
+
+TEST(PartyObject, NotAFriendMeansNothingQueued) {
+    Fresh();
+    Slot<void (*)(void*, std::uint64_t)>(8)(Object(), 0x5555);
+    EXPECT_EQ(QueuedCount(), 0u);
+}
+
+TEST(PartyObject, UnknownConnectionSendsNothing) {
+    Fresh();
+    Login();
+    g_broadcasterKnown = 0;
+    Slot<void (*)(void*, std::uint64_t)>(8)(Object(), kAliceKey);
+    Frame();
+    EXPECT_TRUE(g_sent.empty());
+}
+
+TEST(PartyObject, CallbacksOutsideGameCodeAreNotCalled) {
+    Fresh();
+    g_gameCode = false;
+    Login();
+    Slot<void (*)(void*, std::uint64_t)>(8)(Object(), kAliceKey);
+    Frame();
+    Dispatch(g_broadcaster, sym::kCreateSuccess, kPeer, Two(kParty, kMe).data(), 16);
+    Update();
+    EXPECT_TRUE(g_calls.empty());
+    EXPECT_EQ(PartyId(), kParty);
+}
+
+TEST(PartyObject, OtherMessagesPassToTheGame) {
+    Fresh();
+    EXPECT_FALSE(Dispatch(g_broadcaster, kLoginSuccess, kPeer, nullptr, 0));
+    EXPECT_FALSE(Dispatch(g_broadcaster, 0x1234, kPeer, nullptr, 0));
+}
+
+TEST(PartyObject, HostSharesMemberDataWrittenByTheGame) {
+    Fresh();
+    Login();
+    Slot<void (*)(void*, std::uint64_t)>(8)(Object(), kAliceKey);
+    Frame();
+    Dispatch(g_broadcaster, sym::kCreateSuccess, kPeer, Two(kParty, kMe).data(), 16);
+    Update();
+    g_sent.clear();
+    void* mine = Slot<void* (*)(void*, std::int32_t)>(31)(Object(), 0);  // MemberDataWritable(0)
+    ASSERT_NE(mine, nullptr);
+    EXPECT_EQ(Slot<void* (*)(void*, std::int32_t)>(31)(Object(), 1), nullptr);
+    FakeDecode(mine, "{\"hmd\":2}", 9);
+    Update();
+    Frame();
+    bool member = false;
+    for (const Sent& s : g_sent)
+        if (s.symbol == sym::kDataUpdate && s.bytes.size() >= 0x28 && Read64(s.bytes.data() + 0x20) == kScopeMember)
+            member = true;
+    EXPECT_TRUE(member);
+}
+
+TEST(PartyObject, FriendSlotsReadTheRoster) {
+    Fresh();
+    EXPECT_EQ(Slot<std::uint32_t (*)(void*)>(47)(Object()), 1u);                       // FriendCount
+    EXPECT_EQ(Slot<std::uint64_t (*)(void*, std::uint32_t)>(50)(Object(), 0), kAliceKey);  // FriendId in x0
+    EXPECT_STREQ(Slot<const char* (*)(void*, std::uint32_t)>(51)(Object(), 0), "Test Alpha");
+    EXPECT_EQ(Slot<std::uint32_t (*)(void*, std::uint32_t)>(52)(Object(), 0), 2u);     // online
+    Slot<void (*)(void*)>(46)(Object());
+    EXPECT_GE(evr_social::g_refreshes, 1);
+}
+
+TEST(PartyObject, NamesFromTheServiceReplaceThePlaceholder) {
+    Fresh();
+    Login();
+    Slot<void (*)(void*, std::uint64_t)>(8)(Object(), kAliceKey);
+    Frame();
+    Dispatch(g_broadcaster, sym::kCreateSuccess, kPeer, Two(kParty, kMe).data(), 16);
+    Update();
+    EXPECT_STREQ(Slot<const char* (*)(void*, std::uint32_t)>(29)(Object(), 0), "PLAYER");
+    ApplyNames("{\"names\":{\"123456789012345678\":\"Test Me\"}}");
+    EXPECT_STREQ(Slot<const char* (*)(void*, std::uint32_t)>(29)(Object(), 0), "Test Me");
+}

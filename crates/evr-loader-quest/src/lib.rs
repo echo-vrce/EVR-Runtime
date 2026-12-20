@@ -9,8 +9,10 @@
 //! drives the update through the `EvrUpdate*` exports (identical names and ABI to the PC loader), and the verified
 //! offer never leaves this library.
 //!
-//! The loose folder lives under the r15 app's external files dir:
-//!   `/sdcard/Android/media/com.readyatdawn.r15/files/EVR`   (override with the env var `EVR_ROOT`).
+//! The loose folder lives under the running app's external media dir, the package read from `/proc/self/cmdline`:
+//!   `/sdcard/Android/media/<package>/files/EVR`   (override with the env var `EVR_ROOT`).
+//! Messages go to the Android log under the tag `EVR`. The feed check (network) runs only in a build with the cargo
+//! feature `net-update` (off by default); without it the runtime is whatever was put in the loose folder.
 //!
 //! This loader manages updates and loads the runtime only. Hooking the game (libr15.so) is the runtime's job, and
 //! needs an ARM64 hooking path plus addresses re-pinned against the Quest binary — not done here. The whole
@@ -32,8 +34,8 @@ mod pinned {
 /// under the root to override until then.
 const DEFAULT_FEED: &str = "https://github.com/echo-vrce/EVR-Runtime/releases/latest/download/manifest.signed.json";
 
-/// The r15 app's external files dir holds the loose folder, as on a real headset.
-const DEFAULT_ROOT: &str = "/sdcard/Android/media/com.readyatdawn.r15/files/EVR";
+/// Used only when the process's own package name cannot be read.
+const FALLBACK_PKG: &str = "com.readyatdawn.r15";
 
 #[derive(serde::Deserialize, Default)]
 #[serde(default)]
@@ -44,11 +46,30 @@ struct LocalConfig {
     dev: bool,
 }
 
-fn root() -> PathBuf {
-    std::env::var("EVR_ROOT").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(DEFAULT_ROOT))
+/// The running app's package name, from `/proc/self/cmdline` (the zygote sets it to the package name before the
+/// app's native libraries load). A `:service` suffix is dropped. The same loader so works in any build of the app
+/// (`com.readyatdawn.r15`, `com.readyatdawn.afk`, ...).
+fn package() -> &'static str {
+    static P: OnceLock<String> = OnceLock::new();
+    P.get_or_init(|| {
+        let raw = std::fs::read("/proc/self/cmdline").unwrap_or_default();
+        let first = raw.split(|&b| b == 0).next().unwrap_or(&[]);
+        let s = String::from_utf8_lossy(first).to_string();
+        let s = s.split(':').next().unwrap_or("").trim().to_string();
+        if s.is_empty() || s.contains('/') || s.contains('<') { FALLBACK_PKG.to_string() } else { s }
+    })
 }
 
+/// The loose folder: `/sdcard/Android/media/<package>/files/EVR` (override with the env var `EVR_ROOT`).
+fn root() -> PathBuf {
+    std::env::var("EVR_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(format!("/sdcard/Android/media/{}/files/EVR", package())))
+}
+
+/// Every message goes to the Android log under the tag `EVR` (and, best effort, to `<root>/evr-loader.log`).
 fn log(msg: &str) {
+    alog(msg);
     use std::io::Write;
     let _ = std::fs::create_dir_all(root());
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(root().join("evr-loader.log")) {
@@ -56,6 +77,19 @@ fn log(msg: &str) {
         let _ = writeln!(f, "{t} {msg}");
     }
 }
+
+#[cfg(target_os = "android")]
+fn alog(msg: &str) {
+    #[link(name = "log")]
+    extern "C" {
+        fn __android_log_write(prio: i32, tag: *const std::ffi::c_char, text: *const std::ffi::c_char) -> i32;
+    }
+    let text = std::ffi::CString::new(format!("[EVR] loader: {}", msg.replace('\0', " "))).unwrap_or_default();
+    unsafe { __android_log_write(4 /* ANDROID_LOG_INFO */, c"EVR".as_ptr(), text.as_ptr()) };
+}
+
+#[cfg(not(target_os = "android"))]
+fn alog(_msg: &str) {}
 
 fn keys() -> &'static [PinnedKey] {
     static K: OnceLock<Vec<PinnedKey>> = OnceLock::new();
@@ -90,7 +124,14 @@ fn session() -> &'static Session {
 
 /// Promote a staged update, then load and start the runtime so its hooks are in place before the engine initialises.
 fn early() {
-    log(&format!("loader start v{} pid {}", env!("CARGO_PKG_VERSION"), std::process::id()));
+    log(&format!(
+        "loader start v{} pid {} pkg={} root={} net-update={}",
+        env!("CARGO_PKG_VERSION"),
+        std::process::id(),
+        package(),
+        root().display(),
+        cfg!(feature = "net-update")
+    ));
     let lc = local_config();
     let u = updater(&lc);
     if lc.dev {
@@ -126,31 +167,45 @@ fn run() {
 
 // ---- runtime load (dlopen the Quest runtime .so) ----
 
+/// Finds `evr-runtime.so` (the active version's folder first, then a loose drop at `<root>/evr-runtime.so` put there
+/// by adb), copies it into the app's private files dir (shared storage is not executable, so the linker cannot map a
+/// library from it) and dlopens the copy. Any failure is logged and the game goes on.
 #[cfg(target_os = "android")]
 fn load_runtime(u: &Updater) {
-    use std::ffi::CString;
-    let Some(dir) = u.active_dir() else { return };
-    let rt = dir.join("evr-runtime.so");
-    if !rt.exists() {
+    use std::ffi::{CStr, CString};
+    let active = u.active_dir().map(|d| d.join("evr-runtime.so"));
+    let drop = root().join("evr-runtime.so");
+    let Some(src) = active.into_iter().chain([drop]).find(|p| p.exists()) else {
+        log(&format!("no evr-runtime.so under {} (nothing to load; game goes on)", root().display()));
         return;
-    }
-    let path = match CString::new(rt.to_string_lossy().as_bytes()) {
-        Ok(p) => p,
-        Err(_) => return,
     };
+    let private = PathBuf::from(format!("/data/data/{}/files/evr", package()));
+    let dst = private.join("evr-runtime.so");
+    let rt = match std::fs::create_dir_all(&private).and_then(|_| std::fs::copy(&src, &dst)) {
+        Ok(n) => {
+            log(&format!("copied {} -> {} ({n} bytes)", src.display(), dst.display()));
+            dst
+        }
+        Err(e) => {
+            log(&format!("copy {} -> {} failed: {e}; trying in place", src.display(), dst.display()));
+            src
+        }
+    };
+    let Ok(path) = CString::new(rt.to_string_lossy().as_bytes()) else { return };
     let h = unsafe { libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_GLOBAL) };
     if h.is_null() {
-        log(&format!("runtime {} dlopen failed", rt.display()));
+        let err = unsafe { libc::dlerror() };
+        let err = if err.is_null() { "?".into() } else { unsafe { CStr::from_ptr(err) }.to_string_lossy().to_string() };
+        log(&format!("runtime {} dlopen failed: {err}", rt.display()));
         return;
     }
-    let sym = CString::new("EvrRuntimeStart").unwrap();
-    let p = unsafe { libc::dlsym(h, sym.as_ptr()) };
+    let p = unsafe { libc::dlsym(h, c"EvrRuntimeStart".as_ptr()) };
     if p.is_null() {
         log("runtime has no EvrRuntimeStart");
         return;
     }
     let start: extern "C" fn(*const u8) -> i32 = unsafe { std::mem::transmute(p) };
-    let ver = format!("{}\0", u.state().installed.map(|v| v.to_string()).unwrap_or_default());
+    let ver = format!("{}\0", u.state().installed.map(|v| v.to_string()).unwrap_or_else(|| "dev".into()));
     log(&format!("runtime {} start -> {}", rt.display(), start(ver.as_ptr())));
 }
 
@@ -164,12 +219,18 @@ fn load_runtime(_u: &Updater) {} // host stub: the real loader only runs on the 
 #[link_section = ".init_array"]
 static CTOR: extern "C" fn() = {
     extern "C" fn ctor() {
-        let _ = std::panic::catch_unwind(|| {
+        let r = std::panic::catch_unwind(|| {
             early();
-            std::thread::spawn(|| {
-                let _ = std::panic::catch_unwind(run);
-            });
+            // The feed check is network: off unless built with `--features net-update`.
+            if cfg!(feature = "net-update") {
+                std::thread::spawn(|| {
+                    let _ = std::panic::catch_unwind(run);
+                });
+            }
         });
+        if r.is_err() {
+            alog("panic in the loader constructor (caught; game goes on)");
+        }
     }
     ctor
 };

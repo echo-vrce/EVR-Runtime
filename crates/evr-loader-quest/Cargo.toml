@@ -12,6 +12,12 @@ build = "build.rs"
 name = "evr_loader"
 crate-type = ["cdylib"]
 
+[features]
+# The worker thread that checks the update feed over the network. Off by default: the runtime is put in the loose
+# folder by adb until the feed is turned on (`cargo ndk ... --features net-update`).
+default = []
+net-update = []
+
 [dependencies]
 evr-manifest = { path = "../evr-manifest" }
 evr-updater = { path = "../evr-updater" }

@@ -31,10 +31,15 @@ Layout mirrors PC: `state.json`, `versions/<ver>/` (each holds `evr-runtime.so`)
   from a `content-quest` GitHub release (alongside `content-pc` -> `rel/pc/data/rad15/win10`); `evr-sign` emits a
   separate per-platform build and each loader applies only `Platform::current()`'s files.
 
+- **Loader runs on a Quest 3 (2026-12-20, measured).** `quest/` builds the loader and a stub runtime in the
+  `evrq-ndk` Docker image, packs the loader into the live app `com.readyatdawn.afk` (one DT_NEEDED entry on
+  `libopenxr_loader.so`, a library nothing pins), signs it, and the stub logs libr15.so's base, size and md5 under
+  the Android log tag `EVR`. The loose folder is now `/sdcard/Android/media/<package>/files/EVR`, the package read
+  from `/proc/self/cmdline`. The feed check is behind the cargo feature `net-update` (off). Commands: `quest/README.md`.
+
 ## Not done (the hard parts, in rough order)
 
-1. **Injection model.** How `libevr_loader.so` gets into the r15 process (APK repack / preload / EchoQuestXR patcher).
-   The `.init_array` constructor assumes the OS loads the .so; the mechanism that makes it load is still to wire up.
+1. ~~Injection model~~: done for the repacked APK (above). A patcher for other users' installs is still to write.
 2. **ARM64 hooking.** MinHook (the PC runtime's hook engine) is x86/x64 only. The Quest runtime needs an aarch64
    inline-hook path (trampolines, instruction relocation, I-cache flush) before any game function can be hooked.
 3. **Re-pin game addresses against `libr15.so`.** None of the PC runtime's pinned x64 addresses transfer; every hooked
