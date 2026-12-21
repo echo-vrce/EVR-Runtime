@@ -44,9 +44,21 @@ void Dispatch(void* space, const void* event) {
   for (EventListener fn : g_listeners) fn(reinterpret_cast<std::uint64_t>(space), reinterpret_cast<std::uint64_t>(event));
 }
 
+std::vector<EventGate> g_gates;
+
+bool Passes(void* space, const void* event) {
+  if (event == nullptr || !IsReadable(event, event_layout::kEventBytes)) return true;
+  for (EventGate fn : g_gates)
+    if (!fn(reinterpret_cast<std::uint64_t>(space), reinterpret_cast<std::uint64_t>(event))) return false;
+  return true;
+}
+
 template <int I>
 void Detour(void* space, const void* event, std::uint32_t flags) {
-  if (t_depth == 0) Dispatch(space, event);
+  if (t_depth == 0) {
+    if (!Passes(space, event)) return;
+    Dispatch(space, event);
+  }
   ++t_depth;
   g_original[I](space, event, flags);
   --t_depth;
@@ -93,6 +105,10 @@ std::uint64_t EventSender(std::uint64_t space, std::uint64_t event) {
 void LogDistinctEvents(int limit) {
   const bool first = g_logLimit.exchange(limit) == 0;
   if (first && limit > 0) OnComponentEvent(&LogEvent);
+}
+
+void GateComponentEvents(EventGate fn) {
+  if (fn != nullptr) g_gates.push_back(fn);
 }
 
 void OnComponentEvent(EventListener fn) {

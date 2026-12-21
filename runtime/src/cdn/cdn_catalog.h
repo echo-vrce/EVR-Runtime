@@ -307,13 +307,13 @@ inline constexpr std::uint64_t kNamesSetId = evr::Symbol64("evr_cdn_names");
 // The texture names the names set must list for `platform` ("pc" or "quest"): every name the index has BOTH a
 // descriptor and a payload entry for (one alone is a stock-size override of a stock texture: the stock entry must
 // stay the one the game finds), plus kLobbyPoster. Stock fixes are left out: they replace names the stock packages
-// list. Sorted, no repeats.
+// list, and so are "when" entries (they stand in for a name another entry or a stock package lists). Sorted, no repeats.
 inline std::vector<std::uint64_t> TextureNames(const Index& idx, const nevr_friends_package::Platform& platform,
                                                const std::string& platformName) {
   std::vector<std::uint64_t> descriptors, payloads, out{kLobbyPoster};
   for (const Entry& e : idx.entries) {
     if (!e.platform.empty() && e.platform != platformName) continue;
-    if (e.kind == kStockFixKind) continue;
+    if (e.kind == kStockFixKind || !e.when.empty()) continue;  // a "when" entry stands in for a name listed elsewhere
     if (e.type == platform.descriptor_type) descriptors.push_back(e.name);
     if (e.type == platform.payload_type) payloads.push_back(e.name);
   }

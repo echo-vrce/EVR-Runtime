@@ -198,6 +198,7 @@ extern "C" __declspec(dllexport) int EvrRuntimeStart(const char* version) {
   }
   evr::InstallResourceHook();
   evr_earlyquit::Install();  // registers frame and event callbacks
+  evr_cdn::InstallTerminal();  // the lobby terminals wait for the CDN (a text filter and a frame callback)
   if (QueueGateSetting()) evr_queue::Install(QueueEstimateScaleSetting());  // before login: the queue mode is read when login settings arrive
   evr_wording::Install();  // a text filter: before InstallUiText
   evr::InstallUiText();
@@ -210,6 +211,7 @@ extern "C" __declspec(dllexport) int EvrRuntimeStart(const char* version) {
   const int logEvents = LogEventsSetting();
   evr_updates::Install();  // after the friends panel: its level edits run first
   evr::LogDistinctEvents(logEvents);
+  evr::ProbeUiText(logEvents > 0 ? 3000 : 0);
   evr::InstallEventHook();
   evr::InstallActorHooks(logEvents);
   evr_invite::Install(logEvents > 0);
@@ -226,6 +228,7 @@ extern "C" __declspec(dllexport) int EvrRuntimeStart(const char* version) {
   evr_login::Install(version);
   if (logEvents > 0) evr_unlocks_probe::Install();
   evr_cdn::Start();
+  evr_updates::InstallNewsTexture();  // after the CDN: the release's update art wins over any pack
   if (combat) evr_combat::InstallGear(false);  // last: after every runtime hook (combat/combat.h)
   // Features install here, each guarded by its own prologue checks:
   //   friends panel (resource transforms, AddPackage, avatars), update panel, CDN cosmetics/posters,

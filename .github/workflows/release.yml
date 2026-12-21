@@ -72,6 +72,7 @@ jobs:
       REPO_URL: https://github.com/${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }   # tags: was runtime/news/update.png changed since the channel's last release?
       - uses: actions/download-artifact@v4
       - name: Channel, version and tag
         id: v
@@ -137,6 +138,24 @@ jobs:
           7z x -y -orel/pc runtime/combatpack/echocombat-pack.zip >/dev/null   # the runner has no unzip
           test -f rel/pc/content/echocombat/content.json && test -f rel/pc/PowerBoost.ini
           echo "EchoCombat: $(ls rel/pc/content/echocombat/scripts | wc -l) script(s)"
+          # The UPDATES card's art (runtime/updates/news_texture.h): runtime/news/update.png, when it changed since this
+          # channel's last release, goes in as news/ui_mnu_news_latest.dds (2048 x 1024 BC1, tools/make_news_texture.py)
+          # and onto the release as update-news-<tag>.png. Otherwise the release has none and the stock UPDATE NEWS art
+          # shows. The lobby poster (evr_lobby_poster, from the CDN) is a different texture and never changes with it.
+          news=runtime/news/update.png
+          if [ "${{ steps.v.outputs.channel }}" = "beta" ]; then
+            prev=$(git tag --list 'v*-beta' --sort=-creatordate | head -1)
+          else
+            prev=$(git tag --list 'v*' --sort=-creatordate | grep -v -- '-beta$' | head -1)
+          fi
+          if [ -f "$news" ] && { [ -z "$prev" ] || ! git diff --quiet "$prev" HEAD -- "$news"; }; then
+            python -m pip install --quiet pillow numpy
+            mkdir -p rel/pc/news
+            python -I runtime/tools/make_news_texture.py "$news" rel/pc/news/ui_mnu_news_latest.dds
+            cp "$news" "upload/update-news-${{ steps.v.outputs.tag }}.png"
+          else
+            echo "update art: unchanged since ${prev:-the first release}, the stock UPDATE NEWS shows"
+          fi
           printf '%s' "$EVR_SIGNING_KEY" > signing.key
           ./tools/evr-sign.exe build --key signing.key --label RELEASE --version "${{ steps.v.outputs.version }}" \
             --channel "${{ steps.v.outputs.channel }}" --commit "$GITHUB_SHA" --dir rel \

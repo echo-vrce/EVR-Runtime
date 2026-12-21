@@ -1,0 +1,140 @@
+// cdn/cdn_terminal_pc.cpp: the lobby matchmaking terminals while the CDN downloads (cdn_progress.h), PC side.
+//
+// The terminal's scripts set the header PUBLIC MATCH (kTerminalHeaderItem) once per page; a watch on the game's text
+// setter learns which actor carries it and in which game space. While a CDN pass runs:
+//   - every script reads the matchmaking status as "finding" (kGreyStatus, via R15NetMatchmakingStatusExpression), so
+//     the terminal draws its own grey state; no find is made and nothing goes to the server;
+//   - every button press sent into a terminal's space is dropped before the game sees it (IsButtonPress and
+//     kModeButtonKey), so no button on the terminal does anything and no queue can start;
+//   - the header and any lock reason text show the progress (evr::PostUiText finds the actor again for every write,
+//     and the text filter covers the scripts' own sets).
+// When the pass ends the real status shows again, the terminal is sent delegate_onmatchmakingcanceled and a redraw,
+// presses pass again and the header is written back.
+#include "cdn/cdn_store.h"
+
+#include <windows.h>
+
+#include <cstring>
+#include <iterator>
+#include <set>
+#include <string>
+#include <utility>
+
+#include "cdn/cdn_progress.h"
+#include "evr/core.h"
+#include "evr/events.h"
+#include "evr/frame.h"
+#include "evr/ui_text.h"
+
+namespace evr_cdn {
+namespace {
+
+using evr::Log;
+using evr::LogLevel;
+
+constexpr ULONGLONG kPollMs = 250;     // how often the frame looks at the worker
+
+using Target = std::pair<std::uint64_t, std::uint64_t>;  // (game space, actor)
+
+// Game-loop thread only (frame callback, text watch and text filter all run there).
+Progress g_shown;
+std::string g_header;        // what the header shows now; empty: stock
+std::set<Target> g_headers;  // header actors seen, with their spaces
+ULONGLONG g_nextPoll = 0;
+int g_dropped = 0;  // presses dropped this pass (the first few are logged)
+
+/// While a pass runs: drop every button press sent into a terminal's space.
+bool PressGate(std::uint64_t space, std::uint64_t event) {
+  if (g_header.empty()) return true;
+  const std::uint64_t symbol = *reinterpret_cast<const std::uint64_t*>(event);
+  const std::uint64_t key = *reinterpret_cast<const std::uint64_t*>(event + evr::event_layout::kComponentOffset);
+  if (!IsButtonPress(symbol) && key != kModeButtonKey) return true;
+  bool terminal = false;
+  for (const Target& t : g_headers) terminal = terminal || t.first == space;
+  if (!terminal) return true;
+  if (++g_dropped <= 20)
+    Log(LogLevel::Info, "[EVR.CDN] terminal press dropped while content downloads (sender %016llx)",
+        (unsigned long long)evr::EventSender(space, event));
+  return false;
+}
+
+/// Sends `symbol` to `space` as the game sends its delegate events: no sender, no key.
+bool Send(std::uint64_t space, std::uint64_t symbol) {
+  if (!evr::IsReadable(reinterpret_cast<const void*>(space + 0x58), 8)) return false;
+  std::uint64_t ev[5];
+  ev[0] = symbol;
+  ev[1] = *reinterpret_cast<const std::uint64_t*>(space + 0x58);
+  ev[2] = evr::SenderWord(evr::event_layout::kNoSender);
+  ev[3] = ~0ULL;
+  ev[4] = ~0ULL;
+  return evr::SendComponentEvent(space, ev);
+}
+
+void OnFrame() {
+  const ULONGLONG now = GetTickCount64();
+  if (now < g_nextPoll) return;
+  g_nextPoll = now + kPollMs;
+  const Progress p = CurrentProgress();
+  if (!LabelChanged(g_shown, p)) {
+    g_shown = p;
+    return;
+  }
+  const bool holdChanged = HoldsMatchmaking(p) != HoldsMatchmaking(g_shown);
+  g_shown = p;
+  g_header = TerminalHeader(p);
+  for (const Target& t : g_headers) evr::PostUiText(t.second, kTerminalHeaderItem, g_header.empty() ? kStockHeader : g_header);
+  if (holdChanged) {
+    if (!HoldsMatchmaking(p) && g_dropped > 0) Log(LogLevel::Info, "[EVR.CDN] terminal presses dropped this pass: %d", g_dropped);
+    g_dropped = 0;
+    if (!HoldsMatchmaking(p)) {
+      std::set<std::uint64_t> spaces;
+      for (const Target& t : g_headers) spaces.insert(t.first);
+      int sent = 0;
+      for (std::uint64_t space : spaces) sent += (Send(space, kCanceled) && Send(space, kRedraw)) ? 1 : 0;
+      Log(LogLevel::Info, "[EVR.CDN] terminals told the find is over: %d of %zu", sent, spaces.size());
+    }
+    Log(LogLevel::Info, "[EVR.CDN] terminals: %s (%zu known)", HoldsMatchmaking(p) ? "held while content downloads" : "back to normal",
+        g_headers.size());
+  }
+}
+
+/// The game set a terminal header: learn its actor and space. Our own writes do not come here.
+void OnTerminalText(std::uint64_t space, std::uint64_t actor, std::uint64_t item, const char* text) {
+  if (item != kTerminalHeaderItem || std::strcmp(text, kStockHeader) != 0) return;
+  if (g_headers.insert({space, actor}).second) Log(LogLevel::Info, "[EVR.CDN] terminal found: actor %016llx", (unsigned long long)actor);
+}
+
+/// While a pass runs, the game's own sets of the header and of a lock reason show the progress.
+const char* TerminalFilter(std::uint64_t item, const char* text) {
+  if (g_header.empty() || text == nullptr) return nullptr;
+  if (item == kTerminalHeaderItem && std::strcmp(text, kStockHeader) == 0) return g_header.c_str();
+  if (IsLockReason(text)) return g_header.c_str();
+  return nullptr;
+}
+
+}  // namespace
+
+// R15NetMatchmakingStatusExpression's wrapper: (node, out, ctx, binder) -> void.
+using StatusFn = void (*)(void*, std::uint8_t*, void*, void*);
+StatusFn g_status = nullptr;
+constexpr std::uint64_t kStatusVA = 0x140D9C120;
+constexpr std::uint8_t kStatusPrologue[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74,
+                                            0x24, 0x18, 0x57, 0x48, 0x83, 0xEC, 0x30};
+
+void StatusDetour(void* node, std::uint8_t* out, void* ctx, void* binder) {
+  g_status(node, out, ctx, binder);
+  if (out == nullptr || g_header.empty()) return;
+  const StatusFlags grey = DecodeStatus(kGreyStatus);
+  std::memcpy(out, grey.b, 8);
+}
+
+void InstallTerminal() {
+  evr::HookVA(kStatusVA, kStatusPrologue, reinterpret_cast<void*>(&StatusDetour), reinterpret_cast<void**>(&g_status),
+              "R15NetMatchmakingStatusExpression");
+  evr::GateComponentEvents(&PressGate);
+  evr::WatchUiText(kTerminalHeaderItem, &OnTerminalText);
+  evr::OnUiTextSet(&TerminalFilter);
+  evr::OnFrame(&OnFrame);
+}
+
+}  // namespace evr_cdn

@@ -7,4 +7,8 @@ namespace evr_updates {
 /// installs (its level edits run first) and before the event hook.
 void Install();
 
+/// Serves the release's update art (news/ui_mnu_news_latest.dds beside the DLL) in place of the stock UPDATE NEWS
+/// texture, when the release has one (news_texture.h). Call after the CDN starts, so it wins over any pack.
+void InstallNewsTexture();
+
 }  // namespace evr_updates

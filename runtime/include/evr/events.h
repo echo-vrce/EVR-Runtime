@@ -29,6 +29,13 @@ using EventListener = void (*)(std::uint64_t space, std::uint64_t event);
 /// Adds a listener; register before InstallEventHook. Never removed.
 void OnComponentEvent(EventListener fn);
 
+/// A gate: false drops `event` (the game never sends it, listeners never see it). Game-loop thread, top-level sends
+/// only (an event sent while another is being handled always passes).
+using EventGate = bool (*)(std::uint64_t space, std::uint64_t event);
+
+/// Adds a gate; register before InstallEventHook. Never removed.
+void GateComponentEvents(EventGate fn);
+
 /// The name (CSymbol64) of the actor that sent `event` in `space`, 0 when it has none or cannot be read.
 std::uint64_t EventSender(std::uint64_t space, std::uint64_t event);
 

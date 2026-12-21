@@ -45,6 +45,8 @@ add_executable(evr_tests
   tests/cdn/test_cdn_index.cpp
   tests/cdn/test_cdn_catalog.cpp
   tests/cdn/test_cdn_manifest.cpp
+  tests/cdn/test_cdn_progress.cpp
+  tests/updates/test_news_texture.cpp
   tests/cosmetics/test_cosmetics_items.cpp
   tests/updates/test_updates.cpp
   tests/earlyquit/test_lockout_rules.cpp
@@ -55,6 +57,7 @@ add_executable(evr_tests
   tests/party/test_party_rules.cpp
   tests/content/test_content_sets.cpp
   tests/combat/test_manifest_merge.cpp
+  tests/combat/test_data_open.cpp
   tests/maps/test_lobby_ask.cpp
   tests/core/test_seh.cpp src/core/seh_pc.cpp)
 target_link_libraries(evr_tests PRIVATE evr_friends_logic GTest::gtest_main nlohmann_json::nlohmann_json zlibstatic)
@@ -90,7 +93,8 @@ add_library(evr_runtime SHARED src/runtime_main.cpp src/menu/create_join_pc.cpp 
   src/friends/friends_install_pc.cpp src/friends/friends_panel_resources.cpp src/friends/friends_panel_pc.cpp
   src/friends/menu_friends_pack.cpp src/friends/menu_friends_profile.cpp src/friends/menu_friends_avatars.cpp
   src/social/social_pc.cpp src/login/login_pc.cpp src/login/ovr_platform_pc.cpp src/login/ovr_diag_pc.cpp
-  src/login/unlocks_probe_pc.cpp src/cdn/cdn_pc.cpp src/cdn/cdn_store_pc.cpp src/updates/updates_pc.cpp
+  src/login/unlocks_probe_pc.cpp src/cdn/cdn_pc.cpp src/cdn/cdn_store_pc.cpp src/cdn/cdn_terminal_pc.cpp
+  src/updates/news_texture_pc.cpp src/updates/updates_pc.cpp
   src/earlyquit/lockout_pc.cpp src/menu/wording_pc.cpp src/menu/queue_pc.cpp
   src/content/content_pc.cpp src/cosmetics/cosmetics_pc.cpp)
 # Parties (src/party, tablet parties): built into every runtime DLL, stable and beta alike.

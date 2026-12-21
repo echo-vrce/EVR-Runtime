@@ -90,3 +90,17 @@ TEST(CdnIndex, AcceptsEveryKindAtlasServes) {
         << kind << " " << err;
   }
 }
+
+TEST(CdnIndex, TakesOnlyTheChristmasLobbyAsAWhen) {
+  // "when": "christmas_lobby" marks an entry served only in that lobby; any other value refuses the index.
+  for (const char* when : {"", "christmas_lobby", "halloween"}) {
+    nlohmann::json j = nlohmann::json::parse(IndexJson(2000));
+    if (*when) j["entries"][0]["when"] = when;
+    const std::string idx = j.dump();
+    Index out;
+    std::string err;
+    const bool ok = Open(Envelope(idx), {{"ATLAS", kKey}}, 1, Accept(idx), 1000, &out, &err);
+    EXPECT_EQ(ok, std::string(when) != "halloween") << when << " " << err;
+    if (ok) EXPECT_EQ(out.entries[0].when, when);
+  }
+}

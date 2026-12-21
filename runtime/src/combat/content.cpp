@@ -35,6 +35,7 @@
 #include "nevr/plugin_logger.h"
 #include "nlohmann/json.hpp"
 #include "content_gate.h"
+#include "data_open.h"
 #include "manifest_merge.h"
 #include <zstd.h>
 
@@ -434,7 +435,42 @@ bool ServedAfterWait() {
 // The game keeps its packages open from when it reads the manifests: a stock package that
 // can't be opened without sharing means it has, and serving now would mix pack scripts with
 // stock data.
+// The disk files this process has open (NtQueryInformationProcess(ProcessHandleInformation), Windows 8 and later).
+// False when the list can't be had.
+bool OwnOpenFiles(std::vector<std::wstring> *out) {
+    using QueryFn = LONG(WINAPI *)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+    struct Entry { HANDLE handle; ULONG_PTR handles, pointers; ULONG access, type, attributes, reserved; };
+    struct Snapshot { ULONG_PTR count, reserved; Entry entries[1]; };
+    const auto query = (QueryFn)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess");
+    if (!query) return false;
+    std::vector<unsigned char> buf(1 << 16);
+    LONG st = 0;
+    for (int i = 0; i < 8; ++i) {
+        ULONG need = 0;
+        st = query(GetCurrentProcess(), 51 /* ProcessHandleInformation */, buf.data(), (ULONG)buf.size(), &need);
+        if (st != (LONG)0xC0000004L /* STATUS_INFO_LENGTH_MISMATCH */) break;
+        buf.resize(need > buf.size() ? need + 4096 : buf.size() * 2);
+    }
+    if (st < 0) return false;
+    const Snapshot *snap = (const Snapshot *)buf.data();
+    wchar_t path[MAX_PATH * 2];
+    for (ULONG_PTR i = 0; i < snap->count; ++i) {
+        const HANDLE h = snap->entries[i].handle;
+        if (GetFileType(h) != FILE_TYPE_DISK) continue;
+        const DWORD n = GetFinalPathNameByHandleW(h, path, MAX_PATH * 2, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        if (n > 0 && n < MAX_PATH * 2) out->emplace_back(path, n);
+    }
+    return true;
+}
+
 bool DataAlreadyOpen() {
+    std::vector<std::wstring> open;
+    if (OwnOpenFiles(&open)) {
+        std::vector<std::wstring> data;
+        for (const std::wstring &p : g_first_packages) data.push_back(Canonical(p));
+        return echocombat_data_open::AnyIsData(open, data);
+    }
+    // No handle list: an exclusive open fails while the game holds a file (or another game does: then this errs early).
     for (const std::wstring &path : g_first_packages) {
         HANDLE h = Real_CreateFileW(path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
         if (h != INVALID_HANDLE_VALUE) { CloseHandle(h); continue; }

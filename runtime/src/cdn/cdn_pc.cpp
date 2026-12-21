@@ -30,6 +30,7 @@
 #include "evr/core.h"
 #include "evr/packages.h"
 #include "evr/resources.h"
+#include "maps/lobby_ask.h"
 
 namespace evr_cdn {
 namespace {
@@ -42,6 +43,7 @@ using Blob = std::shared_ptr<const std::string>;
 
 std::mutex g_mutex;
 std::map<Key, Blob> g_serving;     // under g_mutex
+std::map<Key, Blob> g_christmas;   // "when": "christmas_lobby" entries, served in place of g_serving's in that lobby; under g_mutex
 std::vector<Blob> g_retired;       // bytes the game may still point at after a swap; kept for the process
 std::set<Key> g_registered;        // transforms registered; under g_mutex
 std::vector<CosmeticItem> g_items;  // cosmetic items to append to the item list; under g_mutex
@@ -93,14 +95,19 @@ std::string Sha256Hex(const std::string& bytes) {
 
 std::string Dir() { return evr::PluginsDir() + "\\cdn"; }
 
-// The game reads (type, name): the CDN bytes when an entry holds it, else the stock bytes.
+// The game reads (type, name): the CDN bytes when an entry holds it, else the stock bytes. In the Christmas lobby a
+// "when": "christmas_lobby" entry wins (the lobby is decided before its levels load, so their textures follow it).
 bool Serve(const void*, std::uint64_t, const void** out, std::uint64_t* outSize, void* user) {
   const Key key = *static_cast<const Key*>(user);
   std::lock_guard<std::mutex> lock(g_mutex);
-  auto it = g_serving.find(key);
-  if (it == g_serving.end()) return false;
-  *out = it->second->data();
-  *outSize = it->second->size();
+  const Blob* blob = nullptr;
+  if (evr_maps::LobbyToReport() == 1)
+    if (const auto x = g_christmas.find(key); x != g_christmas.end()) blob = &x->second;
+  if (blob == nullptr)
+    if (const auto x = g_serving.find(key); x != g_serving.end()) blob = &x->second;
+  if (blob == nullptr) return false;
+  *out = (*blob)->data();
+  *outSize = (*blob)->size();
   return true;
 }
 
@@ -108,11 +115,15 @@ bool Serve(const void*, std::uint64_t, const void** out, std::uint64_t* outSize,
 // The line under a CDN item's name in the booth is its spec's "source". cosmetics_pc.cpp owns the hook on the game's
 // AssignmentStr (it also writes the Story rarity's line); the CDN hands it the lines.
 
-void Apply(std::map<Key, Blob> next, const std::map<Key, std::string>& ids) {
+void Apply(std::map<Key, Blob> next, std::map<Key, Blob> christmas, const std::map<Key, std::string>& ids) {
   std::lock_guard<std::mutex> lock(g_mutex);
   for (auto& kv : g_serving) g_retired.push_back(kv.second);
+  for (auto& kv : g_christmas) g_retired.push_back(kv.second);
   g_serving = std::move(next);
-  for (const auto& kv : g_serving) {
+  g_christmas = std::move(christmas);
+  std::map<Key, Blob> all = g_christmas;
+  all.insert(g_serving.begin(), g_serving.end());
+  for (const auto& kv : all) {
     if (kv.first.first == kCosmeticItemType || kv.first.first == kStockFixType) continue;  // specs, not game resources
     if (!g_registered.insert(kv.first).second) continue;
     auto* user = new Key(kv.first);  // lives as long as the registration (the process)
@@ -153,25 +164,30 @@ void Apply(std::map<Key, Blob> next, const std::map<Key, std::string>& ids) {
       g_serving.size() - g_items.size() - g_fixes.size(), g_items.size(), g_fixes.size());
 }
 
-// Adds a pack's entries for this platform to `idx` and their bytes to `next`. The first pack that has a resource wins.
-void ReadPack(const std::string& dir, Index* idx, std::map<Key, Blob>* next, std::map<Key, std::string>* ids) {
+// Adds a pack's entries for this platform to `idx` and their bytes to `next` ("when" entries to `christmas`). The first
+// pack that has a resource wins.
+void ReadPack(const std::string& dir, Index* idx, std::map<Key, Blob>* next, std::map<Key, Blob>* christmas,
+              std::map<Key, std::string>* ids) {
   const nlohmann::json j = nlohmann::json::parse(ReadFile(dir + "\\" + kPackIndex), nullptr, false);
   Index pack;
   std::string error;
-  if (!j.is_object() || !j.contains("schema") || j["schema"] != 1 || !ParseEntries(j, &pack, &error)) {
+  // Schema 2: the pack has "when" entries (0.10.8 on). Builds before that refuse it whole, rather than serving its
+  // Christmas-lobby-only textures everywhere.
+  if (!j.is_object() || !j.contains("schema") || (j["schema"] != 1 && j["schema"] != 2) || !ParseEntries(j, &pack, &error)) {
     Log(LogLevel::Warning, "[EVR.CDN] %s not used: %s", dir.c_str(), error.empty() ? "schema" : error.c_str());
     return;
   }
   for (Entry& e : pack.entries) {
     const Key key{e.type, e.name};
-    if ((!e.platform.empty() && e.platform != "pc") || next->count(key) != 0) continue;
+    std::map<Key, Blob>* into = e.when.empty() ? next : christmas;
+    if ((!e.platform.empty() && e.platform != "pc") || into->count(key) != 0) continue;
     std::string bytes = ReadFile(dir + "\\files\\" + e.sha256);
     if (bytes.size() != e.size || Sha256Hex(bytes) != e.sha256) {
       Log(LogLevel::Warning, "[EVR.CDN] %s: its file is missing or damaged", e.id.c_str());
       continue;
     }
-    (*next)[key] = std::make_shared<const std::string>(std::move(bytes));
-    (*ids)[key] = e.id;
+    (*into)[key] = std::make_shared<const std::string>(std::move(bytes));
+    if (into == next || ids->count(key) == 0) (*ids)[key] = e.id;
     idx->entries.push_back(std::move(e));
   }
 }
@@ -230,19 +246,52 @@ void MountNames(void* manager, const char* when) {
       r == 0 ? "added" : "NOT added", when, r);
 }
 
+bool WriteNamesSetAt(const std::string& root, const nevr_friends_package::PackageSet& set) {
+  char id[17];
+  std::snprintf(id, sizeof(id), "%016llx", static_cast<unsigned long long>(kNamesSetId));
+  const std::string win10 = root + "\\rad15\\win10";
+  for (const std::string& d : {Dir(), root, root + "\\rad15", win10, win10 + "\\manifests", win10 + "\\packages"})
+    CreateDirectoryA(d.c_str(), nullptr);
+  return WriteFileAtomic(win10 + "\\manifests\\" + id, std::string(set.manifest.begin(), set.manifest.end())) &&
+         WriteFileAtomic(win10 + "\\packages\\" + id + "_0", std::string(set.package.begin(), set.package.end()));
+}
+
+// Removes a folder and what is in it; what a running game holds stays (and goes at a later start).
+void RemoveTreeQuietly(const std::string& dir) {
+  WIN32_FIND_DATAA f;
+  const HANDLE h = FindFirstFileA((dir + "\\*").c_str(), &f);
+  if (h != INVALID_HANDLE_VALUE) {
+    do {
+      const std::string name = f.cFileName;
+      if (name == "." || name == "..") continue;
+      if (f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) RemoveTreeQuietly(dir + "\\" + name);
+      else DeleteFileA((dir + "\\" + name).c_str());
+    } while (FindNextFileA(h, &f));
+    FindClose(h);
+  }
+  RemoveDirectoryA(dir.c_str());
+}
+
+// cdn\set; while another game still holds it (a restart before the last game has closed), cdn\set-<pid> for this run.
+// Earlier runs' set-<pid> folders go once no game holds them.
 bool WriteNamesSet(const std::vector<std::uint64_t>& names) {
   namespace fp = nevr_friends_package;
   fp::PackageSet set;
   if (!BuildNamesSet(names, fp::kWin10, &set)) return false;
-  char id[17];
-  std::snprintf(id, sizeof(id), "%016llx", static_cast<unsigned long long>(kNamesSetId));
+  WIN32_FIND_DATAA f;
+  const HANDLE h = FindFirstFileA((Dir() + "\\set-*").c_str(), &f);
+  if (h != INVALID_HANDLE_VALUE) {
+    do {
+      if (f.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) RemoveTreeQuietly(Dir() + "\\" + f.cFileName);
+    } while (FindNextFileA(h, &f));
+    FindClose(h);
+  }
   g_setRoot = Dir() + "\\set";
-  const std::string win10 = g_setRoot + "\\rad15\\win10";
-  for (const std::string& d :
-       {Dir(), g_setRoot, g_setRoot + "\\rad15", win10, win10 + "\\manifests", win10 + "\\packages"})
-    CreateDirectoryA(d.c_str(), nullptr);
-  return WriteFileAtomic(win10 + "\\manifests\\" + id, std::string(set.manifest.begin(), set.manifest.end())) &&
-         WriteFileAtomic(win10 + "\\packages\\" + id + "_0", std::string(set.package.begin(), set.package.end()));
+  if (WriteNamesSetAt(g_setRoot, set)) return true;
+  g_setRoot = Dir() + "\\set-" + std::to_string(GetCurrentProcessId());
+  Log(LogLevel::Warning, "[EVR.CDN] cdn\\set is held (an earlier game still closing?): the names set goes in %s",
+      g_setRoot.c_str());
+  return WriteNamesSetAt(g_setRoot, set);
 }
 
 }  // namespace
@@ -256,9 +305,9 @@ void Start() {
   evr::RegisterResourceTransform(fp::kTexturePayloadType, kLobbyPoster, &PosterDefault, payload, "cdn poster default");
   evr::RegisterResourceTransform(kRewardItemType, kRewardItemName, &PatchItemList, nullptr, "cdn items");
   Index idx;
-  std::map<Key, Blob> next;
+  std::map<Key, Blob> next, christmas;
   std::map<Key, std::string> ids;
-  for (const std::string& dir : PackDirs()) ReadPack(dir, &idx, &next, &ids);
+  for (const std::string& dir : PackDirs()) ReadPack(dir, &idx, &next, &christmas, &ids);
   const std::vector<std::uint64_t> names = TextureNames(idx, fp::kWin10, "pc");
   if (!WriteNamesSet(names)) {
     Log(LogLevel::Warning, "[EVR.CDN] names set NOT written");
@@ -267,7 +316,8 @@ void Start() {
   } else {
     Log(LogLevel::Info, "[EVR.CDN] names set: %zu texture names (evr_lobby_poster included)", names.size());
   }
-  if (!next.empty()) Apply(std::move(next), ids);
+  if (!christmas.empty()) Log(LogLevel::Info, "[EVR.CDN] %zu resources only for the Christmas lobby", christmas.size());
+  if (!next.empty() || !christmas.empty()) Apply(std::move(next), std::move(christmas), ids);
   StartDownloads();
 }
 

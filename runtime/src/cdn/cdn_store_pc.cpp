@@ -1,7 +1,8 @@
 // cdn/cdn_store_pc.cpp: see cdn_store.h.
 //
 // config.json (dev): "cdn": false turns it off; "cdn_channel" picks "stable" or "beta" whatever the loader says;
-// "cdn_manifest" and "cdn_url" point it at another manifest and file server (a local test).
+// "cdn_manifest" and "cdn_url" point it at another manifest and file server (a local test); "cdn_kbps" sets another
+// speed cap in KB/s (a slow download to watch the lobby terminals, cdn_progress.h).
 #include "cdn/cdn_store.h"
 
 #include <windows.h>
@@ -13,6 +14,7 @@
 #include <cstdio>
 #include <exception>
 #include <map>
+#include <mutex>
 #include <set>
 #include <thread>
 
@@ -20,6 +22,7 @@
 
 #include "cdn/cdn_manifest.h"
 #include "cdn/cdn_pack.h"
+#include "cdn/cdn_progress.h"
 #include "cdn/zip_read.h"
 #include "evr/core.h"
 #include "login/login.h"
@@ -174,6 +177,7 @@ void SaveState(const State& s) {
 struct Settings {
   bool on = true;
   std::string channel, manifest = kManifestUrl, url = kCdnUrl;
+  std::uint64_t bytesPerSecond = kBytesPerSecond;
 };
 
 Settings ReadSettings() {
@@ -184,6 +188,8 @@ Settings ReadSettings() {
   s.channel = Text(j, "cdn_channel");
   if (const std::string m = Text(j, "cdn_manifest"); !m.empty()) s.manifest = m;
   if (const std::string u = Text(j, "cdn_url"); !u.empty()) s.url = u.back() == '/' ? u : u + "/";
+  if (j.contains("cdn_kbps") && j["cdn_kbps"].is_number_unsigned() && j["cdn_kbps"].get<std::uint64_t>() > 0)
+    s.bytesPerSecond = j["cdn_kbps"].get<std::uint64_t>() << 10;
   return s;
 }
 
@@ -204,6 +210,59 @@ bool Own() {
 }
 
 std::vector<std::string> g_packDirs;
+
+// ---- progress (cdn_progress.h): what the lobby terminals show ----
+
+std::mutex g_progressMutex;
+Progress g_progress;                 // under g_progressMutex
+std::vector<std::uint64_t> g_sizes;  // this pass's file sizes, 0 = not known yet; under g_progressMutex
+std::uint64_t g_passBase = 0;        // bytes of the pass's files before the current one; under g_progressMutex
+std::uint64_t g_passGot = 0;         // bytes received in this pass (not resumed ones); under g_progressMutex
+ULONGLONG g_passStart = 0;
+
+void Recount() {  // under g_progressMutex
+  g_progress.total = 0;
+  for (std::uint64_t n : g_sizes) g_progress.total += n;
+  const ULONGLONG spent = GetTickCount64() - g_passStart;
+  g_progress.rate = spent >= 1000 ? g_passGot * 1000 / spent : 0;
+}
+
+void StartPass(const std::vector<std::uint64_t>& sizes) {
+  std::lock_guard<std::mutex> lock(g_progressMutex);
+  g_sizes = sizes;
+  g_passBase = g_passGot = 0;
+  g_passStart = GetTickCount64();
+  g_progress = {};
+  g_progress.phase = Phase::Downloading;
+  g_progress.files = static_cast<int>(sizes.size());
+  Recount();
+}
+
+/// File `index` (0-based) starts; the ones before it are behind us, whatever became of them.
+void StartFile(std::size_t index) {
+  std::lock_guard<std::mutex> lock(g_progressMutex);
+  g_passBase = 0;
+  for (std::size_t i = 0; i < index && i < g_sizes.size(); ++i) g_passBase += g_sizes[i];
+  g_progress.phase = Phase::Downloading;
+  g_progress.file = static_cast<int>(index) + 1;
+  g_progress.done = g_passBase;
+  Recount();
+}
+
+/// The current file has `onDisk` bytes, `size` in all when known (0: not known); `got` more arrived just now.
+void FileMoved(std::uint64_t onDisk, std::uint64_t size, std::uint64_t got) {
+  std::lock_guard<std::mutex> lock(g_progressMutex);
+  const std::size_t i = static_cast<std::size_t>(g_progress.file - 1);
+  if (size > 0 && i < g_sizes.size()) g_sizes[i] = size;
+  g_passGot += got;
+  g_progress.done = g_passBase + onDisk;
+  Recount();
+}
+
+void SetPhase(Phase phase) {
+  std::lock_guard<std::mutex> lock(g_progressMutex);
+  g_progress.phase = phase;
+}
 
 // ---- the start after a download ----
 
@@ -271,7 +330,14 @@ void PutInUse(State* s) {
         there.empty() ? "was removed by the player" : ours ? "taken out: the CDN no longer lists it" : "was changed by the player: left to them");
     it = s->maps.erase(it);
   }
-  for (auto it = s->packs.begin(); it != s->packs.end();) it = s->wanted.count(it->first) != 0 ? std::next(it) : s->packs.erase(it);
+  for (auto it = s->packs.begin(); it != s->packs.end();) {
+    if (s->wanted.count(it->first) != 0) {
+      ++it;
+      continue;
+    }
+    Log(LogLevel::Info, "[EVR.CDN] pack %s taken out: the CDN no longer lists it", it->first.c_str());
+    it = s->packs.erase(it);
+  }
   for (const auto& [path, sha] : s->wanted)
     if (IsDir(PackPath(sha))) s->packs[path] = sha;
   if (before.maps.size() != s->maps.size() || before.packs != s->packs || before.stamps != s->stamps) SaveState(*s);
@@ -281,8 +347,43 @@ void PutInUse(State* s) {
 
 enum class Got { Yes, Later, Never };
 
+/// The file's size on the server (a HEAD request), 0 when it does not say.
+std::uint64_t RemoteSize(const std::string& url) {
+  std::wstring wide(url.begin(), url.end());  // SafePath: ASCII
+  URL_COMPONENTS uc{};
+  uc.dwStructSize = sizeof uc;
+  wchar_t host[256]{}, path[1024]{};
+  uc.lpszHostName = host;
+  uc.dwHostNameLength = 256;
+  uc.lpszUrlPath = path;
+  uc.dwUrlPathLength = 1024;
+  if (!WinHttpCrackUrl(wide.c_str(), 0, 0, &uc)) return 0;
+  std::uint64_t size = 0;
+  const HINTERNET s = WinHttpOpen(L"evr-runtime", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0);
+  if (s != nullptr) WinHttpSetTimeouts(s, 5000, 5000, 10000, 10000);
+  const HINTERNET c = s != nullptr ? WinHttpConnect(s, host, uc.nPort, 0) : nullptr;
+  const HINTERNET r = c != nullptr ? WinHttpOpenRequest(c, L"HEAD", path, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                                        uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)
+                                   : nullptr;
+  if (r != nullptr && WinHttpSendRequest(r, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+      WinHttpReceiveResponse(r, nullptr)) {
+    DWORD status = 0, len = sizeof status;
+    WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &len,
+                        WINHTTP_NO_HEADER_INDEX);
+    wchar_t length[32]{};
+    len = sizeof length;
+    if (status == 200 && WinHttpQueryHeaders(r, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX, length, &len,
+                                             WINHTTP_NO_HEADER_INDEX))
+      size = _wcstoui64(length, nullptr, 10);
+  }
+  if (r != nullptr) WinHttpCloseHandle(r);
+  if (c != nullptr) WinHttpCloseHandle(c);
+  if (s != nullptr) WinHttpCloseHandle(s);
+  return size;
+}
+
 /// GET url into `part`, going on where an earlier try stopped.
-Got Download(const std::string& url, const std::string& part) {
+Got Download(const std::string& url, const std::string& part, std::uint64_t bytesPerSecond) {
   std::wstring wide(url.begin(), url.end());  // SafePath: ASCII
   URL_COMPONENTS uc{};
   uc.dwStructSize = sizeof uc;
@@ -331,6 +432,7 @@ Got Download(const std::string& url, const std::string& part) {
           static_cast<unsigned long long>(room.QuadPart >> 20), static_cast<unsigned long long>((coming * 2 + kSpare) >> 20));
       result = Got::Never;
     } else if (f != nullptr) {
+      FileMoved(have, sized ? have + coming : 0, 0);
       std::vector<char> buf(256 << 10);
       std::uint64_t got = 0;
       const ULONGLONG start = GetTickCount64();
@@ -343,7 +445,8 @@ Got Download(const std::string& url, const std::string& part) {
         }
         if (std::fwrite(buf.data(), 1, n, f) != n) break;
         got += n;
-        const ULONGLONG due = got * 1000 / kBytesPerSecond, spent = GetTickCount64() - start;
+        FileMoved(have + got, sized ? have + coming : 0, n);
+        const ULONGLONG due = got * 1000 / bytesPerSecond, spent = GetTickCount64() - start;
         if (due > spent) Sleep(static_cast<DWORD>(due - spent));
       }
     }
@@ -421,7 +524,8 @@ Got Fetch(State* s, const Settings& settings, const WantedFile& w) {
   const std::string file = StorePath(w.sha256), part = file + ".part";
   Log(LogLevel::Info, "[EVR.CDN] %s: downloading", w.path.c_str());
   MoveFileExA(file.c_str(), part.c_str(), MOVEFILE_REPLACE_EXISTING);  // whole, but its unpacked copy is gone
-  if (const Got g = Download(settings.url + w.path, part); g != Got::Yes) return g;
+  if (const Got g = Download(settings.url + w.path, part, settings.bytesPerSecond); g != Got::Yes) return g;
+  SetPhase(Phase::Installing);  // the hash and the unpacking: the bar stays full meanwhile
   if (const std::string sha = HashFile(part); sha != w.sha256) {
     Log(LogLevel::Warning, "[EVR.CDN] %s refused: its sha256 is %s, the manifest says %s", w.path.c_str(), sha.c_str(), w.sha256.c_str());
     DeleteFileA(part.c_str());
@@ -455,9 +559,14 @@ void Clean(State* s) {
   for (const auto& [path, sha] : s->wanted) keep.insert(sha);
   for (const auto& [path, sha] : s->packs) keep.insert(sha);  // the previous one, still in use this session
   for (const std::string& n : Names(Dir() + "\\store"))
-    if (keep.count(n.substr(0, 64)) == 0) DeleteFileA((Dir() + "\\store\\" + n).c_str());
+    if (keep.count(n.substr(0, 64)) == 0 && DeleteFileA((Dir() + "\\store\\" + n).c_str()))
+      Log(LogLevel::Info, "[EVR.CDN] store\\%s removed: the CDN no longer lists it", n.c_str());
   for (const std::string& n : Names(Dir() + "\\packs"))
-    if (keep.count(n) == 0) RemoveTree(Dir() + "\\packs\\" + n);
+    if (keep.count(n) == 0) {
+      RemoveTree(Dir() + "\\packs\\" + n);
+      Log(LogLevel::Info, "[EVR.CDN] packs\\%s %s: the CDN no longer lists it", n.c_str(),
+          IsDir(Dir() + "\\packs\\" + n) ? "NOT removed (held): next start" : "removed");
+    }
   for (auto it = s->stamps.begin(); it != s->stamps.end();) it = keep.count(it->first) != 0 ? std::next(it) : s->stamps.erase(it);
   // The cache of the Atlas CDN, which this replaced.
   for (const char* old : {"\\files", "\\index.signed.json", "\\state.json"}) RemoveTree(Dir() + old);
@@ -493,9 +602,26 @@ void Work(const Settings& settings) {
   SaveState(s);
   Log(LogLevel::Info, "[EVR.CDN] %s: %zu files, %zu to download", folder.c_str(), files.size(), missing.size());
   for (; !missing.empty(); Sleep(missing.empty() ? 0 : kRetryMs)) {
+    std::vector<std::uint64_t> sizes;
+    for (const WantedFile& w : missing) sizes.push_back(RemoteSize(settings.url + w.path));
+    StartPass(sizes);  // matchmaking waits from here (cdn_progress.h)
+    const ULONGLONG start = GetTickCount64();
     std::vector<WantedFile> later;
-    for (const WantedFile& w : missing)
-      if (Fetch(&s, settings, w) == Got::Later) later.push_back(w);
+    int got = 0, refused = 0;
+    for (std::size_t i = 0; i < missing.size(); ++i) {
+      StartFile(i);
+      const Got g = Fetch(&s, settings, missing[i]);
+      if (g == Got::Later) later.push_back(missing[i]);
+      if (g == Got::Yes) ++got;
+      if (g == Got::Never) ++refused;
+    }
+    const Progress end = CurrentProgress();
+    SetPhase(Phase::Idle);  // matchmaking goes again, also when something failed
+    Log(later.empty() && refused == 0 ? LogLevel::Info : LogLevel::Warning,
+        "[EVR.CDN] pass done in %llu s: %d of %zu files downloaded and checked, %d refused, %zu to try again in a minute "
+        "(%llu of %llu bytes)",
+        static_cast<unsigned long long>((GetTickCount64() - start) / 1000), got, missing.size(), refused, later.size(),
+        static_cast<unsigned long long>(end.done), static_cast<unsigned long long>(end.total));
     missing = std::move(later);
   }
 }
@@ -515,6 +641,11 @@ void Prepare() {
 }
 
 const std::vector<std::string>& PackDirs() { return g_packDirs; }
+
+Progress CurrentProgress() {
+  std::lock_guard<std::mutex> lock(g_progressMutex);
+  return g_progress;
+}
 
 void StartDownloads() {
   const Settings settings = ReadSettings();

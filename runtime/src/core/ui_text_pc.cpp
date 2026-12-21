@@ -59,7 +59,25 @@ constexpr std::uint64_t kRetryMs = 500;
 SetItemTextFn g_setItemText = nullptr;  // the original (the trampoline once hooked)
 std::vector<UiTextFilter> g_filters;
 
+std::atomic<int> g_probeLeft{0};
+std::mutex g_probeMutex;
+std::map<std::pair<std::uint64_t, std::string>, bool> g_probeSeen;
+
+struct Watch {
+  std::uint64_t item;
+  UiTextWatch fn;
+};
+std::vector<Watch> g_watches;
+void Watched(void* pool, std::uint32_t index, std::uint64_t item, const char* text);  // below
+
 int SetItemTextHook(void* pool, std::uint32_t index, std::uint64_t item, const char* text) {
+  if (!g_watches.empty() && text != nullptr) Watched(pool, index, item, text);
+  if (g_probeLeft.load(std::memory_order_relaxed) > 0 && text != nullptr) {
+    std::lock_guard<std::mutex> lock(g_probeMutex);
+    if (g_probeSeen.emplace(std::make_pair(item, std::string(text).substr(0, 60)), true).second && g_probeLeft-- > 0)
+      Log(LogLevel::Info, "[EVR.TEXT] game sets item=%016llx pool=%p component=%u \"%.60s\"", (unsigned long long)item, pool,
+          index, text);
+  }
   for (UiTextFilter fn : g_filters)
     if (const char* r = fn(item, text)) text = r;
   return g_setItemText(pool, index, item, text);
@@ -120,6 +138,48 @@ Handle Resolve(std::uint64_t actor) {
   return h;
 }
 
+/// The name of the actor whose canvas component is (pool, index), searched in every game space; 0 if none.
+std::uint64_t ActorAt(void* pool, std::uint32_t index, void** spaceOut) {
+  void* game = nullptr;
+  if (!Read(reinterpret_cast<std::uintptr_t>(ResolveVA(kGameVA)), &game) || game == nullptr) return 0;
+  std::uint64_t spaces = 0;
+  if (!Read(reinterpret_cast<std::uintptr_t>(game) + kSpaceCount, &spaces) || spaces > 64) return 0;
+  for (std::uint64_t s = 0; s < spaces; ++s) {
+    void* space = g_getGameSpace(game, s);
+    std::uintptr_t table = 0, names = 0;
+    std::uint64_t count = 0;
+    if (space == nullptr || !Read(reinterpret_cast<std::uintptr_t>(space) + kActorTable, &table) ||
+        !Read(table + kTableNames, &names) || !Read(table + kTableCount, &count) || names == 0 || count > kMaxActors ||
+        !IsReadable(reinterpret_cast<const void*>(names), count * 8))
+      continue;
+    const auto* all = reinterpret_cast<const std::uint64_t*>(names);
+    for (std::uint64_t i = 0; i < count; ++i) {
+      Handle h{nullptr, 0};
+      g_find(&h, space, kIdentBase | i, kAnyComponent);
+      if (h.pool == pool && h.index == index) {
+        *spaceOut = space;
+        return all[i];
+      }
+    }
+  }
+  return 0;
+}
+
+void Watched(void* pool, std::uint32_t index, std::uint64_t item, const char* text) {
+  if (g_getGameSpace == nullptr || g_find == nullptr) return;
+  std::uint64_t actor = 0;
+  void* space = nullptr;
+  bool looked = false;
+  for (const Watch& w : g_watches) {
+    if (w.item != item) continue;
+    if (!looked) {
+      actor = ActorAt(pool, index, &space);
+      looked = true;
+    }
+    if (actor != 0) w.fn(reinterpret_cast<std::uint64_t>(space), actor, item, text);
+  }
+}
+
 void Drain() {
   if (!g_hasPending.load(std::memory_order_acquire)) return;
   const std::uint64_t now = GetTickCount64();
@@ -157,6 +217,12 @@ void Drain() {
 }
 
 }  // namespace
+
+void ProbeUiText(int limit) { g_probeLeft.store(limit); }
+
+void WatchUiText(std::uint64_t item, UiTextWatch fn) {
+  if (fn != nullptr) g_watches.push_back({item, fn});
+}
 
 void OnUiTextSet(UiTextFilter fn) {
   if (fn != nullptr) g_filters.push_back(fn);

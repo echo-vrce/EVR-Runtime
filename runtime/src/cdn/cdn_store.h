@@ -10,8 +10,11 @@
 //   plugins\cdn\packs\<sha256>\   packs, unpacked
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
+
+#include "cdn/cdn_progress.h"
 
 namespace evr_cdn {
 
@@ -23,5 +26,12 @@ const std::vector<std::string>& PackDirs();
 
 /// Starts the download worker.
 void StartDownloads();
+
+/// What the worker is doing now (cdn_progress.h). Any thread.
+Progress CurrentProgress();
+
+/// The lobby terminals' progress and hold (cdn_terminal_pc.cpp). A text watch and filter, an event listener and a
+/// frame callback: call before InstallUiText, InstallEventHook and InstallFrameHook.
+void InstallTerminal();
 
 }  // namespace evr_cdn

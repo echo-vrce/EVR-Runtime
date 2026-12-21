@@ -22,6 +22,15 @@ UiTextResult PostUiText(std::uint64_t actor, std::uint64_t item, const std::stri
 using UiTextFilter = const char* (*)(std::uint64_t item, const char* text);
 void OnUiTextSet(UiTextFilter fn);
 
+/// Called when the game itself sets canvas item `item`, with the game space and actor whose canvas it is (found by a search of the
+/// game spaces, so watch only items set now and then, such as page labels). Before the filters run; game-loop thread.
+/// Register at runtime start; never removed.
+using UiTextWatch = void (*)(std::uint64_t space, std::uint64_t actor, std::uint64_t item, const char* text);
+void WatchUiText(std::uint64_t item, UiTextWatch fn);
+
+/// Dev aid: logs the first `limit` distinct (item, text) pairs the game itself sets ([EVR.TEXT] game sets ...).
+void ProbeUiText(int limit);
+
 /// Hooks the game's text setter and registers the frame callback that drains the queue.
 bool InstallUiText();
 

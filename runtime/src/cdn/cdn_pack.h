@@ -1,5 +1,5 @@
 // cdn/cdn_pack.h: a posters or cosmetics pack from the CDN, pure logic shared by PC and Quest. A zip holding
-//   evr_cdn.json                          {"schema": 1, "entries": [...]}: the entries of cdn_index.h
+//   evr_cdn.json                          {"schema": 1 or 2, "entries": [...]}: the entries of cdn_index.h (2: has "when" entries)
 //   files/<sha256>                        the bytes of each entry
 //   data/rad15/<win10|android>/{manifests/<16 hex>, packages/<16 hex>_<n>}   package sets (models), optional
 // made by runtime/tools/make_cdn_pack.py. Any other member is refused, so no name can leave the pack's folder.

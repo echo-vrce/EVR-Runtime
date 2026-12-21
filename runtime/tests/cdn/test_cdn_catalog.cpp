@@ -205,6 +205,9 @@ TEST(CdnCatalog, NamesSetListsWholeTexturesAndTheLobbyPoster) {
   add(fp::kTextureDescriptorType, 0x60, "pc");  // a stock fix replaces a stock name: never in the set
   add(fp::kTexturePayloadType, 0x60, "pc");
   idx.entries[idx.entries.size() - 1].kind = idx.entries[idx.entries.size() - 2].kind = evr_cdn::kStockFixKind;
+  add(fp::kTextureDescriptorType, 0x70, "pc");  // Christmas-lobby-only: stands in for a name listed elsewhere
+  add(fp::kTexturePayloadType, 0x70, "pc");
+  idx.entries[idx.entries.size() - 1].when = idx.entries[idx.entries.size() - 2].when = evr_cdn::kWhenChristmasLobby;
   const auto names = evr_cdn::TextureNames(idx, fp::kWin10, "pc");
   EXPECT_EQ(names, (std::vector<std::uint64_t>{0x10, 0x40, evr_cdn::kLobbyPoster}));
   fp::PackageSet set;
