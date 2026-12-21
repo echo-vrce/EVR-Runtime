@@ -1,5 +1,9 @@
 # runtime/quest/features/cosmetics: the cosmetics feature on Quest
 
+## Default (since 2026-12-21, game/switches.h)
+At **stage B by default**: `evr-look-cosmetics` puts it back to stage A (look only). stage B by default (still only where every pin it acts through is name + signature). `evr-off-cosmetics` keeps its meaning: the feature is off entirely. `evr-on-cosmetics` is still accepted and changes nothing. Off beats on when both files exist. The decision is made in ONE place, `runtime/quest/game/switches.h` (tested by `tests/switches_test.cpp`); where older text below says stage B needs `evr-on-cosmetics`, read it as this default.
+
+
 A port of the PC feature `runtime/src/cosmetics/cosmetics_pc.cpp` (Story rarity in the item frames, the booth's
 rarity label and source line) onto libr15's own functions, written the way `game/game.cpp` writes its hooks. Lane P1,
 stage 3, 2026-12-20 (UTC). Proven OFF the headset only: nothing here has run inside the game yet.

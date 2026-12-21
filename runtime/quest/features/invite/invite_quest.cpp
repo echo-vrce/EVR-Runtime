@@ -15,6 +15,7 @@
 
 #include "features/invite/invite_pins.h"
 #include "log/log.h"
+#include "game/switches.h"
 #include "platform/platform.h"
 
 namespace evr::quest::invite {
@@ -37,8 +38,10 @@ struct State {
     bool joinReady = false;
     evr_invite::Result last;
     std::string lastRegion, lastExpires, lastGuild;
+    std::function<std::string()> baseSource;  // features/social ServiceBase (lane B14), when kAddressFile is absent
     std::function<std::string(const std::string&)> codeForLabel;  // features/regions CodeForLabel (0.10.4)
     std::function<std::string()> chosenGuild;                     // features/regions ChosenGuild (0.10.4)
+    std::function<void()> created;                                // features/regions NoteCreated (0.10.6)
     std::string pendingJoin;  // a lobby id for the next frame; "" = none
     std::atomic<uint64_t> lines{0};
     std::atomic<int> requests{0};
@@ -111,6 +114,12 @@ void Create(std::string region, std::string expires, std::string guild) {
     const Rpc r = Call("invite/create", CreateBody(code, seconds, guild));
     const evr_invite::Result out = ReadCreate(r.ok, r.body, r.error);
     Store(out);
+    std::function<void()> created;
+    {
+        std::lock_guard<std::mutex> lock(S().mutex);
+        created = S().created;
+    }
+    if (created) created();  // 0.10.6: the share page opens for a refused create too
     log::Log("invite create guild=%s region=%s (%s) expires_s=%lld -> %s code_len=%zu lobby_len=%zu status=%ld",
              guild.empty() ? "main" : "picked", code.c_str(), known.empty() ? "matched" : "regions feature", seconds,
              out.ok ? "ok" : out.error.c_str(), out.code.size(), out.matchId.size(), r.status);
@@ -193,14 +202,17 @@ InstallResult Install(void* libr15, uint64_t bias, const std::string& root) {
     }
     log::Log("invite check BeginMultiplayer %s, routing words %d/%d, empty SUuid %s", begin ? "found" : "NOT FOUND", words,
              nWords, t.nil ? "found" : "not found");
-    const bool stageB = FileExists(root + "/" + kSwitchFile);
+    const bool stageB = evr::quest::switches::Decide(root, "invite").stageB;  // default A (game/switches.h)
     std::string address;
     if (!stageB) {
         log::Log("invite stage B off (no %s): MetricLog lengths only, no request", kSwitchFile);
     } else {
-        address = ParseServiceAddress(evr::ReadFile(root + "/" + kAddressFile));
+        const char* from = "";
+        address = StageBAddress(root, &from);
         if (address.empty())
-            log::Log("invite stage B: no valid address in %s: no request will be made", kAddressFile);
+            log::Log("invite stage B: no valid address (from %s): no request will be made", from);
+        else
+            log::Log("invite stage B: address from %s", from);
     }
     HttpFn http = [](const char* m, const std::string& u, const std::string& b, const std::string& p, std::size_t mx) {
         return evr::Http(m, u, b, p, mx);
@@ -213,11 +225,34 @@ void SetTokenSource(std::function<std::string()> source) {
     S().token = std::move(source);
 }
 
+void SetBaseSource(std::function<std::string()> source) {
+    std::lock_guard<std::mutex> lock(S().mutex);
+    S().baseSource = std::move(source);
+}
+
+// As on PC (invite_pc.cpp calls evr_social::CallRpc = the social base): features/social's base, unless the override
+// file kAddressFile exists (lane B14).
+std::string StageBAddress(const std::string& root, const char** from) {
+    const bool ownFile = FileExists(root + "/" + kAddressFile);
+    std::function<std::string()> social;
+    {
+        std::lock_guard<std::mutex> lock(S().mutex);
+        social = S().baseSource;
+    }
+    if (from) *from = ownFile ? kAddressFile : "social";
+    return ownFile ? ParseServiceAddress(evr::ReadFile(root + "/" + kAddressFile)) : (social ? social() : std::string());
+}
+
 void SetRegionSource(std::function<std::string(const std::string&)> codeForLabel,
                      std::function<std::string()> chosenGuild) {
     std::lock_guard<std::mutex> lock(S().mutex);
     S().codeForLabel = std::move(codeForLabel);
     S().chosenGuild = std::move(chosenGuild);
+}
+
+void SetCreatedSink(std::function<void()> sink) {
+    std::lock_guard<std::mutex> lock(S().mutex);
+    S().created = std::move(sink);
 }
 
 void OnMetricLog(uint64_t line, uint64_t length) {

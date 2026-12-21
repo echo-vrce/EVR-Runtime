@@ -220,3 +220,44 @@ TEST(InviteStandIn, JoinWithoutTheGameFunctionStartsNothing) {
     iv::OnFrame(g_game.data());
     EXPECT_EQ(g_begins.load(), 1);
 }
+
+#include <fstream>
+
+// Lane B14: one address for every feature. Without evr-invite-service the base is features/social's; with it, the file.
+TEST(InviteStandIn, BaseFromSocialUnlessOwnFileExists) {
+    const std::string root = "/tmp/evrq-b14-invite-root";
+    std::system(("rm -rf " + root + " && mkdir -p " + root).c_str());
+    const char* from = "";
+    iv::SetBaseSource(nullptr);
+    EXPECT_EQ(iv::StageBAddress(root, &from), "");
+    iv::SetBaseSource([] { return std::string("http://127.0.0.1:7"); });
+    EXPECT_EQ(iv::StageBAddress(root, &from), "http://127.0.0.1:7");
+    EXPECT_STREQ(from, "social");
+    std::ofstream(root + "/evr-invite-service") << "http://127.0.0.1:9/\n";
+    EXPECT_EQ(iv::StageBAddress(root, &from), "http://127.0.0.1:9");
+    EXPECT_STREQ(from, "evr-invite-service");
+    iv::SetBaseSource(nullptr);
+}
+
+// 0.10.6 (invite_pc.cpp Create -> evr_regions::NoteCreated): the sink is told once per answered create, made or refused.
+TEST(InviteStandIn, CreatedSinkToldForMadeAndRefusedCreates) {
+    std::atomic<int> told{0};
+    iv::SetCreatedSink([&told] { ++told; });
+    iv::SetTokenSource([] { return std::string("test-token-1"); });
+    iv::InstallAt(Join(), true, Server().Base(), RealHttp);
+    Click(kCreate);
+    iv::WaitIdleForTest();
+    EXPECT_EQ(Server().Take().size(), 2u);
+    EXPECT_EQ(told.load(), 1);  // made
+    iv::SetTokenSource(nullptr);
+    Click(kCreate);
+    iv::WaitIdleForTest();
+    EXPECT_EQ(Server().Take().size(), 0u);
+    EXPECT_FALSE(evr_invite::Last().ok);
+    EXPECT_EQ(told.load(), 2);  // refused (nothing sent): the game opens the share page for it too
+    iv::InstallAt(Join(), false, Server().Base(), RealHttp);
+    Click(kCreate);
+    iv::WaitIdleForTest();
+    EXPECT_EQ(told.load(), 2);  // stage A runs no create
+    iv::SetCreatedSink(nullptr);
+}

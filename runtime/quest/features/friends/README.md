@@ -1,5 +1,9 @@
 # The FRIENDS panel on the Quest (lane P2, stage 3, 2026-12-20)
 
+## Default (since 2026-12-21, game/switches.h)
+At **stage B by default**: `evr-look-friends` puts it back to stage A (look only). stage B by default (the roster request, with social's token). NEW: `evr-off-friends` puts it back to stage A (observers, no request). `evr-on-friends` is still accepted and changes nothing. Off beats on when both files exist. The decision is made in ONE place, `runtime/quest/game/switches.h` (tested by `tests/switches_test.cpp`); where older text below says stage B needs `evr-on-friends`, read it as this default.
+
+
 Port of `runtime/src/friends/` + `runtime/src/social/` (PC) to the Quest, proven OFF the headset. Labels: MEASURED (run,
 and what), READ (`path:line`), INFERRED (from what), NOT FOUND (what was searched).
 

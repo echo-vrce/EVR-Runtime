@@ -34,11 +34,23 @@ InstallResult InstallAt(const Targets& t, bool stageB, const std::string& addres
 /// Where the player's token comes from (none by default, then nothing is sent).
 void SetTokenSource(std::function<std::string()> source);
 
+/// The service base when `evr-invite-service` is absent (lane B14: features/social ServiceBase, as on PC). Read at
+/// Install. Unset or "": no request.
+void SetBaseSource(std::function<std::string()> source);
+/// The stage-B address Install uses: `<root>/evr-invite-service` when that file exists (parsed; "" if invalid), else the
+/// base source's. `*from` gets the source's name.
+std::string StageBAddress(const std::string& root, const char** from);
+
 /// 0.10.4: features/regions' CodeForLabel (a SERVER REGION label it wrote -> Atlas code, "" otherwise) and
 /// ChosenGuild (the GUILD row's Atlas group id, "" = main). Unset = the 0.10.3 behaviour (match via invite/regions,
 /// no group_id).
 void SetRegionSource(std::function<std::string(const std::string&)> codeForLabel,
                      std::function<std::string()> chosenGuild);
+
+/// 0.10.6 (invite_pc.cpp Create calls evr_regions::NoteCreated): called once after every answered create (made or
+/// refused, since the game opens the SHARE INVITE page for both), from the create's worker thread. game.cpp hands
+/// features/regions' NoteCreated. Unset = nothing called (the 0.10.4 behaviour).
+void SetCreatedSink(std::function<void()> sink);
 
 /// game/ DMetricLog, before the original: x0 = line, x1 = length. Any thread the game logs from.
 void OnMetricLog(uint64_t line, uint64_t length);

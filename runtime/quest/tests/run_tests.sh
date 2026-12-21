@@ -42,4 +42,22 @@ m1=$?
 $CXX -pthread -o "$B/e2e_mut" tests/e2e_test.cpp tests/e2e_funcs.S hook/hook.cpp "$B/reloc_mut.cpp" && "$B/e2e_mut" > "$B/mut2.out" 2>&1
 m2=$?
 echo "control: mutated reloc_test rc=$m1 ($(grep -c '^FAIL' "$B/mut1.out") FAIL lines), mutated e2e_test rc=$m2 (last: $(tail -1 "$B/mut2.out"))"
-[ $r1 -eq 0 ] && [ $r2 -eq 0 ] && [ $r3 -eq 0 ] && [ $r4 -eq 0 ] && [ $m1 -ne 0 ] && [ $m2 -ne 0 ]
+# The default table (game/switches.h, lane R1b 2026-12-21): every check, then a planted bug (off no longer beats on)
+# that must fail exactly one check (Decide_OffBeatsOn), then every table name must be asked for by its feature.
+$CXX -o "$B/switches_test" tests/switches_test.cpp || exit 1
+"$B/switches_test"; r5=$?
+mkdir -p "$B/swmut/game"
+sed 's/if (f.offFile \&\& exists(f.offFile)) return/if (f.offFile \&\& exists(f.offFile) \&\& !exists(f.onFile)) return/' \
+    game/switches.h > "$B/swmut/game/switches.h"
+echo "planted bug lines: $(grep -c '!exists(f.onFile)' "$B/swmut/game/switches.h")"
+g++ -std=c++17 -O2 -Wall -Wextra -I"$B/swmut" -I. -o "$B/switches_mut" tests/switches_test.cpp && "$B/switches_mut" > "$B/swmut.out" 2>&1
+m3=$?
+echo "control: planted switches_test rc=$m3, FAIL lines: $(grep '^FAIL' "$B/swmut.out" | cut -d: -f1 | tr '\n' ' ')"
+users=0; missing=""
+for n in $(sed -n 's/^    {"\([a-z]*\)", \(true\|false\),.*/\1/p' game/switches.h); do
+    if grep -rqF "Decide(root, \"$n\")" features game; then users=$((users + 1)); else missing="$missing $n"; fi
+done
+echo "switch table users: $users/15${missing:+ (missing:$missing)}"
+echo "switches_test rc=$r5"
+[ $r1 -eq 0 ] && [ $r2 -eq 0 ] && [ $r3 -eq 0 ] && [ $r4 -eq 0 ] && [ $m1 -ne 0 ] && [ $m2 -ne 0 ] && [ $r5 -eq 0 ] &&
+    [ $m3 -eq 1 ] && [ $users -eq 15 ]

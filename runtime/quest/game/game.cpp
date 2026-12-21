@@ -27,10 +27,15 @@
 #include "features/resources/resources_quest.h"
 #include "features/social/social_quest.h"
 #include "features/updates/updates_quest.h"
+#include "features/veilnet/veilnet_quest.h"
+#include "features/station/station_quest.h"
 #include "features/wording/wording_quest.h"
+#include "crash/crash.h"
+#include "crash/guard.h"
 #include "game/pins.h"
 #include "hook/hook.h"
 #include "log/log.h"
+#include "game/switches.h"
 #include "module/module.h"
 
 namespace evr::quest::game {
@@ -123,8 +128,10 @@ std::atomic<uint64_t> g_passes{0};  // CR15Game::Update calls with x1 == 0 = Run
 
 Ret DR15GameUpdate(EVR_ARGS) {  // (this, u64)
     const uint64_t n = ++g_calls[kR15GameUpdate];
-    if (n == 1 || n % 600 == 0)
+    if (n == 1 || n % 600 == 0) {
         log::Log("frame %llu (CR15Game::Update arg=%llu)", static_cast<ull>(n), static_cast<ull>(a1));
+        crash::Reassert();  // the game's breakpad takes SIGSEGV after our start: ours back in front, once (lane B16)
+    }
     // One RunLoop pass (x1 == 0): every feature's frame callback, in the order the READMEs give (lane B8). Each one
     // returns at once while its stage B is off; each is safe before its Install (atomics / mutex, READ).
     if (a1 == 0) {
@@ -135,6 +142,8 @@ Ret DR15GameUpdate(EVR_ARGS) {  // (this, u64)
         evr::quest::earlyquit::OnFrame(); // the warning bit (stage B)
         evr::quest::invite::OnFrame(reinterpret_cast<void*>(a0));  // a staged join (stage B); x0 is the CR15Game
         evr::quest::regions::OnRowFrame();  // the GUILD row's texts (stage B only; lane U3)
+        evr::quest::veilnet::OnFrame(reinterpret_cast<void*>(a0));  // netgame look (only with evr-observe-veilnet)
+        evr::quest::station::OnFrame();   // equipment-station look (only with evr-observe-station; lane ST1)
     }
     return Orig(kR15GameUpdate, EVR_PASS);
 }
@@ -145,18 +154,29 @@ Ret DExclusiveUpdateGame(EVR_ARGS) {  // (this)
     return Orig(kExclusiveUpdateGame, EVR_PASS);
 }
 
-// (this, SComponentEvent const& ev, u32 flags): the first 8 bytes of ev (a const& is always readable).
+// One guard site per event hook (crash/guard.h): after N bad reads that hook stops reading for the session.
+guard::Site g_evSite[3] = {guard::Site("SendComponentEvent"), guard::Site("SendComponentEventGlobal"),
+                           guard::Site("SendComponentEventAllLoaded")};
+
+// (this, SComponentEvent const& ev, u32 flags): the first 8 bytes of ev. Guarded (lane CS1): ev's words 0-3 are copied
+// once (words 1-3 for updates' callback, zero when not readable); an unreadable word 0 passes the call through.
 Ret EventCommon(int id, EVR_ARGS) {
     const uint64_t n = ++g_calls[id];
-    if (a1) {
-        const uint64_t w = *reinterpret_cast<const uint64_t*>(a1);
+    uint64_t ev[4] = {0, 0, 0, 0};
+    uint64_t evp = a1;  // what this body reads: the game's pointer (guard off, as at fd32378) or the guarded copy
+    if (a1 && guard::On()) {
+        if (guard::ReadPrefer(g_evSite[id - kSendComponentEvent], a1, ev, sizeof ev, 8) == 0) return Orig(id, EVR_PASS);
+        evp = reinterpret_cast<uint64_t>(ev);
+    }
+    if (evp) {
+        const uint64_t w = *reinterpret_cast<const uint64_t*>(evp);
         const int k = AddDistinct(id, w);
         if (k >= 0)
             log::Log("event %s distinct #%d first-word=0x%016llx flags=0x%x (call %llu)", kPins[id].label, k + 1,
                      static_cast<ull>(w), static_cast<unsigned>(a2), static_cast<ull>(n));
     }
     if (n % 20000 == 0) log::Log("event %s calls=%llu", kPins[id].label, static_cast<ull>(n));
-    if (id == kSendComponentEvent && a1) evr::quest::updates::OnComponentEvent(a0, a1);  // lane U1's callback
+    if (id == kSendComponentEvent && evp) evr::quest::updates::OnComponentEvent(a0, evp);  // lane U1's callback
     return Orig(id, EVR_PASS);
 }
 Ret DSendComponentEvent(EVR_ARGS) { return EventCommon(kSendComponentEvent, EVR_PASS); }
@@ -418,7 +438,7 @@ void Work(const std::string& root) {
         }
         // Lane B13: an inline patch on AddPackage makes Ducky's season verdict (it checks that function's first code
         // word) refuse the Christmas lobby. Its only consumer is the package side, which needs evr-on-packages anyway.
-        if (i == kAddPackage && !FileExists(root + "/evr-on-packages")) {
+        if (i == kAddPackage && !evr::quest::switches::Decide(root, "packages").stageB) {
             log::Log("hook %s not installed (no evr-on-packages: its only consumer; keeps the season mount's code "
                      "check intact)", kPins[i].label);
             continue;
@@ -450,6 +470,8 @@ void Work(const std::string& root) {
         ++installed;
     }
     log::Log("hooks %d/%d installed", installed, found);
+    // Which features run at stage B, said once (game/switches.h is the one place that decides it).
+    log::Log("features %s", evr::quest::switches::Summary(root).c_str());
     // Features (runtime/quest/features/<name>/): each resolves and hooks its own table after the identity check.
     evr::quest::cosmetics::Install(h, m.bias, root);
     evr::quest::wording::Install(h, m.bias, root);
@@ -459,6 +481,12 @@ void Work(const std::string& root) {
     evr::quest::social::Install(root, m.bias);
     evr::quest::friends::SetTokenSource(&evr::quest::social::Token);
     evr::quest::invite::SetTokenSource(&evr::quest::social::Token);
+    // One address for every feature, as on PC (lane B14): social's base unless the feature's own file exists.
+    evr::quest::friends::SetBaseSource(&evr::quest::social::ServiceBase);
+    evr::quest::invite::SetBaseSource(&evr::quest::social::ServiceBase);
+    evr::quest::regions::SetBaseSource(&evr::quest::social::ServiceBase);
+    evr::quest::cdn::SetBaseSource(&evr::quest::social::ServiceBase);
+    evr::quest::cdn::SetTokenSource(&evr::quest::social::Token);
     evr::quest::friends::Install(root, m.bias);  // stage A observers; stage B needs evr-on-friends (never on in tests)
     evr::quest::cdn::Install(root, h, m.bias);    // stage A observer on Attach; stage B needs evr-on-cdn (never)
     {
@@ -481,6 +509,14 @@ void Work(const std::string& root) {
     evr::quest::regions::Install(root);
     evr::quest::regions::InstallRow(h, m.bias, root);  // GUILD row (lane U3): LocLookup observer; Enable via cosmetics
     evr::quest::invite::SetRegionSource(&evr::quest::regions::CodeForLabel, &evr::quest::regions::ChosenGuild);
+    evr::quest::invite::SetCreatedSink(&evr::quest::regions::NoteCreated);
+    // VeilNet stage A (lane VS1): LAST, so every hook above keeps its count and order; without evr-observe-veilnet it
+    // reads no pin, hooks nothing and logs one line.
+    evr::quest::veilnet::Install(h, m.bias, root);
+    // Equipment-station stage A (lane ST1): after VeilNet; installs no hook at all; without evr-observe-station it logs
+    // one line and OnFrame returns at once.
+    evr::quest::station::Install(root);
+    if (crash::Installed()) crash::RefreshModules();  // libr15 is mapped now: a crash line names it (no log line)
     SampleRates();
 }
 

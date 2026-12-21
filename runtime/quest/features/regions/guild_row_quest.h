@@ -36,6 +36,15 @@ void OnRowFrame();
 /// regions.h CodeForShownRegion: Atlas's code for the SERVER REGION value the game looked up last, "" if not ours.
 std::string CodeForShownRegion();
 
+/// 0.10.6 regions.h NoteCreated: a create was answered (made or refused; features/invite calls it through
+/// invite::SetCreatedSink). While it is the GUILD row, OnRowFrame writes the GUILD texts again every 100 ms for 3 s,
+/// into the row and into the SHARE INVITE page's 4th row (guild_row.h kShareLabelElement / kShareValueElement on the
+/// picker canvas), because the game puts the AI row's stock texts back there. Any thread. Nothing in stage A.
+void NoteCreated();
+/// 0.10.6 regions.h SetCanvasText: CUICanvasInstance::SetText through the pointer InstallRow resolved (for the PC's
+/// CHANGE CONFIG, not ported yet). False for a null canvas or text, or before the setter is known. Game-loop thread.
+bool SetCanvasText(void* canvas, std::uint32_t id, const char* text);
+
 /// Where a canvas instance's ASSET id lives on Quest (lane B13): `*(*(canvas + 0x08) + 0x38)`. +0x08 is the
 /// CUICanvasResource that CUICanvasInstance::Load stores (READ libr15 0x01a62960 `str x8, [x21, #0x8]`), +0x38 the
 /// name CResource::SetName stores (READ 0x013e7de4 `str x1, [x0, #0x38]`), the same place PC reads (res+0x38). The
@@ -54,6 +63,8 @@ void SetCanvasCalls(CanvasNameFn name, CanvasSetTextFn setText);
 
 // Tests: the canvas calls by stand-ins, and a clean slate.
 void SetCanvasCallsForTest(CanvasNameFn name, CanvasSetTextFn setText);
+using ClockFn = long long (*)();
+void SetClockForTest(ClockFn clock);  // milliseconds; null = the steady clock again
 void ResetRowForTests();
 int RowPickForTest();
 bool RowIsGuildForTest();

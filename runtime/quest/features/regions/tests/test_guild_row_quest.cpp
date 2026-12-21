@@ -71,7 +71,7 @@ class GuildRow : public ::testing::Test {
     g_writes.clear();
   }
   void TearDown() override {
-    for (const char* f : {"evr-on-regions", "evr-invite-service"}) unlink((root + "/" + f).c_str());
+    for (const char* f : {"evr-on-regions", "evr-look-regions", "evr-invite-service"}) unlink((root + "/" + f).c_str());
     rmdir(root.c_str());
   }
   void Put(const char* f, const char* text = "") { std::ofstream(root + "/" + f) << text; }
@@ -99,6 +99,7 @@ class GuildRow : public ::testing::Test {
 using Writes = std::vector<std::tuple<void*, std::uint32_t, std::string>>;
 
 TEST_F(GuildRow, StageAOnlyLooks) {
+  Put("evr-look-regions");  // since 2026-12-21 the default is stage B (game/switches.h): this test SAYS stage A
   guilds = kSeveral;
   Put("evr-invite-service", "http://127.0.0.1:9/\n");
   rg::SetTokenSource([] { return std::string("tok"); });
@@ -206,3 +207,70 @@ TEST(CanvasAsset, ReadsTheResourceNameNotTheGenericDataName) {
 }
 
 }  // namespace
+
+// 0.10.6 (regions_pc.cpp NoteCreated / Frame / WriteRowTexts): after a create the GUILD texts are written again every
+// 100 ms for 3 s, into the row and into the SHARE INVITE page (elements 23/24 of the picker canvas).
+namespace {
+long long g_now = 10000;
+long long FakeNow() { return g_now; }
+bool g_pickerReloaded = false;  // the picker canvas pointer no longer names the picker (a reloaded menu)
+std::uint64_t ReloadName(void* c) { return (c == kPicker && g_pickerReloaded) ? 0x6666666666666666ULL : StandinName(c); }
+Writes Row(const char* v) { return Writes{{kRow, gr::kLabelElement, "GUILD"}, {kRow, gr::kValueElement, v}}; }
+Writes RowAndShare(const char* v) {
+  Writes w = Row(v);
+  w.emplace_back(kPicker, gr::kShareLabelElement, "GUILD");
+  w.emplace_back(kPicker, gr::kShareValueElement, v);
+  return w;
+}
+}  // namespace
+
+TEST_F(GuildRow, CreateRewritesRowAndSharePageForThreeSeconds) {
+  rg::SetClockForTest(&FakeNow);
+  Arm(kOne);
+  HideAiRow(1);
+  EXPECT_EQ(Frame(), Row("Solo"));
+  EXPECT_TRUE(Frame().empty());
+  rg::NoteCreated();
+  EXPECT_EQ(Frame(), RowAndShare("Solo"));
+  EXPECT_TRUE(Frame().empty());  // not again within 100 ms
+  g_now += 100;
+  EXPECT_EQ(Frame(), RowAndShare("Solo"));
+  g_now += 2799;  // 2899 ms after the create
+  EXPECT_EQ(Frame(), RowAndShare("Solo"));
+  g_now += 101;  // 3000 ms: the window is over
+  EXPECT_TRUE(Frame().empty());
+  rg::SetClockForTest(nullptr);
+}
+
+TEST_F(GuildRow, CreateWithTheAiRowWritesNothing) {
+  rg::SetClockForTest(&FakeNow);
+  Arm(kOne);
+  for (std::uint32_t e : gr::kRowElements) EXPECT_EQ(rg::FilterEnable(W(kRow), e, 1), 1u);
+  rg::NoteCreated();
+  EXPECT_TRUE(Frame().empty());
+  g_now += 100;
+  EXPECT_TRUE(Frame().empty());
+  rg::SetClockForTest(nullptr);
+}
+
+TEST_F(GuildRow, SharePageOfAReloadedMenuIsNotWritten) {
+  rg::SetClockForTest(&FakeNow);
+  rg::SetCanvasCallsForTest(&ReloadName, &StandinSetText);
+  Arm(kOne);
+  HideAiRow(1);
+  Frame();
+  g_pickerReloaded = true;
+  rg::NoteCreated();
+  EXPECT_EQ(Frame(), Row("Solo"));  // the row only
+  g_pickerReloaded = false;
+  rg::SetClockForTest(nullptr);
+}
+
+TEST_F(GuildRow, SetCanvasTextGuards) {
+  EXPECT_FALSE(rg::SetCanvasText(nullptr, 7, "x"));
+  EXPECT_FALSE(rg::SetCanvasText(kRow, 7, nullptr));
+  EXPECT_TRUE(rg::SetCanvasText(kRow, 7, "x"));
+  EXPECT_EQ(g_writes, (Writes{{kRow, 7u, "x"}}));
+  rg::SetCanvasCallsForTest(&StandinName, nullptr);
+  EXPECT_FALSE(rg::SetCanvasText(kRow, 7, "x"));
+}

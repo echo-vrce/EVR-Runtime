@@ -187,15 +187,18 @@ TEST_F(Handover, E_EachSwitchMissing) {
         std::remove((root + "/evr-on-cdn").c_str());
         std::remove((root + "/evr-cdn.json").c_str());
         std::remove((root + "/evr-on-resources").c_str());
+        std::remove((root + "/evr-look-resources").c_str());
         if (k.on) { ASSERT_TRUE(evr::WriteFileAtomic(root + "/evr-on-cdn", "")); }
         if (k.base) { ASSERT_TRUE(evr::WriteFileAtomic(root + "/evr-cdn.json", cfg)); }
+        // since 2026-12-21 the default is stage B (game/switches.h): this test SAYS stage A (evr-look-resources) for the missing case
         if (k.resources) { ASSERT_TRUE(evr::WriteFileAtomic(root + "/evr-on-resources", "")); }
+        else { ASSERT_TRUE(evr::WriteFileAtomic(root + "/evr-look-resources", "")); }
         std::string base, why;
         EXPECT_FALSE(cdn::ReadAllSwitches(root, &base, &why));
         std::printf("MEASURE Qe on=%d base=%d resources=%d: %s\n", k.on, k.base, k.resources, why.c_str());
         if (!k.on) { EXPECT_NE(why.find("evr-on-cdn"), std::string::npos); }
         if (!k.base) { EXPECT_NE(why.find("cdn_base"), std::string::npos); }
-        if (!k.resources) { EXPECT_NE(why.find("evr-on-resources"), std::string::npos); }
+        if (!k.resources) { EXPECT_NE(why.find("evr-look-resources"), std::string::npos); }
         cdn::Start(root);
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
@@ -205,6 +208,9 @@ TEST_F(Handover, E_EachSwitchMissing) {
     EXPECT_EQ(res::GetStats().served, 0u);
     // the resources switch is off also with evr-off-resources or the nohook file next to evr-on-resources
     std::string why;
+    std::remove((root + "/evr-look-resources").c_str());
+    std::remove((root + "/evr-on-resources").c_str());
+    EXPECT_TRUE(cdn::ReadResourcesSwitch(root, &why)) << "no file: resources serves by default";
     ASSERT_TRUE(evr::WriteFileAtomic(root + "/evr-on-resources", ""));
     EXPECT_TRUE(cdn::ReadResourcesSwitch(root, &why));
     ASSERT_TRUE(evr::WriteFileAtomic(root + "/evr-nohook-AsyncResourceIOCallback", ""));

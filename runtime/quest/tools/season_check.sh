@@ -2,9 +2,13 @@
 # season_check.sh: does the Christmas (season) lobby survive our runtime? (lane B13, 2026-12-20)
 #
 # Run it ON THE BUILD MACHINE (the one with adb and the headset), after every runtime build is installed:
-#   bash season_check.sh [seconds=45] [switch files, comma-separated, or none] [recorder file]
+#   bash season_check.sh [seconds=45] [switch files, comma-separated, or none, or stageA] [recorder file]
 # It makes ONE unworn launch of com.readyatdawn.afk with NO switch file in the EVR folder (or exactly the files you
-# name, for a control), force-stops it after <seconds>, then COUNTS the base app's lines that contain xmas / Xmas /
+# name, for a control), force-stops it after <seconds>, then COUNTS
+# What "no switch file" measures changed on 2026-12-21 (game/switches.h): the runtime's DEFAULT, i.e. the nine
+# features resources, createjoin, cosmetics, wording, updates, earlyquit, social, friends, regions at stage B (what a
+# stranger installs). `stageA` as the second argument puts the nine evr-look- files there instead: every feature
+# at stage A, as "no switch file" meant before. Clearing evr-on-* therefore no longer means stage A. the base app's lines that contain xmas / Xmas /
 # XMAS for that game pid. Pass = more than 0 (exit 0); fail = 0 (exit 1); no launch = exit 2.
 #
 # Where it counts: the standing logcat recorder's file (default ~/evrq/out/logcat-afk-second.txt; third argument to
@@ -23,12 +27,20 @@ set -u
 SECS="${1:-45}"; FILES="${2:-none}"; REC="${3:-$HOME/evrq/out/logcat-afk-second.txt}"
 P=com.readyatdawn.afk
 E=/sdcard/Android/media/$P/files/EVR
-CLEAN="rm -f $E/evr-disable $E/evr-nohook-* $E/evr-on-* $E/evr-off-* $E/evr-observe-* $E/evr-test-*"
+CLEAN="rm -f $E/evr-disable $E/evr-nohook-* $E/evr-on-* $E/evr-off-* $E/evr-look-* $E/evr-observe-* $E/evr-test-*"
 TMP=$(mktemp -d)
 adb devices < /dev/null | grep -qE "[[:space:]]device$" || { echo "season_check: no headset in 'device' state"; exit 2; }
 adb shell am force-stop $P < /dev/null
 echo "season_check: runtime md5 on headset $(adb shell md5sum $E/evr-runtime.so < /dev/null | cut -c1-32)"
 adb shell "$CLEAN" < /dev/null
+# Since 2026-12-21 (game/switches.h) an empty folder means the NINE default features at stage B, not stage A. The word
+# `stageA` stands for the nine evr-look- files: every feature at stage A, as "no switch file" meant before
+# (`stageA,evr-on-packages` combines). The list is game/switches.h's default-B rows.
+case ",$FILES," in *,stageA,*)
+  N9=evr-look-resources,evr-look-createjoin,evr-look-cosmetics,evr-look-wording,evr-look-updates
+  N9=$N9,evr-look-earlyquit,evr-look-social,evr-look-friends,evr-look-regions
+  FILES=$(echo ",$FILES," | sed "s/,stageA,/,$N9,/; s/^,//; s/,\$//");;
+esac
 if [ "$FILES" != none ]; then
   for f in $(echo "$FILES" | tr ',' ' '); do adb shell touch "$E/$f" < /dev/null; done
 fi

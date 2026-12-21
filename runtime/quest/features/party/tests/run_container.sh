@@ -47,6 +47,15 @@ $Q -o /b/test_social_standin $S/tests/test_social_standin.cpp $S/social_quest.cp
 /b/test_social_standin 2>&1 | show; echo "test_social_standin exit=${PIPESTATUS[0]}"
 echo "--- its [EVR] lines (must hold no token, password or address):"
 /b/test_social_standin 2>&1 | grep -E "social" | grep -vE "^\[" | head -20
+# Lane B14: the made-up password, discord id and host of the game-config tests never reach the output (any line).
+/b/test_social_standin > /b/social-standin.log 2>&1
+echo "B14 log grep: madeup=$(grep -c 'madeup' /b/social-standin.log) id=$(grep -c '777000111222' /b/social-standin.log) host=$(grep -c '127\.0\.0\.1' /b/social-standin.log) (each must be 0)"
+# Lane B14 planted bug: drop the second spelling of the id (discord_id); exactly SocialGameConfig.SecondSpellingOfTheId fails.
+mkdir -p /b/plant; sed '/QueryValue(l, "discord_id")/d' $S/social_token.cpp > /b/plant/social_token.cpp
+cmp -s $S/social_token.cpp /b/plant/social_token.cpp && { echo "PLANT B14 DID NOT APPLY"; exit 1; }
+$Q -o /b/test_social_plant $S/tests/test_social_standin.cpp $S/social_quest.cpp /b/plant/social_token.cpp $P $LOGC \
+  $GT "$L" -ldl -lm || echo "BUILD FAILED"
+/b/test_social_plant 2>&1 | grep -E "^\[  FAILED  \] [A-Za-z]" | sort -u; echo "planted B14 exit=${PIPESTATUS[0]} (must be 1)"
 
 echo "=== test_party_object (stand-in of the game)"
 $Q -o /b/test_party_object $F/tests/test_party_object.cpp $F/party_object.cpp $LOGC $GT || echo "BUILD FAILED"

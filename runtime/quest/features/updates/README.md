@@ -1,5 +1,9 @@
 # features/updates: the UPDATES card and panel on Quest (lane U1, 2026-12-20)
 
+## Default (since 2026-12-21, game/switches.h)
+At **stage B by default**: `evr-look-updates` puts it back to stage A (look only). stage B by default. `evr-off-updates` keeps its meaning: nothing at all, one line. `evr-on-updates` is still accepted and changes nothing. Off beats on when both files exist. The decision is made in ONE place, `runtime/quest/game/switches.h` (tested by `tests/switches_test.cpp`); where older text below says stage B needs `evr-on-updates`, read it as this default.
+
+
 Port of `runtime/src/updates/updates_pc.cpp` (+ `updates_level.h`, `updates_panel.h`, used UNCHANGED) to libr15 md5
 2b58d424. Labels: MEASURED (ran it: what), READ (`path:line`), INFERRED (from what), NOT FOUND (what was searched).
 Lane outputs cited below are in `port-scratch/U1/`.

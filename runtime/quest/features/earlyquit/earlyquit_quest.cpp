@@ -11,8 +11,10 @@
 
 #include "features/earlyquit/earlyquit_core.h"
 #include "features/earlyquit/earlyquit_pins.h"
+#include "crash/guard.h"
 #include "hook/hook.h"
 #include "log/log.h"
+#include "game/switches.h"
 
 namespace evr::quest::earlyquit {
 namespace {
@@ -20,7 +22,6 @@ namespace {
 using ull = unsigned long long;
 namespace P = evr::quest::earlyquit::pins;
 
-constexpr const char* kSwitchFile = "evr-on-earlyquit";
 
 struct Ret {
     uint64_t x0, x1;
@@ -62,6 +63,10 @@ Ret DSetter(EVR_EQ_ARGS) {
     const uint64_t n = ++g_calls[P::kSetter];
     auto* netGame = reinterpret_cast<uint8_t*>(a0);
     if (netGame == nullptr) return Orig(P::kSetter, EVR_EQ_PASS);
+    // Guard (lane CS1): ReadBefore reads this+kHeldStamp (8) and this+kEarlyQuits (4); unreadable = pass through.
+    static guard::Site s_site("SetEarlyQuitPenaltyLevel");
+    if (!guard::Probe(s_site, a0 + field::kHeldStamp, field::kEarlyQuits + 4 - field::kHeldStamp))
+        return Orig(P::kSetter, EVR_EQ_PASS);
     const Before before = ReadBefore(netGame);
     const Ret r = Orig(P::kSetter, EVR_EQ_PASS);
     const int64_t stamp = static_cast<int64_t>(a1), expiry = static_cast<int64_t>(a2);
@@ -95,6 +100,9 @@ Ret DExpression(EVR_EQ_ARGS) {
     const Ret r = Orig(P::kExpression, EVR_EQ_PASS);
     auto* out = reinterpret_cast<uint8_t*>(a1);
     if (out == nullptr) return r;
+    // Guard (lane CS1): out+kOutActive (written in stage B) .. out+kOutSeconds+8 (read); unreadable = stock result.
+    static guard::Site s_site("EarlyQuitExpression");
+    if (!guard::Probe(s_site, a1 + field::kOutActive, field::kOutSeconds + 8 - field::kOutActive)) return r;
     int64_t secs = 0;
     std::memcpy(&secs, out + field::kOutSeconds, 8);
     const bool active = g_stageB.load() ? FixExpressionOutput(out) : CountdownActive(secs);
@@ -202,8 +210,9 @@ InstallResult Install(void* libr15, uint64_t bias, const std::string& root) {
     const bool wsOk = ws && reinterpret_cast<uint64_t>(ws) == bias + P::kWarningShownVaddr &&
                       SafeRead(bias + P::kWarningShownVaddr, &wsw, 4) && wsw == P::kWarningShownFirst;
     log::Log("earlyquit check SetEarlyQuitWarningShown %s", wsOk ? "ok" : "DIFFERS");
-    const bool stageB = FileExists(root + "/" + kSwitchFile);
-    if (!stageB) log::Log("earlyquit stage B off (no %s): observers only", kSwitchFile);
+    const evr::quest::switches::Decision sw = evr::quest::switches::Decide(root, "earlyquit");  // default B (game/switches.h)
+    const bool stageB = sw.stageB;
+    log::Log("earlyquit stage %s%s", evr::quest::switches::StageText("earlyquit", sw).c_str(), stageB ? "" : ": observers only");
     return InstallAt(t, stageB);
 }
 

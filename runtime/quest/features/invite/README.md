@@ -1,5 +1,9 @@
 # features/invite: CREATE GAME / JOIN VIA CODE -> Atlas invite codes, on Quest (lane E1, 2026-12-20)
 
+## Default (since 2026-12-21, game/switches.h)
+Unchanged: stage A by default; stage B only with `evr-on-invite`. The decision is made in `runtime/quest/game/switches.h`.
+
+
 Port of `runtime/src/menu/invite_pc.cpp` (443 lines) with `runtime/src/menu/invite.h` (its `Result`/`Kind` types and
 `evr_invite::Last()` are kept; the header is included unchanged). Labels as in `../earlyquit/README.md`.
 

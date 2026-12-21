@@ -24,7 +24,18 @@ HttpReply Http(const char* method, const std::string& url, const std::string& be
     reply.body.assign(reinterpret_cast<const char*>(body), bodyLen);
     evr_http_free(body, bodyLen);
   }
-  if (!reply.ok) Log(LogLevel::Warning, "[EVR.HTTP] %s failed (status %ld): %s", method, reply.status, err);
+  if (!reply.ok) {
+    // Lane B14: the address never reaches a log line (it may be the game config's apiservice_host). A reason that
+    // names the URL or its host is withheld.
+    std::string host = url;
+    const std::size_t sch = host.find("://");
+    if (sch != std::string::npos) host = host.substr(sch + 3);
+    host = host.substr(0, host.find_first_of("/:"));
+    const std::string e = err;
+    const bool names = e.find("://") != std::string::npos || (!host.empty() && e.find(host) != std::string::npos);
+    Log(LogLevel::Warning, "[EVR.HTTP] %s failed (status %ld): %s", method, reply.status,
+        names ? "(reason withheld: it names the address)" : err);
+  }
   return reply;
 }
 

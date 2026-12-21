@@ -180,9 +180,11 @@ TEST(FriendsStandIn, InstallGateEndToEnd) {
     s.Answer(200, kRoster);
     const std::string root = "/tmp/evrq-p2-root";
     std::system(("rm -rf " + root + " && mkdir -p " + root).c_str());
+    std::ofstream(root + "/evr-look-friends").put('\n');  // since 2026-12-21 the default is stage B (game/switches.h): this test SAYS stage A
     InstallResult a = Install(root, 0);
     EXPECT_FALSE(a.stageB);
     EXPECT_FALSE(a.worker);
+    std::remove((root + "/evr-look-friends").c_str());
     std::ofstream(root + "/evr-on-friends").put('\n');
     InstallResult b = Install(root, 0);
     EXPECT_TRUE(b.stageB);
@@ -204,4 +206,21 @@ TEST(FriendsStandIn, InstallGateEndToEnd) {
     ASSERT_GE(seen.size(), 1u);
     EXPECT_EQ(seen[0].auth, "Bearer test-token-2");
     for (const auto& q : seen) EXPECT_EQ(q.target, "/v2/friend?limit=100&state=0");
+}
+
+// Lane B14: one address for every feature. Without evr-friends-service the base is features/social's (the base source);
+// with the file, the file decides, even when it is invalid and social has a base.
+TEST(FriendsStandIn, BaseFromSocialUnlessOwnFileExists) {
+    StandIn s;
+    s.Answer(200, kRoster);
+    const std::string root = "/tmp/evrq-b14-friends-root";
+    std::system(("rm -rf " + root + " && mkdir -p " + root).c_str());
+    std::ofstream(root + "/evr-on-friends").put('\n');
+    SetBaseSource(nullptr);
+    EXPECT_FALSE(Install(root, 0).worker) << "no file, no social base: no worker";
+    SetBaseSource([&s] { return s.Base(); });
+    EXPECT_TRUE(Install(root, 0).worker) << "no file: social's base";
+    std::ofstream(root + "/evr-friends-service") << "ftp://not-an-address\n";
+    EXPECT_FALSE(Install(root, 0).worker) << "own file wins over social's base";
+    SetBaseSource(nullptr);
 }

@@ -1,5 +1,9 @@
 # runtime/quest/features/resources: serve replacement resource buffers on Quest (lane R1, 2026-12-20)
 
+## Default (since 2026-12-21, game/switches.h)
+At **stage B by default**: `evr-look-resources` puts it back to stage A (look only). level 2 (serve) by default. `evr-off-resources` keeps its meaning: the registry is off entirely. `evr-observe-resources` now asks for level 1 (observe) INSTEAD of the default; `evr-on-resources` is still accepted, changes nothing, and wins over `evr-observe-resources`. `evr-on-resources` is still accepted and changes nothing. Off beats on when both files exist. The decision is made in ONE place, `runtime/quest/game/switches.h` (tested by `tests/switches_test.cpp`); where older text below says stage B needs `evr-on-resources`, read it as this default.
+
+
 Port of `runtime/src/core/resources_pc.cpp` (and the observer half of `core/packages_pc.cpp`) onto libr15.so md5
 2b58d424. Design: lane F2's FOUND-F2-resource-serving.md, sec. 4 pick (b) and sec. 6 (the briefs folder). Labels:
 MEASURED (ran it: what), READ (path:line), INFERRED (from what), NOT FOUND (what was searched).

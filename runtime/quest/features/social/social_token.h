@@ -3,10 +3,9 @@
 // {"discord_id","password"}, reply {"access_token","expires_in"}, refreshed kTokenMarginS before expiry, retried after
 // kTokenRetryMs on a failure).
 //
-// Quest difference (README "Token source"): the PC reads the discord id and password out of the GAME's config.json.
-// On the Quest that file is never read. The credentials come from a separate file of the runtime's own
-// (`evr-social-login`), or a ready token from `evr-social-token`; nothing here logs a token, a password, an address or
-// an account id (only lengths and counts).
+// As on PC, the default source is the GAME's config.json (ParseGameConfig; read only with `evr-on-social`, lane B14);
+// the runtime's own files override it for tests (README "Token source"). Nothing here logs a token, a password, an
+// address or an account id (only lengths and counts).
 #pragma once
 
 #include <cstddef>
@@ -36,6 +35,26 @@ bool ParseLoginFile(const std::string& fileContents, std::string* discordId, std
 /// `evr-social-account`, or line 1 of the login file: the decimal account id, 0 when malformed (social_pc.cpp
 /// AccountId's rule: at most 20 digits).
 std::uint64_t ParseAccountId(const std::string& text);
+
+/// The GAME's own config file (owner's decision 2026-12-20T19:59Z: read as the PC runtime reads it). Parsed exactly as
+/// social_pc.cpp ReadConfig (:72-96): `apiservice_host` (trailing '/' removed) is the service base; `loginservice_host`
+/// is a URL whose query holds `discordid` (else `discord_id`) and `password`, URL-decoded. Quest addition: the base
+/// must be http:// or https:// with a plain host[:port][/path] (the game's own service URLs are plain http; the
+/// runtime's override files keep the stricter ParseServiceAddress rule). Nothing here logs a field.
+struct GameConfig {
+    bool present = false;  // the file had any bytes
+    bool parsed = false;   // it was a JSON object
+    std::string base;      // "" = absent or not a usable address
+    std::string discordId; // never logged
+    std::string password;  // never logged
+    bool HasLogin() const { return !discordId.empty() && !password.empty(); }
+};
+GameConfig ParseGameConfig(const std::string& fileContents);
+
+/// The game's config path from the loader's EVR folder: `<media>/<pkg>/files/EVR` -> `<media>/<pkg>/config.json`, the
+/// file libr15's CR15NetGame::LoadLocalConfig opens (README "Where the game config is"). "" when `root` does not end
+/// in `/files/EVR` (then the game config is not used).
+std::string GameConfigPathFromRoot(const std::string& root);
 
 /// The HTTP call the cache makes; status 0 / ok false = unreachable.
 struct HttpReply {

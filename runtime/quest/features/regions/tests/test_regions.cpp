@@ -153,7 +153,7 @@ class Regions : public ::testing::Test {
     rg::ResetForTests();
   }
   void TearDown() override {
-    for (const char* f : {"evr-on-regions", "evr-off-regions", "evr-invite-service"}) unlink((root + "/" + f).c_str());
+    for (const char* f : {"evr-on-regions", "evr-off-regions", "evr-look-regions", "evr-invite-service"}) unlink((root + "/" + f).c_str());
     rmdir(root.c_str());
   }
   void Put(const char* f, const char* text = "") { std::ofstream(root + "/" + f) << text; }
@@ -165,6 +165,7 @@ TEST_F(Regions, OffByFileRegistersNothingNew) {
 }
 
 TEST_F(Regions, StageALooksOnlyAndSendsNothing) {
+  Put("evr-look-regions");  // since 2026-12-21 the default is stage B (game/switches.h): this test SAYS stage A
   Put("evr-invite-service", "http://127.0.0.1:9\n");
   rg::SetTokenSource([] { return std::string("tok"); });
   ASSERT_EQ(rg::InstallWith(root, atlas, false), 1);
@@ -190,6 +191,25 @@ TEST_F(Regions, StageBWithoutAddressOrTokenSendsNothing) {
   EXPECT_FALSE(rg::RefreshOnce());
   EXPECT_EQ(rg::RequestsForTest(), 0);
   EXPECT_TRUE(urls.empty());
+  EXPECT_EQ(g_realHttp, 0);
+}
+
+// Lane B14: one address for every feature. Without evr-invite-service the base is features/social's; with it, the file.
+TEST_F(Regions, BaseFromSocialUnlessOwnFileExists) {
+  Put("evr-on-regions");
+  rg::SetTokenSource([] { return std::string("tok-social"); });
+  rg::SetBaseSource([] { return std::string("http://127.0.0.1:7"); });
+  ASSERT_EQ(rg::InstallWith(root, atlas, false), 2);
+  ASSERT_TRUE(rg::RefreshOnce());
+  ASSERT_GE(urls.size(), 1u);
+  EXPECT_EQ(urls[0], "POST http://127.0.0.1:7/v2/rpc/invite/guilds?unwrap");
+  EXPECT_EQ(bearers[0], "tok-social");
+  urls.clear();
+  Put("evr-invite-service", "http://127.0.0.1:9\n");
+  ASSERT_EQ(rg::InstallWith(root, atlas, false), 2);
+  ASSERT_TRUE(rg::RefreshOnce());
+  ASSERT_GE(urls.size(), 1u);
+  EXPECT_EQ(urls[0], "POST http://127.0.0.1:9/v2/rpc/invite/guilds?unwrap");
   EXPECT_EQ(g_realHttp, 0);
 }
 

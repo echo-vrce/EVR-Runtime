@@ -1,5 +1,9 @@
 # features/wording: the PC menu wording filter on Quest
 
+## Default (since 2026-12-21, game/switches.h)
+At **stage B by default**: `evr-look-wording` puts it back to stage A (look only). stage B by default. `evr-off-wording` keeps its meaning: the feature is off entirely (no hook). `evr-on-wording` is still accepted and changes nothing. Off beats on when both files exist. The decision is made in ONE place, `runtime/quest/game/switches.h` (tested by `tests/switches_test.cpp`); where older text below says stage B needs `evr-on-wording`, read it as this default.
+
+
 A port of `runtime/src/menu/wording_pc.cpp`'s text filter onto libr15's own UI text function,
 `CCanvasUICS::SetText(SCompactPoolHandle, CSymbol64 item, const char* text)` at libr15+0x0139111c (x3 = the text).
 The table is the PC one, `runtime/src/menu/wording.h`, used unchanged.

@@ -93,7 +93,7 @@ class Updates : public ::testing::Test {
     g_start = g_skip = g_relaunch = g_bootok = 0;
   }
   void TearDown() override {
-    for (const char* f : {"/evr-on-updates", "/evr-off-updates"}) unlink((root + f).c_str());
+    for (const char* f : {"/evr-on-updates", "/evr-off-updates", "/evr-look-updates"}) unlink((root + f).c_str());
     rmdir(root.c_str());
   }
   void On(const char* f) { std::fclose(std::fopen((root + "/" + f).c_str(), "w")); }
@@ -147,7 +147,12 @@ TEST_F(Updates, OffFileRegistersNothing) {
   EXPECT_EQ(uq::FilterText(evr::Symbol64("headertext"), "SELF-GOALING PATCH"), nullptr);
 }
 
+TEST_F(Updates, DefaultIsStageB) {  // no file at all: stage B (game/switches.h, 2026-12-21)
+  EXPECT_EQ(Install(), 2);
+}
+
 TEST_F(Updates, StageARegistersQuestLevelDryRunsAndServesNothing) {
+  On("evr-look-updates");  // since 2026-12-21 the default is stage B (game/switches.h): this test SAYS stage A
   ASSERT_EQ(Install(), 1);
   ASSERT_EQ(g_reg.size(), 3u);
   for (const Entry& e : g_reg) EXPECT_EQ(e.name, evr::Symbol64("mnu_master_lowspec"));
@@ -192,6 +197,7 @@ TEST_F(Updates, StageBEditsTheRealQuestTables) {
 }
 
 TEST_F(Updates, StageANeverRewritesAndNeverCallsTheLoader) {
+  On("evr-look-updates");  // since 2026-12-21 the default is stage B (game/switches.h): this test SAYS stage A
   ASSERT_EQ(Install(), 1);
   EXPECT_EQ(Send("evt_news_info_clicked"), evr::Symbol64("evt_news_info_clicked"));
   EXPECT_EQ(Send("evt_left_btn_clicked"), evr::Symbol64("evt_left_btn_clicked"));

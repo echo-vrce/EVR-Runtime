@@ -12,6 +12,7 @@
 #include <cstring>
 #include <string>
 
+#include "crash/crash.h"
 #include "game/game.h"
 #include "hook/hook.h"
 #include "log/log.h"
@@ -127,6 +128,10 @@ extern "C" __attribute__((visibility("default"))) int EvrRuntimeStart(const char
         log::Log("disabled by file (%s/evr-disable): installing nothing", root.c_str());
         return 0;
     }
+    // Crash safety (lane CS1, crash/): the [EVR.CRASH] handler and the hook-read guard, one line
+    // "crash log on, guard on"; with evr-off-crashlog AND evr-off-guard nothing is installed and no line is logged.
+    const std::string dataDir = DataDirBesideSelf();
+    crash::StartSafety(root, dataDir.empty() ? "" : dataDir + "/evr-runtime.log");
     std::string why;
     const bool ok = SelfCheck(&why);
     if (ok) log::Log("hook self-check ok (%s)", why.c_str());
@@ -134,5 +139,6 @@ extern "C" __attribute__((visibility("default"))) int EvrRuntimeStart(const char
     if (!ok) return 1;
     MaybeHttpSelftest(root);
     game::Start(root);  // M2..M7 on its own thread: libr15 is not loaded yet when the loader runs
+    crash::MaybeTestCrash(root, 30000);  // TEST-ONLY: evr-test-crash + evr-test-ok, a deliberate fault after 30 s
     return 0;
 }

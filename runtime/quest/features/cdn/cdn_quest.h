@@ -103,6 +103,11 @@ private:
 
 // The two switches. True when both are set: *base gets the address. Else false and *why says which is missing.
 bool ReadSwitches(const std::string& root, std::string* base, std::string* why);
+/// Lane B14: the base when evr-cdn.json has no cdn_base, and the Bearer, both from features/social (as on PC,
+/// cdn_pc.cpp:120,340). Unset: no fallback base, no Bearer.
+void SetBaseSource(std::function<std::string()> source);
+void SetTokenSource(std::function<std::string()> source);
+std::function<std::string()> TokenSource();
 // The third switch (lane Q2): the registry serves, as features/resources decides it (resources_quest.cpp Install:
 // evr-on-resources, and no evr-off-resources, no evr-nohook-AsyncResourceIOCallback). Read from the files because
 // game.cpp installs this feature before the registry. False: *why says which.

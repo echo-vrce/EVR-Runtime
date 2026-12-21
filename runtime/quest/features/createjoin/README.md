@@ -1,5 +1,9 @@
 # features/createjoin: CREATE GAME / JOIN VIA CODE menu cards on Quest (lane U1, 2026-12-20)
 
+## Default (since 2026-12-21, game/switches.h)
+At **stage B by default**: `evr-look-createjoin` puts it back to stage A (look only). the edited tables are served by default (the CREATE / JOIN cards). `evr-off-createjoin` keeps its meaning: nothing registered. `evr-on-createjoin` is still accepted and changes nothing. Off beats on when both files exist. The decision is made in ONE place, `runtime/quest/game/switches.h` (tested by `tests/switches_test.cpp`); where older text below says stage B needs `evr-on-createjoin`, read it as this default.
+
+
 Port of `runtime/src/menu/create_join_pc.cpp` (84 lines; `menu_page.h`, `menu_slots.h` used UNCHANGED). Labels:
 MEASURED / READ / INFERRED / NOT FOUND. Lane outputs: `port-scratch/U1/`. The Quest level
 finding (same layout, name `mnu_master_lowspec` not `mnu_master`, where the bytes came from) is in

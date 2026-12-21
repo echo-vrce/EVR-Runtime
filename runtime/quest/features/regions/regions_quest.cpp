@@ -15,6 +15,7 @@
 #include "features/regions/regions_logic.h"
 #include "features/regions/regions_pins.h"
 #include "log/log.h"
+#include "game/switches.h"
 #include "platform/platform.h"
 
 namespace evr::quest::regions {
@@ -25,7 +26,6 @@ using ull = unsigned long long;
 namespace iv = evr::quest::invite;
 namespace gr = evr_guild_row;
 
-constexpr const char* kSwitchFile = "evr-on-regions";
 constexpr const char* kOffFile = "evr-off-regions";
 constexpr const char* kAddressFile = "evr-invite-service";  // the same Atlas service as features/invite
 
@@ -35,6 +35,8 @@ struct State {
     std::string base;
     iv::HttpFn http;
     std::function<std::string()> token;
+    std::function<std::string()> baseSource;  // features/social ServiceBase (lane B14), when kAddressFile is absent
+    const char* addressFrom = "none";         // a name only: kAddressFile or "social"
     Live live;                                   // Atlas's last answer (empty labels = none yet)
     std::vector<gr::Guild> guilds;               // main first (guild_row.h ParseGuilds)
     std::map<std::string, std::string> codes;    // squashed label as written -> code
@@ -120,7 +122,7 @@ void Worker() {
 std::string Missing(bool stageB, const std::string& address, bool token) {
     std::string m;
     if (!stageB) m += "switch evr-on-regions";
-    if (address.empty()) m += std::string(m.empty() ? "" : ", ") + "address (" + kAddressFile + ")";
+    if (address.empty()) m += std::string(m.empty() ? "" : ", ") + "address (" + kAddressFile + " or social)";
     if (!token) m += std::string(m.empty() ? "" : ", ") + "token (features/social)";
     return m;
 }
@@ -132,13 +134,20 @@ int InstallWith(const std::string& root, iv::HttpFn http, bool startWorker) {
         Log("regions: off by file (%s)", kOffFile);
         return 0;
     }
-    const bool stageB = access((root + "/" + kSwitchFile).c_str(), F_OK) == 0;
-    const std::string address = iv::ParseServiceAddress(evr::ReadFile(root + "/" + kAddressFile));  // read, not used in A
-    std::function<std::string()> source;
+    const evr::quest::switches::Decision sw = evr::quest::switches::Decide(root, "regions");  // default B (game/switches.h)
+    const bool stageB = sw.stageB;
+    // As on PC (regions_pc.cpp calls evr_social::CallRpc = the social base): features/social's base, unless the
+    // override file kAddressFile exists (lane B14). Read, not used in stage A.
+    const bool ownFile = access((root + "/" + kAddressFile).c_str(), F_OK) == 0;
+    std::function<std::string()> source, social;
     {
         std::lock_guard<std::mutex> lock(S().mutex);
         source = S().token;
+        social = S().baseSource;
     }
+    const std::string address = ownFile ? iv::ParseServiceAddress(evr::ReadFile(root + "/" + kAddressFile))
+                                        : (social ? social() : std::string());
+    S().addressFrom = ownFile ? kAddressFile : "social";
     const bool token = source && !source().empty();
     const std::string missing = Missing(stageB, address, token);
     if (!missing.empty())
@@ -153,8 +162,9 @@ int InstallWith(const std::string& root, iv::HttpFn http, bool startWorker) {
     if (!S().registered.exchange(true) &&
         !evr::RegisterResourceTransform(kTableType, kWizardTable, &EditWizard, nullptr, "server region labels"))
         Log("regions: transform not registered");
-    Log("regions: ready, stage %s, address %s, token %s; transform for the wizard table 0x%016llx (type 0x%016llx)",
-        stageB ? "B ON (evr-on-regions)" : "A (look only; evr-on-regions absent)", address.empty() ? "none" : "set",
+    Log("regions: ready, stage %s, address %s (from %s), token %s; transform for the wizard table 0x%016llx (type 0x%016llx)",
+        evr::quest::switches::StageText("regions", sw).c_str(), address.empty() ? "none" : "set",
+        S().addressFrom,
         token ? "present" : "none", (ull)kWizardTable, (ull)kTableType);
     if (stageB && !address.empty() && startWorker) std::thread(Worker).detach();
     return stageB ? 2 : 1;
@@ -172,6 +182,11 @@ int Install(const std::string& root) {
 void SetTokenSource(std::function<std::string()> source) {
     std::lock_guard<std::mutex> lock(S().mutex);
     S().token = std::move(source);
+}
+
+void SetBaseSource(std::function<std::string()> source) {
+    std::lock_guard<std::mutex> lock(S().mutex);
+    S().baseSource = std::move(source);
 }
 
 bool RefreshOnce() {
@@ -241,6 +256,8 @@ void ResetForTests() {
     S().stage = 0;
     S().base.clear();
     S().token = nullptr;
+    S().baseSource = nullptr;
+    S().addressFrom = "none";
     S().live = Live{};
     S().guilds.clear();
     S().codes.clear();

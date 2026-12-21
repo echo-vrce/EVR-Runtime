@@ -2,6 +2,7 @@
 #include "features/social/social_token.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 
 #include <nlohmann/json.hpp>
@@ -91,6 +92,74 @@ std::uint64_t ParseAccountId(const std::string& text) {
     const std::string id = Trim(FirstLine(text));
     if (!AllDigits(id) || id.size() > 20) return 0;
     return std::strtoull(id.c_str(), nullptr, 10);
+}
+
+namespace {
+
+std::string UrlDecode(const std::string& s) {  // social_pc.cpp UrlDecode
+    std::string out;
+    auto hex = [](char c) { return std::isxdigit(static_cast<unsigned char>(c)) != 0; };
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '%' && i + 2 < s.size() && hex(s[i + 1]) && hex(s[i + 2])) {
+            out.push_back(static_cast<char>(std::stoi(s.substr(i + 1, 2), nullptr, 16)));
+            i += 2;
+        } else {
+            out.push_back(s[i] == '+' ? ' ' : s[i]);
+        }
+    }
+    return out;
+}
+
+std::string QueryValue(const std::string& url, const std::string& key) {  // social_pc.cpp QueryValue
+    const std::size_t q = url.find('?');
+    if (q == std::string::npos) return "";
+    std::size_t at = q + 1;
+    while (at < url.size()) {
+        std::size_t end = url.find('&', at);
+        if (end == std::string::npos) end = url.size();
+        const std::string pair = url.substr(at, end - at);
+        const std::size_t eq = pair.find('=');
+        if (eq != std::string::npos && pair.substr(0, eq) == key) return UrlDecode(pair.substr(eq + 1));
+        at = end + 1;
+    }
+    return "";
+}
+
+std::string GameServiceAddress(std::string s) {
+    while (!s.empty() && s.back() == '/') s.pop_back();
+    for (const char* scheme : {"https://", "http://"}) {
+        const std::string sc = scheme;
+        if (s.compare(0, sc.size(), sc) == 0) return HostPortPathOk(s.substr(sc.size())) ? s : "";
+    }
+    return "";
+}
+
+}  // namespace
+
+GameConfig ParseGameConfig(const std::string& fileContents) {
+    GameConfig c;
+    c.present = !fileContents.empty();
+    const nlohmann::json j = nlohmann::json::parse(fileContents, nullptr, false);
+    if (!j.is_object()) return c;
+    c.parsed = true;
+    const auto api = j.find("apiservice_host");
+    if (api != j.end() && api->is_string()) c.base = GameServiceAddress(api->get<std::string>());
+    const auto login = j.find("loginservice_host");
+    if (login != j.end() && login->is_string()) {
+        const std::string l = login->get<std::string>();
+        c.discordId = QueryValue(l, "discordid");
+        if (c.discordId.empty()) c.discordId = QueryValue(l, "discord_id");
+        c.password = QueryValue(l, "password");
+    }
+    return c;
+}
+
+std::string GameConfigPathFromRoot(const std::string& root) {
+    static const std::string kTail = "/files/EVR";
+    std::string r = root;
+    while (r.size() > 1 && r.back() == '/') r.pop_back();
+    if (r.size() <= kTail.size() || r.compare(r.size() - kTail.size(), kTail.size(), kTail) != 0) return "";
+    return r.substr(0, r.size() - kTail.size()) + "/config.json";
 }
 
 const char* TokenEventName(TokenEvent e) {

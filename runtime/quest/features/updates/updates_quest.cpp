@@ -17,6 +17,7 @@
 #include "features/updates/updates_pins.h"
 #include "features/updates/updates_status.h"
 #include "log/log.h"
+#include "game/switches.h"
 #include "updates/updates_level.h"
 #include "updates/updates_panel.h"
 
@@ -158,7 +159,8 @@ int Install(const std::string& root, const Loader* loader) {
     Log("updates: off by file (evr-off-updates)");
     return 0;
   }
-  const bool stageB = access((root + "/evr-on-updates").c_str(), F_OK) == 0;
+  const evr::quest::switches::Decision sw = evr::quest::switches::Decide(root, "updates");  // default B (game/switches.h)
+  const bool stageB = sw.stageB;
   for (Table& t : g_tables)
     if (!evr::RegisterResourceTransform(t.type, kQuestLevel, &Transform, &t, t.label))
       Log("updates: %s: transform not registered", t.label);
@@ -174,7 +176,7 @@ int Install(const std::string& root, const Loader* loader) {
     }
   }
   Log("updates: ready, stage %s; level edits registered for mnu_master_lowspec 0x%016llx; loader %s; status %d",
-      stageB ? "B ON (evr-on-updates)" : "A (observers; evr-on-updates absent)", (ull)kQuestLevel,
+      evr::quest::switches::StageText("updates", sw).c_str(), (ull)kQuestLevel,
       haveLoader ? "found" : "MISSING (texts stay stock, no loader calls)",
       g_haveStatus ? static_cast<int>(g_status.state) : -1);
   return stageB ? 2 : 1;

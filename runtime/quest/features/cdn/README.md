@@ -1,5 +1,9 @@
 # runtime/quest/features/cdn: the AtlasCDN asset client on Quest (lane Q1, 2026-12-20; hand-over: lane Q2)
 
+## Default (since 2026-12-21, game/switches.h)
+Unchanged: stage A by default; stage B only with `evr-on-cdn`. The decision is made in `runtime/quest/game/switches.h`.
+
+
 Every claim is labeled MEASURED (what was run), READ (`path:line`), INFERRED (from what) or NOT FOUND (what was searched).
 
 ## What it is
@@ -274,3 +278,22 @@ None of the hand-over can be shown on the headset without a list signed by a pin
 2. A token source for the per-guild index (switch OFF by default, never on in a test, RULES-STAGE3 limit 12).
 3. The platform layer's redirect token rule: host AND port (finding above).
 4. The full link of evr-runtime.so with this feature, and the observers run in the game.
+
+## EVR-Runtime 0.10.7's pure parsers on Quest (lane U5, 2026-12-21)
+Upstream 0.10.7 dropped Atlas's signed index on PC: content now comes from `cdn.readyatdusk.com`, listed by the
+manifest of `echo-vrce/cdn-manifest` (`runtime/src/cdn/cdn_manifest.h:25-26`), downloaded by `cdn_store_pc.cpp`
+(PC only). This feature still reads the Atlas index (`cdn_quest.cpp:254,288`), behind `evr-on-cdn`, default OFF.
+Nothing below runs in `evr-runtime.so`; no CMake target names these files.
+- `tests/run_upstream_parsers.sh`: upstream's own tests, UNCHANGED, on arm64 (`--network none`, gcc 14.4, zlib
+  1.3.1 from the image): `test_cdn_manifest` (cdn_manifest.h, cdn_pack.h, zip_read.h) 6/6, `test_manifest_merge`
+  3/3, `test_lobby_ask` 4/4, `test_cdn_index` (ParseEntries, the refactor of `cdn_index.h` this feature compiles)
+  5/5 (MEASURED). One planted bug per header, each failing exactly one test: cdn_manifest.h `>=` in KindOf
+  (TheNameSaysWhatItIs), zip_read.h no `level_hash` check (AMapsNameIsAPlainFileName), cdn_index.h `stock_fix`
+  refused (AcceptsEveryKindAtlasServes), manifest_merge.h `<` for "adds no package" (RefusesWhatItCantMerge),
+  lobby_ask_rules.h no size check in IsServerPing (ServerPingsAreNoJoin). gcc 14 prints one `-Warray-bounds` at
+  `manifest_merge.h:155` (the memcpy into `m`, whose size is at least 0xC0: INFERRED a false positive); the header
+  is left as upstream wrote it.
+- `tests/upstream_parsers_compile.cpp`: the same headers with NDK r27c clang (arm64-v8a, android-29, `-Wall -Wextra
+  -Werror -fsyntax-only`): OK, 0 warnings (MEASURED on the build machine).
+- What a Quest CDN store still needs (NOT ported): the twin of `cdn_store_pc.cpp` (manifest fetch, resumable
+  download, sha256 from disk, in use at the next start, packs' `data/rad15/android/` sets), behind `evr-on-cdn`.

@@ -1,5 +1,9 @@
 # features/earlyquit: the early-quit lockout on Quest (lane E1, 2026-12-20)
 
+## Default (since 2026-12-21, game/switches.h)
+At **stage B by default**: `evr-look-earlyquit` puts it back to stage A (look only). stage B by default. NEW: `evr-off-earlyquit` puts it back to stage A (observers only). `evr-on-earlyquit` is still accepted and changes nothing. Off beats on when both files exist. The decision is made in ONE place, `runtime/quest/game/switches.h` (tested by `tests/switches_test.cpp`); where older text below says stage B needs `evr-on-earlyquit`, read it as this default.
+
+
 Port of `runtime/src/earlyquit/lockout_pc.cpp` (PC). The decisions are the PC's own header
 `runtime/src/earlyquit/lockout_rules.h`, included unchanged; this folder adds the Quest pins, the memory glue and the
 hooks. Labels: MEASURED (run by lane E1, says what), READ (path:line), INFERRED (from what), NOT FOUND (what was searched).

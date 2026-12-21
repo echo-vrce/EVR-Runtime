@@ -1,5 +1,9 @@
 # features/party: parties on the Quest (lane Y1)
 
+## Default (since 2026-12-21, game/switches.h)
+Unchanged: stage A by default; stage B only with `evr-on-party`. The decision is made in `runtime/quest/game/switches.h`.
+
+
 PC original: `runtime/src/party/party_pc.cpp` (+ `party.h`, built only with `EVR_PARTY`) and the platform-free
 `runtime/src/party/party_rules.h`, which this folder uses UNCHANGED (`party/party_rules.h` on the include path).
 Labels: MEASURED (run by lane Y1, script in port-scratch/Y1/ named), READ (`path:line`),

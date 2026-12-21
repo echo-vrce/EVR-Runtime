@@ -1,5 +1,9 @@
 # features/regions: CREATE GAME's SERVER REGION from Atlas and the GUILD row, on Quest (lanes U2, U3, 2026-12-20)
 
+## Default (since 2026-12-21, game/switches.h)
+At **stage B by default**: `evr-look-regions` puts it back to stage A (look only). stage B by default (the Atlas request, with social's token). `evr-off-regions` keeps its meaning: the feature is off entirely. `evr-on-regions` is still accepted and changes nothing. Off beats on when both files exist. The decision is made in ONE place, `runtime/quest/game/switches.h` (tested by `tests/switches_test.cpp`); where older text below says stage B needs `evr-on-regions`, read it as this default.
+
+
 Port of `runtime/src/menu/regions_pc.cpp` + `regions.h` (EVR-Runtime 0.10.4, commit 34a97cbb). The table rules
 `runtime/src/menu/region_labels.h` and the guild rules `guild_row.h` are used UNCHANGED. Labels: MEASURED / READ /
 INFERRED / NOT FOUND. Lane files: `port-scratch/U2/`, `port-scratch/U3/`;
@@ -84,6 +88,27 @@ cannot keep the row shown (LocLookup, the hint filter and the transform work wit
    (proves CanvasName = kRowCanvas) and `on=0` for a type with no AI.
 3. Only then, tek's decision: ONE launch with `evr-on-regions` + an address in `evr-invite-service` + a token (social):
    expect `GUILD row armed`, `wizard row: GUILD`, `GUILD row shows ...`, the hint changed. Kill: `evr-off-regions`.
+
+## 5b. 0.10.6 (lane U4): the SHARE INVITE page after a create
+Upstream 75a1a485 (READ `runtime/src/menu/regions_pc.cpp:69-70,317-366,425,445,494-500`, `guild_row.h:46-49`,
+`invite_pc.cpp:355`): after a create (made or refused) the game moves to its summary page, which is the PICKER canvas,
+and puts the AI row's stock texts back on its 4th row (elements 23/24) through no setter that is hooked. So for 3 s,
+every 100 ms, the GUILD texts are written again, into the row and into elements 23/24 of the picker canvas (checked by
+its asset id at write time: a reloaded menu's canvas is gone). The `GUILD row shows` line is now logged only when the
+shown pick changes (else 30 lines per create).
+- Quest port, in `guild_row_logic.cpp` (stage B only, since only an armed row sets `g_guildRow`): `FilterEnable` keeps
+  the picker canvas (element 21) as `g_shareCanvas`; `NoteCreated()` opens the 3 s window; `OnRowFrame` marks the texts
+  due every 100 ms in it and writes the share page; `SetCanvasText()` (the PC's, for CHANGE CONFIG later). The clock is
+  injectable for the tests (`SetClockForTest`).
+- `features/invite` calls it: `invite::SetCreatedSink(fn)`, called once after every answered create, from the create's
+  worker thread, as PC's `Create` calls `evr_regions::NoteCreated()`.
+- **Integrator line (game.cpp, right after the `invite::SetRegionSource(...)` line):**
+  `evr::quest::invite::SetCreatedSink(&evr::quest::regions::NoteCreated);`. Without it nothing changes from 0.10.4.
+- Tests (arm64, stand-in canvas calls and a fake clock): `CreateRewritesRowAndSharePageForThreeSeconds`,
+  `CreateWithTheAiRowWritesNothing`, `SharePageOfAReloadedMenuIsNotWritten`, `SetCanvasTextGuards`; invite's
+  `CreatedSinkToldForMadeAndRefusedCreates`. Planted bug 3d (window 300 ms, not 3 s) must fail exactly one.
+- Headset (needs a person, stage B armed, a type with no AI): CREATE a game; the SHARE INVITE page's 4th row must read
+  GUILD / the picked guild, not AI DIFFICULTY / BEGINNER. No new `[EVR]` line (the share writes are not logged).
 
 ## 6. Not ported / waits
 The cosmetics line (section 4, for the coordinator). Element 28's rewrite after a guild switch (needs the live table).

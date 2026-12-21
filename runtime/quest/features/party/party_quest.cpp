@@ -19,6 +19,7 @@
 #include "features/party/party_pins.h"
 #include "features/social/social_quest.h"
 #include "log/log.h"
+#include "game/switches.h"
 #include "module/module.h"
 #include "party/party_rules.h"
 #include "social/social.h"
@@ -298,7 +299,7 @@ InstallResult Install(const std::string& root, std::uint64_t libr15Bias, std::ui
     g_textLo = textLo;
     g_textHi = textHi;
     out.pins = ResolvePins(libr15Bias);
-    out.stageB = FileExists(root + "/" + kSwitchFile);
+    out.stageB = evr::quest::switches::Decide(root, "party").stageB;  // default A (game/switches.h)
     out.account = evr::quest::social::AccountId() != 0;
     log::Log("party stage A: observers through game.cpp's Social and TcpRaise detours; pins %s",
              out.pins ? "ok 4/4" : "missing");

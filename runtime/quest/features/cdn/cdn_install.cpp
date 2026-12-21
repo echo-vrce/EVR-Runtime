@@ -42,9 +42,9 @@ void Start(const std::string& root) {
     s.base = base;
     s.keys = std::move(keys);
     // The Bearer: PC uses evr_social::Token() (POST <apiservice_host>/evr/runtime/token with the game config's login,
-    // social_pc.cpp:298-321). Quest has no token source yet (that sign-in changes what the game sends: RULES-STAGE3
-    // limit 12), so the index is asked for without one; Atlas then answers 401 and only the static index route works.
-    s.token = nullptr;
+    // social_pc.cpp:298-321). Quest the same since lane B14: features/social's Token (SetTokenSource); "" without
+    // evr-on-social, then the index is asked for without one.
+    s.token = TokenSource();
     s.hand_over = true;  // every verified file to the resources registry (cdn_quest.h)
     s.root = root;       // the local-file rule: res-<type>-<name>.bin there wins
     evr::MakeDirs(s.dir + "/files");

@@ -26,7 +26,9 @@ add_library(evr_quest_core STATIC
     hook/hook.cpp
     hook/import_hook.cpp
     module/module.cpp
-    log/log.cpp)
+    log/log.cpp
+    crash/crash.cpp     # lane CS1: the [EVR.CRASH] handler (crash/crash.h)
+    crash/guard.cpp)    # lane CS1: the hook-read guard, header-only (crash/guard.h)
 target_include_directories(evr_quest_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 if(ANDROID)
     target_link_libraries(evr_quest_core PUBLIC log)
@@ -89,6 +91,10 @@ target_sources(evr-runtime PRIVATE features/earlyquit/earlyquit_core.cpp feature
     features/invite/invite_logic.cpp features/invite/invite_quest.cpp)
 # Lane U2's features/regions (0.10.4 SERVER REGION), wired by lane B11 with U2's integrator line.
 target_sources(evr-runtime PRIVATE features/regions/regions_logic.cpp features/regions/regions_quest.cpp features/regions/guild_hint.cpp features/regions/guild_row_logic.cpp features/regions/guild_row_hooks.cpp)
+# Lane VS1's features/veilnet (stage A only: looks at the game's broadcaster behind evr-observe-veilnet, sends nothing).
+target_sources(evr-runtime PRIVATE features/veilnet/veilnet_core.cpp features/veilnet/veilnet_quest.cpp)
+# Lane ST1's features/station (stage A only: logs what the equipment station reads for its cells, writes nothing).
+target_sources(evr-runtime PRIVATE features/station/station_core.cpp features/station/station_quest.cpp)
 target_link_libraries(evr-runtime PRIVATE evr_quest_updates evr_quest_createjoin evr_quest_social evr_quest_party)
 target_compile_options(evr-runtime PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(evr-runtime PRIVATE -Wl,--no-undefined -Wl,-z,relro -Wl,-z,now -Wl,--gc-sections

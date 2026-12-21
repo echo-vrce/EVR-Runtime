@@ -6,12 +6,16 @@
 // EVERYTHING here leads to a request, so all of it is OFF by default:
 //   no `evr-on-social` in the EVR folder        -> Token() is always "" and nothing is read beyond the switch check;
 //   switch, but no token source configured      -> "" and that is logged once.
-// Token sources, first that gives one wins (README "Token source", an OPEN POINT for the owner):
+// Token sources, first that gives one wins (README "Token source"; owner's decision 2026-12-20T19:59Z: the game's
+// config is the default, as on PC; the runtime's own files are overrides for testing):
 //   1. `evr-social-token`    a token issued to this player, one line (nothing is sent to get it);
-//   2. `evr-social-login`    discord id + password (two lines, the runtime's OWN file, never the game's config.json),
-//                            exchanged at POST <evr-social-service>/evr/runtime/token exactly as on PC;
-//   3. `evr-social-gametoken` (an empty file) -> the token the GAME holds after its own login (the environment global
+//   2. `evr-social-login` + `evr-social-service`  discord id + password in the runtime's own file, exchanged at
+//                            POST <evr-social-service>/evr/runtime/token exactly as on PC;
+//   3. the game's config.json (`<media>/<pkg>/config.json`): apiservice_host + the discordid/password of
+//                            loginservice_host, the same exchange (social_pc.cpp:72-96, :313-342);
+//   4. `evr-social-gametoken` (an empty file) -> the token the GAME holds after its own login (the environment global
 //                            CNSLoggedInUserAccessToken, F1's candidate); not known to be accepted by the service.
+// The service base for every feature: `evr-social-service`, else the game config's apiservice_host.
 // No function here logs a token, a password, an address or an account id.
 #pragma once
 
@@ -25,13 +29,22 @@ struct InstallResult {
     bool address = false;     // evr-social-service holds a valid address
     bool tokenFile = false;   // evr-social-token holds a token
     bool loginFile = false;   // evr-social-login holds an id + password
+    bool gameConfig = false;  // the game's config.json had bytes (read only with evr-on-social)
+    bool gameConfigLogin = false;  // it held a discord id + password in loginservice_host
     bool gameToken = false;   // evr-social-gametoken present and the pins resolved
-    bool accountId = false;   // an account id is known (evr-social-account or the login file)
+    bool accountId = false;   // an account id is known (evr-social-account, the login file, or the game config)
+    const char* source = "none";  // the token source that will be tried first (a name only)
 };
 
 /// `root` the loader's EVR folder; `libr15Bias` module::Module::bias of libr15 after game.cpp identified it (0 = the
-/// game-token source is not available). Reads only the runtime's own files in `root`. Call once, before Token().
+/// game-token source is not available). With `evr-on-social` absent nothing but the switch is checked. Otherwise the
+/// runtime's own files in `root` and the game's config (GameConfigPathFromRoot(root), or `gameConfigPath`; "" = none)
+/// are read. Call once, before Token().
 InstallResult Install(const std::string& root, std::uint64_t libr15Bias);
+InstallResult Install(const std::string& root, std::uint64_t libr15Bias, const std::string& gameConfigPath);
+
+/// Tests only: every file Install reads goes through `reader` (nullptr = the platform's ReadFile).
+void SetFileReaderForTest(std::string (*reader)(const std::string&));
 
 /// Worker threads only (it may block on HTTP): a valid token or "". The friends folder's SetTokenSource takes this.
 std::string Token();

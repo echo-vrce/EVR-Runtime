@@ -15,6 +15,7 @@
 #include "evr/resources.h"
 #include "evr/symbol.h"
 #include "features/resources/resources_core.h"
+#include "game/switches.h"
 #include "platform/platform.h"
 
 namespace evr::quest::cdn {
@@ -346,13 +347,30 @@ std::vector<std::uint64_t> Client::Names() const {
     return names_;
 }
 
+namespace {
+std::function<std::string()>& BaseSource() {
+    static auto* f = new std::function<std::string()>;
+    return *f;
+}
+std::function<std::string()>& TokenSourceFn() {
+    static auto* f = new std::function<std::string()>;
+    return *f;
+}
+}  // namespace
+
+void SetBaseSource(std::function<std::string()> source) { BaseSource() = std::move(source); }
+void SetTokenSource(std::function<std::string()> source) { TokenSourceFn() = std::move(source); }
+std::function<std::string()> TokenSource() { return TokenSourceFn(); }
+
 // The switches. PC takes its base from plugins\config.json "cdn_base", else the game's apiservice_host
-// (cdn_pc.cpp Base, social_pc.cpp Cfg); Quest has no fallback: the address is this setting or nothing.
+// (cdn_pc.cpp:116-123 Base, social_pc.cpp Cfg). Quest the same since lane B14: evr-cdn.json "cdn_base", else
+// features/social's base (SetBaseSource), which is the game config's apiservice_host unless overridden.
 bool ReadSwitches(const std::string& root, std::string* base, std::string* why) {
-    const bool on = access((root + "/evr-on-cdn").c_str(), F_OK) == 0;
+    const bool on = evr::quest::switches::Decide(root, "cdn").stageB;  // default A (game/switches.h)
     const nlohmann::json c = nlohmann::json::parse(evr::ReadFile(root + "/evr-cdn.json"), nullptr, false);
     std::string b;
     if (c.is_object() && c.contains("cdn_base") && c["cdn_base"].is_string()) b = c["cdn_base"].get<std::string>();
+    if (b.empty() && on && BaseSource()) b = BaseSource()();
     while (!b.empty() && b.back() == '/') b.pop_back();
     if (!on || b.empty()) {
         *why = !on && b.empty() ? "no evr-on-cdn file and no cdn_base in evr-cdn.json"
@@ -366,8 +384,15 @@ bool ReadSwitches(const std::string& root, std::string* base, std::string* why) 
 
 bool ReadResourcesSwitch(const std::string& root, std::string* why) {
     auto has = [&root](const char* f) { return access((root + "/" + f).c_str(), F_OK) == 0; };
-    if (has("evr-off-resources")) return *why = "evr-off-resources present (the registry is off)", false;
-    if (!has("evr-on-resources")) return *why = "no evr-on-resources file (the registry does not serve)", false;
+    // The same rule as resources::Install (game/switches.h: serve by default since 2026-12-21).
+    const evr::quest::switches::Decision sw = evr::quest::switches::Decide(root, "resources");
+    if (sw.why == evr::quest::switches::Why::kOffFile) return *why = "evr-off-resources present (the registry is off)", false;
+    if (!sw.stageB)
+        return *why = "resources " + evr::quest::switches::StageText("resources", sw) +
+                      ": the registry does not serve",
+               false;
+    if (sw.why != evr::quest::switches::Why::kOnFile && has("evr-observe-resources"))
+        return *why = "evr-observe-resources present (the registry observes, does not serve)", false;
     if (has("evr-nohook-AsyncResourceIOCallback"))
         return *why = "evr-nohook-AsyncResourceIOCallback present (the registry does not serve)", false;
     return true;

@@ -22,6 +22,7 @@
 #include "features/friends/friends_roster.h"
 #include "hook/hook.h"
 #include "log/log.h"
+#include "game/switches.h"
 #include "platform/platform.h"
 #include "social/social.h"
 
@@ -31,7 +32,6 @@ namespace {
 using ull = unsigned long long;
 namespace P = evr::quest::friends::pins;
 
-constexpr const char* kSwitchFile = "evr-on-friends";
 constexpr const char* kAddressFile = "evr-friends-service";
 constexpr int kRosterEveryMs = 20000;  // social_pc.cpp kRosterEveryMs
 
@@ -149,6 +149,7 @@ struct State {
     std::vector<uint64_t> removals;
     std::string base;  // "" = no address: no request
     std::function<std::string()> token;
+    std::function<std::string()> baseSource;  // features/social ServiceBase (lane B14), used when kAddressFile is absent
 };
 // Never destroyed: the detached worker may still run while the process exits (MEASURED in the first stand-in run: a
 // fetch after static destruction read a freed address string, "argument is not UTF-8").
@@ -195,22 +196,34 @@ InstallResult Install(const std::string& root, uint64_t libr15Bias) {
     InstallResult out;
     out.observers = InstallObservers(root, libr15Bias);
     log::Log("friends observers %d/2", out.observers);
-    out.stageB = FileExists(root + "/" + kSwitchFile);
+    const evr::quest::switches::Decision sw = evr::quest::switches::Decide(root, "friends");  // default B (game/switches.h)
+    out.stageB = sw.stageB;
     if (!out.stageB) {
-        log::Log("friends stage B off (no %s): no request will be made", kSwitchFile);
+        log::Log("friends stage B off (%s): no request will be made", evr::quest::switches::StageText("friends", sw).c_str());
         return out;
     }
-    const std::string base = ParseServiceAddress(evr::ReadFile(root + "/" + kAddressFile));
+    // The address as on PC (friends_panel_pc.cpp:175 = evr_social::ServiceBase): features/social's base, unless the
+    // override file kAddressFile exists.
+    const bool ownFile = access((root + "/" + kAddressFile).c_str(), F_OK) == 0;
+    std::function<std::string()> social;
+    {
+        std::lock_guard<std::mutex> lock(S().mutex);
+        social = S().baseSource;
+    }
+    const std::string base = ownFile ? ParseServiceAddress(evr::ReadFile(root + "/" + kAddressFile))
+                                     : (social ? social() : std::string());
+    const char* from = ownFile ? kAddressFile : "social";
     if (base.empty()) {
-        log::Log("friends stage B: %s present but no valid service address in %s: no request will be made", kSwitchFile,
-                 kAddressFile);
+        log::Log("friends stage B (%s) but no valid service address (from %s): no request will be made",
+                 evr::quest::switches::StageText("friends", sw).c_str(),
+                 from);
         return out;
     }
     {
         std::lock_guard<std::mutex> lock(S().mutex);
         S().base = base;
     }
-    log::Log("friends stage B on: roster worker started (address set, %zu chars)", base.size());
+    log::Log("friends stage B on: roster worker started (address from %s, %zu chars)", from, base.size());
     evr_social::Start();
     out.worker = true;
     return out;
@@ -219,6 +232,11 @@ InstallResult Install(const std::string& root, uint64_t libr15Bias) {
 void SetTokenSource(std::function<std::string()> source) {
     std::lock_guard<std::mutex> lock(S().mutex);
     S().token = std::move(source);
+}
+
+void SetBaseSource(std::function<std::string()> source) {
+    std::lock_guard<std::mutex> lock(S().mutex);
+    S().baseSource = std::move(source);
 }
 
 void OnFrame() { evr_social::Adopt(); }

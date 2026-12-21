@@ -72,10 +72,32 @@ Lane F1's functions (2026-12-20, lane B6): pass-through observers, first 10 call
 
 ## Features (`features/<name>/`)
 Each feature resolves and hooks its own table after the identity check (`game.cpp` calls `Install` after its own
-hooks). Stage A observers are on by default (`evr-off-<name>` turns the feature off); stage B only with
-`evr-on-<name>`. `cosmetics/` (lane P1; owns SetItemRarity, SetSelectedRarity, RarityStr, AssignmentStr, SetColor,
+hooks). Which stage each feature runs at is decided in ONE place, `game/switches.h` (table below; since 2026-12-21).
+`cosmetics/` (lane P1; owns SetItemRarity, SetSelectedRarity, RarityStr, AssignmentStr, SetColor,
 Enable, SetSpriteUV, FindItem) and `wording/` (lane B6; owns SetText). Before 2026-12-20 `game/pins.h` hooked
 SetText, SetItemRarity, SetRarity and SetColor itself; they moved to the features so no entry is hooked twice.
+
+### Switch files (the EVR folder; `game/switches.h`, since 2026-12-21)
+The runtime logs it once at start: `features stage B: <name> (default|on-file), ...; stage A: <name> (off-file|look-file|no on-file), ...`. Off beats look beats on. `evr-disable` still turns the whole runtime off first.
+
+| feature | default | back to stage A (`evr-look-<name>` for each of the nine, and) | turn on | note |
+|---|---|---|---|---|
+| resources | B (level 2, serve) | `evr-off-resources` (off entirely, as before) | `evr-on-resources` (no change) | `evr-observe-resources` = level 1 instead |
+| createjoin | B | `evr-off-createjoin` (off entirely, as before) | `evr-on-createjoin` (no change) | |
+| cosmetics | B | `evr-off-cosmetics` (off entirely, as before) | `evr-on-cosmetics` (no change) | |
+| wording | B | `evr-off-wording` (off entirely, as before) | `evr-on-wording` (no change) | |
+| updates | B | `evr-off-updates` (off entirely, as before) | `evr-on-updates` (no change) | |
+| earlyquit | B | `evr-off-earlyquit` (stage A, new) | `evr-on-earlyquit` (no change) | |
+| social | B | `evr-off-social` (stage A, new) | `evr-on-social` (no change) | sends: token exchange |
+| friends | B | `evr-off-friends` (stage A, new) | `evr-on-friends` (no change) | sends: roster |
+| regions | B | `evr-off-regions` (off entirely, as before) | `evr-on-regions` (no change) | sends: Atlas |
+| invite | A | - | `evr-on-invite` | unchanged |
+| party | A | - | `evr-on-party` | unchanged |
+| cdn | A | - | `evr-on-cdn` | unchanged |
+| packages | A | - | `evr-on-packages` | the AddPackage hook: kills the Christmas lobby |
+| veilnet | A | - | `evr-observe-veilnet` | look only; `evr-on-veilnet` decides nothing today |
+
+Test switches (`evr-test-*`, `evr-nohook-<label>`, `evr-selftest-http`, `evr-off-crashlog`, `evr-off-guard`) are not in the table and keep their meaning. Tools: `tools/season_check.sh` clears every switch file before its launch, so with no argument it now measures the DEFAULT (the nine at stage B); `stageA` as its second argument lays the nine `evr-look-` files (every feature at stage A, the old no-file folder). `tools/worn_check.sh` reads the recorder only and touches no switch file.
 
 ## Build
 
@@ -214,6 +236,21 @@ MEASURED by lane B13 (2026-12-20, 45 s, recorder and stream counts equal): runti
 FAIL, xmas 0, `SEASON: refused` 1 (its reason line names `r15+2543238`); runtime 853a932b (this fix) PASS, xmas 7 (and 4cfb8332, the same fix after comment edits, PASS, the same counts),
 refused 0, `SEASON: ... added` 1, `hooks 15/16 installed`; control `evr-on-packages` FAIL, xmas 0, refused 1, 16/16.
 
+## The worn-round check: run it on every worn round's game pid before blaming the runtime (lane B15, 2026-12-20)
+`runtime/quest/tools/worn_check.sh`, copied to the build machine: `bash worn_check.sh <game pid>` reads the standing
+recorder's file by COUNTS only and says CONFOUNDED (exit 1) when, inside that round, the headset came off (system
+`DonController` doff lines), the app's VrApi lines stopped for more than 20 s (out of VR focus) or the app opened more
+than 60 audio streams in any 20 s; else CLEAN (exit 0). Why: the owner's round m1 (runtime 604d854e, no switch file:
+silent Combat, "a smoke billowing animation" before the lobby, twice) against m2 (`evr-disable`: sound, no smoke)
+looked like ours, but m1 holds a headset removal during the first load (MEASURED from the recorder: doff 17:53:58,
+don 17:56:27 local; no VrApi line for 188 s; the game loop unthrottled at ~450 passes/s; 2589 audio-stream lines,
+peak 380 per 20 s, against the system audio service's 1802 error lines in that gap; the lobby loaded only after the
+don). m2 and the four earlier worn rounds r1-r4 had no removal and peaked at 10 per 20 s. Unworn, the base app's
+counts are equal with the runtime on and off (lane B15: ASB 9/9, AAudio 4/4, Loading level 2/2, xmas 7/7, every
+`FX2_` word and every Ducky first token the same but `olgate` 6/5); an unworn launch never reaches the lobby load
+(no VR focus), so a lobby-time or match-time sound fault cannot be seen unworn. MEASURED results:
+m1 (pid 3639) CONFOUNDED, m2 (7795) CLEAN, r1-r4 (13855, 16168, 17963, 21613) CLEAN.
+
 ## Limits of the engine (read before hooking a game function)
 
 - Hook FUNCTION ENTRIES only. X17 is clobbered by the patch and the trampoline's jumps (AAPCS64 IP1: free at a
@@ -308,3 +345,74 @@ no crash.
   requests the resource `evr_lobby_poster` (0x85c8a8ec5d6c774a): that is EVR-Runtime's own name (PC `cdn_pc.cpp`), not
   in the stock Quest packages (echo-symbols' Quest membership has no such hash), and the names set that would mount it
   is not ported; unworn in 150 s it was never requested (lane B7 launch L4).
+
+## Crash safety (lane CS1: `crash/`)
+
+The PC's `InstallCrashLog` + `InstallFaultGuard`, for the Quest. At start, right after the kill switch, ONE line:
+`crash log on, guard on` (variants: `crash log off (evr-off-crashlog)`, `guard off (evr-off-guard)`, `guard on (stops
+a hook after N faults)`, `crash log FAILED (...)`). With BOTH `evr-off-crashlog` and `evr-off-guard` in the EVR folder
+nothing is installed, every guarded read is the plain read it was before, and there is no line. `evr-disable` still
+means nothing loads (it is checked first).
+
+**The crash line.** A fatal SIGSEGV, SIGBUS, SIGILL, SIGFPE or SIGABRT writes one line, once per process, to
+`<data>/evr-runtime.log` and to the Android log (tag `EVR`, priority E), then the handler that was there before ours
+runs exactly as if we were not there (debuggerd's tombstone is still written):
+
+    00:12:19.828 E [EVR] [EVR.CRASH] SIGSEGV (11) code 1 addr 0x0000000000000010 pc libr15+0x1a2b4c lr libr15+0x1a2a10 tid 4321
+
+Read it as: the signal and its number; `code` (> 0 = a fault of this thread: 1 = SEGV_MAPERR no page there, 2 =
+SEGV_ACCERR wrong permission; <= 0 = the signal was SENT, e.g. -6 = tgkill from abort()); `addr` the faulting data
+address (for a sent signal it is not an address); `pc` the instruction and `lr` the return address (normally the
+caller), each as `<library without .so>+0x<offset>`. For `libr15` the offset is the vaddr the pins and
+`objdump --start-address` use (load bias subtracted); `evr-runtime+0x..` is our own code (`llvm-addr2line -e
+evr-runtime.so 0x..` on the unstripped build); `?` = no module (a jump to garbage, or anonymous memory such as a hook
+trampoline page: then `lr` usually still names the caller). The module table is read at install and again once
+libr15 is identified (no line for that).
+
+**The guard** (`crash/guard.h`). Every hook body that reads memory the game handed it does it through the guard: one
+`process_vm_readv` on our own pid per read, so a bad pointer is a failed read, never a signal. Failed = fail closed: the
+hook calls the original with the game's arguments unchanged and returns its result; one line
+`guard: <hook> bad read at 0x... (fault k/N); the call passes through unchanged`; after N faults (file
+`evr-guard-faults` in the EVR folder, 1..1000, default 3) `guard: <hook> stops reading for this session (N faults)`
+and that hook reads nothing more (it still passes every call through). Why not `sigsetjmp` + a jump from the crash
+handler: it would break if anyone replaced our handler later, and a jump out of a fault inside a callee leaves that
+callee's locks held (updates' `FilterText` compares the text under a mutex). Cost per guarded read: ~320-420 ns (8 or 32
+bytes or a 24-character string; plain read 0.3-2.2 ns, `sigsetjmp` 4 ns), MEASURED in the arm64 container on an
+Apple-silicon Mac, 5 runs; not measured on the headset.
+
+Guarded hook bodies (C4): the three SendComponentEvent hooks (`game/game.cpp` EventCommon: event words 0-3, a copy is
+handed to updates' callback), SetText (`features/wording`: the text, up to 4096 bytes, before updates, regions,
+TextToPass and strlen read it), SetEarlyQuitPenaltyLevel (`features/earlyquit`: this+0x64820..+0x64834) and the
+early-quit expression (out+0x00..+0x18), AsyncResourceIOCallback at serve level (`features/resources`: the request
+header +0x00..+0x38), the GUILD row's canvas name (`features/regions` GameCanvasAsset: canvas+8, then +0x38). Every
+other hook body either reads nothing the game handed it (values and counters only) or already read through
+`process_vm_readv` (SafeRead / SafeStr in game.cpp, cosmetics, friends, cdn, party, social, invite, earlyquit's flags).
+
+**Tests** (`crash/tests/run_container.sh`, the gcc image above): 34 tests (C1 line per signal, pc/lr naming, no
+allocation in the handler, stack overflow on the alternate stack; C2 chain to SA_SIGINFO / plain / SIG_DFL / SIG_IGN,
+the previous sa_mask, one line, installing twice refused, a handler replaced later; C3 fail closed, stop after N,
+config, page edges, pass-through through a real inline hook; C5/C6 switches and the start line), the bench, and five
+planted bugs each of which must fail only its own rule's tests.
+
+**Headset check list** (the headset lane):
+1. Start the game as usual: the line `crash log on, guard on` right after `runtime ... started`; no `guard:` lines
+   in a normal session (a `guard:` line names a hook that got a bad pointer: report it).
+2. Deliberate crash, TEST-ONLY: `touch <EVR>/evr-test-crash <EVR>/evr-test-ok`, launch: 30 s after start
+   `guard: test-crash bad read at 0x10 (fault 1/3)...`, `test-crash: faulting now on purpose ...`, then
+   `[EVR] [EVR.CRASH] SIGSEGV (11) code 1 addr 0x0000000000000010 pc evr-runtime+0x... lr evr-runtime+0x...` and the
+   game dies. C2 on the headset: a NEW tombstone (`adb shell ls -l /data/tombstones/` before and after, or
+   `adb bugreport`-free: `adb shell dumpsys dropbox --print | grep -c TOMBSTONE` counts) for com.readyatdawn.afk, and
+   Ducky's runtime / the game behave as before the fault. Remove BOTH files afterwards (`evr-test-crash` alone does
+   nothing).
+3. `touch <EVR>/evr-off-crashlog <EVR>/evr-off-guard`: no crash/guard line at all and the session as at fd32378.
+
+**The game's breakpad takes SIGSEGV after us** (lane B16, MEASURED on the headset 2026-12-20). libr15 installs
+`google_breakpad::ExceptionHandler::SignalHandler` (libr15+0xfb1c20) about 4 s after our start and does not chain to
+ours; having written its minidump it kills the process by SIG_DFL, so Android writes NO tombstone and no dropbox
+native-crash entry for this app, with or without our runtime (the system's record of a crash is only ActivityManager's
+"has died" and Zygote's "exited due to signal 11", the same with our crash log off). So `crash::Reassert()` runs from
+the frame hook (every 600 Update calls): once per process, if SIGSEGV is no longer ours, ours goes back in front,
+chaining to the handler that took over, with ONE line: `crash log: SIGSEGV had been taken over by libr15+0xfb1c20;
+ours put back in front of it (5 signals, 0 still ours), it still runs after our line`. A second entry into our handler
+goes to the Install-time handler (debuggerd's, `linker64+0x...`), so a breakpad that declines and restores ours cannot
+loop. The test crash also logs `test-crash: SIGSEGV handler now OURS|NOT ours (<module+off>); ours chains to ...`.
