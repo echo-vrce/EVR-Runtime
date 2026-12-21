@@ -9,6 +9,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "core/gpu_lost.h"
 #include "evr/actors.h"
 #include "evr/core.h"
 #include "evr/events.h"
@@ -179,6 +180,12 @@ extern "C" __declspec(dllexport) int EvrRuntimeStart(const char* version) {
   evr::InstallFaultGuard();  // after the crash log: a fault a guard catches is not logged as a crash
   // Custom and seasonal levels: first of every patch, since the map loader refuses functions another hook changed.
   const bool server = IsServerLaunch();
+  if (!server) {
+    // Before the game makes its graphics device: a lost one (a GPU hang) is reported and the Christmas lobby guarded.
+    const nlohmann::json config = ReadConfig();
+    const auto flag = [&](const char* name) { return config.contains(name) && config[name].is_boolean() && config[name].get<bool>(); };
+    evr_gpu::InstallGpuLost(flag("dev"), flag("gpu_breadcrumbs"));
+  }
   if (!server) evr_cdn::Prepare();  // what the last run downloaded: its maps must be there when the map loader looks
   if (MapsSetting()) evr_maps::Start(server);
   else evr::Log(evr::LogLevel::Info, "[EVR.MAPS] off (config.json \"maps\": false)");

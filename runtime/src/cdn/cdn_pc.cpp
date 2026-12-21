@@ -171,7 +171,7 @@ void ReadPack(const std::string& dir, Index* idx, std::map<Key, Blob>* next, std
   const nlohmann::json j = nlohmann::json::parse(ReadFile(dir + "\\" + kPackIndex), nullptr, false);
   Index pack;
   std::string error;
-  // Schema 2: the pack has "when" entries (0.10.8 on). Builds before that refuse it whole, rather than serving its
+  // Schema 2: the pack has "when" entries (0.10.9 on). Builds before that refuse it whole, rather than serving its
   // Christmas-lobby-only textures everywhere.
   if (!j.is_object() || !j.contains("schema") || (j["schema"] != 1 && j["schema"] != 2) || !ParseEntries(j, &pack, &error)) {
     Log(LogLevel::Warning, "[EVR.CDN] %s not used: %s", dir.c_str(), error.empty() ? "schema" : error.c_str());

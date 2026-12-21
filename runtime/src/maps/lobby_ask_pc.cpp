@@ -6,9 +6,12 @@
 #include <windows.h>
 
 #include <atomic>
+#include <cstdio>
 #include <mutex>
+#include <string>
 
 #include "evr/core.h"
+#include "maps/gpu_guard_rules.h"
 #include "maps/lobby_ask_rules.h"
 
 namespace evr_maps {
@@ -72,7 +75,43 @@ Reply Ask(std::uint32_t ip, std::uint16_t port) {
   return r;
 }
 
+std::string GuardPath() { return evr::PluginsDir() + "\\echomaps\\gpu-guard.json"; }
+
+std::string LobbyMapKeyNow() {
+  WIN32_FILE_ATTRIBUTE_DATA a{};
+  if (!GetFileAttributesExA((evr::PluginsDir() + "\\echomaps\\maps\\mpl_lobby_b2.kfclvl").c_str(), GetFileExInfoStandard, &a))
+    return {};
+  return LobbyMapKey(static_cast<std::uint64_t>(a.nFileSizeHigh) << 32 | a.nFileSizeLow,
+                     static_cast<std::uint64_t>(a.ftLastWriteTime.dwHighDateTime) << 32 | a.ftLastWriteTime.dwLowDateTime);
+}
+
+GpuGuard ReadGuard() {
+  std::string text;
+  if (FILE* f = std::fopen(GuardPath().c_str(), "rb")) {
+    char buf[1024];
+    std::size_t n;
+    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) text.append(buf, n);
+    std::fclose(f);
+  }
+  return ReadGpuGuard(text);
+}
+
 }  // namespace
+
+void OnGpuLost(const char* reason) {
+  const std::string key = LobbyMapKeyNow();
+  const GpuGuard before = ReadGuard();
+  const GpuGuard after = AfterDeviceLost(before, g_report == 1, key, reason ? reason : "");
+  if (after.off_for == before.off_for) return;
+  if (FILE* f = std::fopen(GuardPath().c_str(), "wb")) {
+    const std::string text = WriteGpuGuard(after);
+    std::fwrite(text.data(), 1, text.size(), f);
+    std::fclose(f);
+    evr::Log(evr::LogLevel::Warning,
+             "[EVR.MAPS] the GPU was lost in the Christmas lobby (%s): the stock lobby loads until a new Christmas map is "
+             "installed (echomaps\\gpu-guard.json)", after.reason.c_str());
+  }
+}
 
 void GameSendsSeen() { g_sendsSeen = true; }
 
@@ -86,6 +125,13 @@ bool AllowReplacement(std::uint64_t level) {
   if (IsLobbyWing(level)) return g_report == 1;
   if (level != kLobbyLevel) return true;
   g_report = -1;
+  if (const GpuGuard guard = ReadGuard(); ChristmasOff(guard, LobbyMapKeyNow())) {
+    g_report = 0;
+    evr::Log(evr::LogLevel::Info,
+             "[EVR.MAPS] lobby: stock (the Christmas lobby lost this GPU last time: %s; it gets another go with a new "
+             "map, or delete echomaps\\gpu-guard.json)", guard.reason.c_str());
+    return false;
+  }
   std::uint64_t server = 0;
   {
     const std::lock_guard hold(g_mutex);

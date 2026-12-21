@@ -20,4 +20,8 @@ bool AllowReplacement(std::uint64_t level);
 /// was not asked or did not answer (it is told nothing).
 int LobbyToReport();
 
+/// The graphics device was lost (`reason`, e.g. DXGI_ERROR_DEVICE_HUNG): if the last lobby loaded was the Christmas one,
+/// it stays off while this lobby map is installed (gpu_guard_rules.h). Any thread; the game is about to close.
+void OnGpuLost(const char* reason);
+
 }  // namespace evr_maps

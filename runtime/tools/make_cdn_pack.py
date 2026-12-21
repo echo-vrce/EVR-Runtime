@@ -54,7 +54,7 @@ def main():
                 members[f"data/{rel}"] = f.read_bytes()
     if not members:
         sys.exit("nothing to pack")
-    # Schema 2 when an entry has "when" (cdn_index.h, runtime 0.10.8 on): older runtimes refuse such a pack whole
+    # Schema 2 when an entry has "when" (cdn_index.h, runtime 0.10.9 on): older runtimes refuse such a pack whole
     # instead of serving its Christmas-lobby-only textures everywhere.
     schema = 2 if any(e.get("when") for e in entries) else 1
     members["evr_cdn.json"] = json.dumps({"schema": schema, "entries": entries}, indent=1).encode() + b"\n"

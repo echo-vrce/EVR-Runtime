@@ -1,0 +1,12 @@
+// core/gpu_lost.h: when the game's graphics device is lost (a GPU hang, a driver reset), says in evr-runtime.log what the
+// GPU was doing (D3D12 DRED: the command lists it had not finished, and for a page fault the resources at that
+// address) and tells the Christmas lobby guard (maps/gpu_guard_rules.h). PC only.
+#pragma once
+
+namespace evr_gpu {
+
+/// Before the game makes its D3D12 device. `dev`: plugins\evr-gpu-lose.now removes the device on purpose, to test this.
+/// DRED breadcrumbs are turned on for AMD cards, and for every card with `breadcrumbsEverywhere`.
+void InstallGpuLost(bool dev, bool breadcrumbsEverywhere);
+
+}  // namespace evr_gpu
