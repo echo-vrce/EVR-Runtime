@@ -140,6 +140,23 @@ jobs:
             --base-url "$REPO_URL/releases/download/${{ steps.v.outputs.tag }}" \
             --title "EVR-Runtime ${{ steps.v.outputs.tag }}" --out upload
           rm -f signing.key
+      - name: Package the PC install (evr-runtime-pc.zip)
+        # What the launcher (Echo-VR-Launcher) lays into a game's bin\win10 on first install: the loader, this
+        # release as plugins\versions\<ver> and a state.json naming it. Every later update comes through the game's
+        # own UPDATES menu (the signed feed), so the zip is only the base. Checked by the launcher against the
+        # .sha256 published beside it.
+        run: |
+          ver="${{ steps.v.outputs.version }}"
+          test -f pc/hid.dll || { echo "::error::build-pc made no hid.dll"; exit 1; }
+          rm -rf pkg && mkdir -p "pkg/plugins/versions/$ver"
+          cp pc/hid.dll pkg/
+          cp -r rel/pc/. "pkg/plugins/versions/$ver/"
+          cp upload/manifest.signed.json "pkg/plugins/versions/$ver/"
+          printf '{"installed":"%s","skipped":null,"pending":null,"last_good":null,"boot_fails":0,"bad":[],"ok":[]}\n' "$ver" \
+            > pkg/plugins/state.json
+          (cd pkg && 7z a -tzip -mx=7 ../upload/evr-runtime-pc.zip . >/dev/null)
+          (cd upload && sha256sum evr-runtime-pc.zip > evr-runtime-pc.zip.sha256)
+          echo "evr-runtime-pc.zip: $(stat -c %s upload/evr-runtime-pc.zip) bytes, $(cat upload/evr-runtime-pc.zip.sha256)"
       - name: Create release
         run: |
           shopt -s nullglob
@@ -151,4 +168,4 @@ jobs:
         run: |
           gh release view devtest >/dev/null 2>&1 || gh release create devtest --target "$GITHUB_SHA" --prerelease \
             --latest=false --title "DevTest beta feed" --notes "Rolling beta feed. Only Atlas beta testers are pointed here."
-          gh release upload devtest upload/manifest.signed.json --clobber
+          gh release upload devtest upload/manifest.signed.json upload/evr-runtime-pc.zip upload/evr-runtime-pc.zip.sha256 --clobber
