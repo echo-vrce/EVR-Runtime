@@ -1,4 +1,4 @@
-# Quest handoff: everything the PC runtime does that the Quest runtime does not yet (2026-12-20)
+# Quest handoff: everything the PC runtime does that the Quest runtime does not yet (2026-12-20, updated 2026-12-21)
 
 For the Quest developer. Read with `QUEST-BUILD.md` (toolchain, loader), `quest/README.md` (build, pack, install,
 check) and `runtime/quest/README.md` (the engine, the pins, the stages, the season check). `HANDOFF.md` is the PC
@@ -54,6 +54,15 @@ their new packages `_3` / `_1`, and loads the scripts through the module-loader 
   function. A MinGW DLL that writes `Real_X = X` gets its own import stub, so the hook never sees the game's calls;
   PC now resolves `CreateFileW` with `GetProcAddress`. On Quest the same trap exists with PLT/GOT: hook libr15's GOT
   slot (`hook/import_hook.*`) or the libc symbol, not a stub in our own .so.
+- **Non-stock data (PC, 2026-12-21).** An installed manifest repacked by another mod no longer switches EchoCombat
+  off: `runtime/src/combat/manifest_merge.h` (pure logic, host tests) lays only the pack's own resources (those in its
+  added packages) over the installed manifest and serves the pack's packages under the next numbers. Reuse it as is
+  on Quest; only the file reading / serving is platform code (`content.cpp` `MergeOver`).
+- **Old standalone copies.** The PC loader no longer loads `plugins\local\` VeilNet / DroneFix / PowerBoost /
+  EchoCombatContent / EchoMapLoader next to the built-in ones (two VeilNets fought). The Quest loader needs the same
+  rule if it loads local plugins.
+- **Servers without EchoCombat:** after 10 s with no answer the station shows the stock four of each list
+  (LOADOUTS CLASSIC, `veilnet.cpp` `UpdateGearLists`).
 - Pack build: `EchoCombat-nevr` (branch `nevr-pack`): `python tools/deploy_and_launch.py --stage-only`, then
   `python tools/make_release.py --install <stock install>`; `runtime/tools/make_combat_pack.py` checks and installs it.
 
@@ -97,7 +106,11 @@ PC: `runtime/src/maps/` starts EchoConstruct's map loader (`EvrMapLoader.dll`, `
 FIRST of every hook (it refuses functions another hook changed). It loads `plugins\echomaps\maps\*.kfclvl`:
 `mpl_lobby_b2` (Christmas social lobby) and `mpl_lobby_b_arena`. `mpl_lobby_b_combat` is held back (in
 `plugins\echomaps\aside\`): with the EchoCombat pack it crashed the game (echovr+0xd3b40 from
-CR15NetDamageableCS::vfunc_15, null global 0x20d3a98) because both change level cb9977f7fc2b4526. Quest needs: a map
+CR15NetDamageableCS::vfunc_15, null global 0x20d3a98) because both change level cb9977f7fc2b4526. Fixed on PC (2026-12-21): `mpl_lobby_b2`
+crashed on load where the game folder lacked the 18 Christmas script DLLs; they are now inside the .kfclvl
+(`runtime/tools/add_map_scripts.py`). A Quest map must ship its own `lib<hash>.so` scripts the same way. Done on PC, wanted on Quest: the client asks the server
+(VeilNet `X`, `runtime/src/maps/lobby_ask*`) for the Christmas lobby; a server that can host it (EchoRustServer) does, any other gives the default lobby and the
+client keeps the stock level. Quest needs: a map
 loader for libr15 (or the level overlays served through `features/resources`), Quest builds of the .kfclvl data, the
 same "first hook" ordering, and the maps declared to Atlas at login (`LoaderVersion`).
 
@@ -120,6 +133,12 @@ PC login is ported. Decide what the Quest needs (Atlas token for social/party/fr
 
 ### 5. Crash safety and logs
 
+PC 2026-12-21 (`core/crashlog_pc.cpp`): a crash in a local plugin's own code is recovered for the session (unwind to
+the game's call, return 0) and listed in a notice when the game closes; the game's own crash filters (0x1401cef00,
+0x1401cee70) are hooked so the guard answers first; a plugin lower on the stack of a game crash is NOT blamed (doing
+so left a lock held and the game hung); the deadlock watchdog's crash logs the main thread's stack. On Quest the same
+rules apply to the signal handler.
+
 PC: `evr::InstallCrashLog()` (`[EVR.CRASH]` lines name the faulting module+offset) and `InstallFaultGuard()` (SEH
 guards round every hook). Quest has the log; it needs the equivalent: a signal handler that logs the faulting
 address as `libr15+0x..` / `evr-runtime+0x..` and guards (sigsetjmp or a check-before-read) round hook bodies that
@@ -138,3 +157,13 @@ Quest maps. A patcher for other players' installs (not only the repacked APK) is
 3. EchoCombat: Quest pack (1a), VeilNet over the broadcaster (1b) against the live servers, then station / gear (1c-e).
 4. Maps (2), with the combat-lobby conflict solved before shipping `mpl_lobby_b_combat`.
 5. CI build-quest + content-quest (6).
+
+## The CDN changed (2026-12-21): what Quest needs
+
+- PC no longer reads Atlas's CDN index. Everything comes from `cdn.readyatdusk.com`, listed in
+  `github.com/echo-vrce/cdn-manifest` (HANDOFF.md, top section). Quest uses `quest/prod/` (stable) and `quest/dev/` (beta).
+- Reuse as they are: `src/cdn/cdn_manifest.h` (`ChannelFolder("quest", channel)`, `ParseManifest`), `cdn_pack.h`,
+  `zip_read.h` (needs zlib), `ParseEntries` in `cdn_index.h`.
+- To write: the Quest twin of `cdn_store_pc.cpp` (download, sha256 from the disk, in use at the next start). A pack's
+  Quest package sets sit under `data/rad15/android/`. `features/cdn` still reads the Atlas index until then.
+- Quest packs: `runtime/tools/make_cdn_pack.py --platform quest`.

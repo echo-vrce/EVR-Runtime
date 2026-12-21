@@ -61,17 +61,6 @@ std::string ChannelSetting() {
   return "stable";
 }
 
-// The loader's channel for this boot (it asks Atlas: "beta" for /beta testers), else plugins\config.json's.
-std::string LoaderChannel() {
-  using ChannelFn = std::size_t (*)(char*, std::size_t);
-  HMODULE h = GetModuleHandleA((evr::GameDir() + "\\hid.dll").c_str());
-  auto fn = h != nullptr ? reinterpret_cast<ChannelFn>(GetProcAddress(h, "EvrUpdateChannel")) : nullptr;
-  if (fn == nullptr) return g_channel;
-  char buf[32] = {};
-  const std::size_t n = fn(buf, sizeof(buf));
-  return n > 0 && n < sizeof(buf) ? std::string(buf, n) : g_channel;
-}
-
 void Declare(void* json) {
   if (!Matches(kSetStringVA, kSetterPrologue) || !Matches(kSetIntVA, kSetterPrologue)) {
     evr::Log(evr::LogLevel::Warning, "[EVR.LOGIN] evr_runtime not declared: game build differs");
@@ -83,7 +72,8 @@ void Declare(void* json) {
   setString(json, "evr_runtime|build", EVR_BUILD);
   setString(json, "evr_runtime|commit", EVR_COMMIT);
   setString(json, "evr_runtime|platform", "pc");
-  const std::string channel = LoaderChannel();
+  std::string channel = UpdateChannel();
+  if (channel.empty()) channel = g_channel;
   setString(json, "evr_runtime|channel", channel.c_str());
   // Social level 1 would also bring Atlas's SNS friend-presence and recently-met pushes, which nothing here handles.
   // Parties (party/) need no level: Atlas sends party data to a client once it has sent an SNS party request
@@ -100,6 +90,16 @@ std::uint64_t SendHook(void* service, void* json) {
 }
 
 }  // namespace
+
+std::string UpdateChannel() {
+  using ChannelFn = std::size_t (*)(char*, std::size_t);
+  HMODULE h = GetModuleHandleA((evr::GameDir() + "\\hid.dll").c_str());
+  auto fn = h != nullptr ? reinterpret_cast<ChannelFn>(GetProcAddress(h, "EvrUpdateChannel")) : nullptr;
+  if (fn == nullptr) return ChannelSetting();  // a loader from before channels
+  char buf[32] = {};
+  const std::size_t n = fn(buf, sizeof(buf));
+  return n < sizeof(buf) ? std::string(buf, n) : std::string();
+}
 
 bool Install(const char* version) {
   if (version != nullptr && *version) g_version = version;

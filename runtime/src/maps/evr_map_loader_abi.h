@@ -9,9 +9,12 @@
 
 extern "C" {
 
-#define EVR_MAP_LOADER_ABI 1u
+#define EVR_MAP_LOADER_ABI 2u
 
 typedef void (*EvrMapLoaderLogFn)(int level, const char* line);  // level: 1 info, 2 warning
+// Asked on the engine thread each time a stock level that an installed map replaces is about to load: 1 loads the
+// map, 0 the stock level. May take a moment (the game is about to show its loading screen). Must not throw.
+typedef int (*EvrMapLoaderAllowFn)(std::uint64_t level);
 
 struct EvrMapLoaderHost {
     std::uint32_t     size;        // sizeof(EvrMapLoaderHost)
@@ -20,6 +23,7 @@ struct EvrMapLoaderHost {
     const wchar_t*    root;        // the loader root: holds maps\ and cache\ (no trailing slash)
     int               testmap;     // 1: index only maps\.testmap
     EvrMapLoaderLogFn log;         // may be null
+    EvrMapLoaderAllowFn allow;     // may be null: every installed map loads
 };
 
 // 1: the maps are indexed and the hooks armed. 0: nothing was patched and the game runs stock (the log says why).

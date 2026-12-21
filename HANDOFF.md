@@ -1,6 +1,6 @@
 # EVR-Runtime handoff
 
-Updated: 2026-12-20 (top section: Christmas lobby + map loader); older sections from 2026-11-17/18. This is the one handoff for the whole stack: **EVR-Runtime** (this repo), **atlas**
+Updated: 2026-12-21 (top section: the new CDN); older sections from 2026-11-17/18. This is the one handoff for the whole stack: **EVR-Runtime** (this repo), **atlas**
 (`J:\EchoVR-Tools-Launcher\atlas`, the Nakama fork) and **EchoRustServer** (`J:\EchoVR-Tools-Launcher\EchoRustServer`,
 the Rust game server and launcher). Nothing is committed in any of them; all work is in the working trees.
 
@@ -8,6 +8,52 @@ the Rust game server and launcher). Nothing is committed in any of them; all wor
 - Then the runtime sections (what EVR-Runtime is, what is proven, early-quit lockout, parties on PC).
 - Appendix A: the full atlas + EchoRustServer handoff (local test stack, atlas changes, Rust server, restarts,
   next steps). The same text also lives in `J:\EchoVR-Tools-Launcher\EchoRustServer\HANDOFF.md`.
+
+## 2026-12-21: the CDN is cdn.readyatdusk.com now (0.10.7), combat pack and map loader in the release
+
+- **Source:** the manifest `github.com/echo-vrce/cdn-manifest` (`manifest.json`, path -> sha256, 2 approvals), files at
+  `https://cdn.readyatdusk.com/<path>`, uploaded on publish.readyatdusk.com. The Atlas CDN index is no longer read on PC.
+- **Folders:** `<pc|quest>/<prod|dev|base>/`. Loader channel "stable" -> `prod`, anything else -> `dev`; `base` is the
+  installers'. **The name says what a file is:** `*.kfclvl` = a map (any name; the level is read from the file);
+  `posters*.zip` / `posters/*.zip` and `cosmetics*.zip` / `cosmetics/*.zip` = a pack. Anything else is ignored (logged).
+- **Code:** `cdn/cdn_manifest.h` (names, folders), `cdn/cdn_pack.h` (pack members), `cdn/zip_read.h`, all pure and tested
+  (`tests/cdn/test_cdn_manifest.cpp`); `cdn/cdn_store_pc.cpp` (download, check, install); `cdn/cdn_pc.cpp` serves packs.
+- **Flow:** the worker waits for the channel, reads the manifest, downloads what is missing (6 MB/s at most, resumable
+  `.part`), hashes it from the disk. The next start's `Prepare()` (before the map loader) moves maps to
+  `plugins\echomaps\maps\<level>.kfclvl` and reads packs from `plugins\cdn\packs\<sha256>`. A path gone from the manifest
+  is taken out of use the same way. A map the player put there themself is never replaced (a warning says so), unless it
+  is byte for byte the CDN's file: then the CDN takes it over. State: `plugins\cdn\cdn.json`.
+- **config.json (dev):** `"cdn": false`, `"cdn_channel"`, `"cdn_manifest"`, `"cdn_url"` (a local server).
+- **Packs:** `runtime/tools/make_cdn_pack.py`. The Lone Echo chassis set (`c96127ee5f10ed19`) travels in `cosmetics.zip`,
+  so releases carry no package sets any more.
+- **Release:** `EvrMapLoader.dll` (`runtime/maploader`, prebuilt) and the EchoCombat pack (`runtime/combatpack`) are now
+  committed and copied by `release.yml`; nothing depends on `plugins\local`.
+- **Trust:** maps carry script DLLs, and the manifest is not signed: its GitHub approvals and HTTPS are what protect players.
+
+### Next steps (2026-12-21 04:35)
+
+1. **Done: 0.10.7 checked in game on H:** against a local stand-in CDN: folder choice, wrong hash refused, missing file
+   skipped, resume after a dropped connection, map and packs in use at the next start, combat 3/3, Christmas lobby loaded,
+   and a map taken off the manifest removed again. H: is back to its own maps and `plugins\local`.
+   Found and fixed on the way: the first start with a new map crashed ("Deadlock detected!"), as the map loader unpacked
+   690 MB while the game waited and the game's watchdog allows 10 s. The CDN worker now unpacks a map before it is
+   installed. **A map copied into `maps\` by hand can still hit this on a slow disk** (EchoConstruct, `map_loader.cpp`:
+   `verify_adds` waits for the warm-up thread); starting again does not help when the unpacking never gets 10 s.
+2. **Done:** `DevTest` pushed (0.10.7).
+3. **Check the `v0.10.7-beta` release** (the `beta` environment may wait for a reviewer): it must have
+   `EvrMapLoader.dll`, `evr_ovrplatform.dll`, `PowerBoost.ini` and the `content__echocombat__*` files.
+4. **The user uploads to the CDN** from `dev\cdn-upload\` (git-ignored): `xmas.kfclvl`, `xmas-arena-wing.kfclvl`,
+   `posters.zip`, `cosmetics.zip`, each to `pc/dev/` and `pc/prod/`; `manifest-entries.txt` there holds the JSON for the
+   PR. Until the packs are live, 0.10.7 shows no custom posters, item fixes or Lone Echo chassis (the Atlas CDN is gone).
+   `prod` only matters once `Main` ships this runtime.
+5. **Then test against the real CDN** (no overrides in config.json).
+6. **EchoRustServer: server-owned props and the disc still glitch** (known issue in v0.7.9, pushed). Leads: near the Fury
+   objects 28 and 29 were "knocked" again every ~4 frames; `knock` tests only the centre line; ownership handover; send
+   rate (every 3 ticks at 120 Hz against native's ~45 Hz). First get a recording of a glitching prop to compare with
+   native. Also check that the v0.7.9 release run finished.
+7. **Quest:** the twin of `cdn_store_pc.cpp` (QUEST-HANDOFF.md, last section).
+8. Not started: "mods off" mode; EchoReplay's `+0x4b030` fix. Not tested: stock and Christmas players side by side.
+   `mpl_lobby_b_combat` (Christmas combat wing) is held back: it crashes with EchoCombat.
 
 ## 2026-12-20 (late): EchoCombat fixes: content race, party guns out, SERIES-10 Combat-only, VeilNet source checks (NOTHING committed)
 
@@ -1839,3 +1885,85 @@ The user asked for EchoCombat (`J:\EchoVR-Tools-Launcher\EchoCombat`) to be merg
 - **Deployed:** party build into `plugins\versions\0.10.1\evr-runtime.dll` (backup `evr-runtime.dll.pre-combat`), plus the pack and `PowerBoost.ini`. The standalone `PowerBoost.dll`, `DroneFix.dll` and `VeilNet.dll` moved from `plugins\local` to `plugins\disabled\echocombat-standalone\`, so they don't hook twice. CombatBots.dll and dbgcore.dll were left in place.
 - **Smoke test** (`-noovr -windowed -mp`, 00:11): pack served (23 files checked, 19 scripts), DroneFix, PowerBoost and VeilNet on (client), VeilNet's 3 hooks chained, login and lobby reached, no new faults. The one crash-log line is `EchoVR-Haptics.dll`, which was already there before.
 - **Not yet tried:** a Combat match (gear in hand, RULES/PAUSE, a server running the runtime).
+
+## 2026-12-21 night: performance, crash guard, EchoCombat on repacked data, built-ins win (installed on C:, uncommitted)
+
+All of this is in the working tree after 9acb4df, installed on `C:\Oculus\...\ready-at-dawn-echo-arena` and checked
+in game unless it says otherwise. Nothing committed.
+
+- **FPS (25 -> 80-90).** The runtime's frame cost is now 0.1 ms (`[EVR.PERF]` lines every 10 s, per-callback timing,
+  `core/frame_pc.cpp`). Three VirtualQuery storms were the cause:
+  - party `S_MemberId` (the game calls it from every thread): `CachedAccountNumber()` in `party/party_pc.cpp`, read
+    at most once a second;
+  - `evr::IsReadable` / `Region()` in `core/core_pc.cpp`: each thread caches 8 checked regions for 16 ms;
+  - early quit's `FlagsOf` (`earlyquit/lockout_pc.cpp`): `IsWritable` cached per pointer; module handles come from
+    `LdrRegisterDllNotification` instead of four `GetModuleHandleA` calls a frame.
+- **Loader spacing (ForceGrab).** EDITHHud's start-up thread hooked `CR15NetGame::Update` (0x1bf610) at the moment
+  ForceGrab did, and ForceGrab's hook was cut out of the chain (it never ticked). `crates/evr-loader`: after a local
+  plugin loads, if the process gained threads, wait 300 ms before the next one.
+- **Crash guard** (`core/crashlog_pc.cpp`). A crash in a `plugins\local` plugin's own code is recovered: unwind to
+  where the game called the plugin, return 0, the plugin counts as off for that session (`[EVR.GUARD]` line,
+  `%TEMP%\evr-guard-<pid>.txt`); when Echo closes, `rundll32 evr-runtime.dll,EvrCrashNotice <pid>` shows "mods
+  switched off" listing them. Nothing changes on disk: next start loads every plugin again. Details:
+  - the game catches crashes before Windows' last-chance filter: its main-loop filter funclet calls `0x1401cef00`
+    (writes RAD_CRASHDUMP, ends the game), its top-level filter is `0x1401cee70`. Both are hooked and the guard
+    answers first;
+  - blame only when the crash is in the plugin's code (the fault, or the first frames before the first game frame;
+    frames in no module or in system DLLs are passed over). A game crash with a plugin lower down (EchoTablet /
+    EvrMapLoader hooking level load) is the game's: cutting the plugin's call short there left the level load's
+    lock held and the game hung until its watchdog fired ("Deadlock detected!");
+  - the watchdog writes to null at `0x1401d38bd`; the crash log now also writes the main thread's stack then
+    ("deadlock: the main thread (...) was here").
+- **EchoCombat on non-stock data** (`combat/manifest_merge.h`, tests `tests/combat/test_manifest_merge.cpp`, wired
+  in `content.cpp` `MergeOver`). An installed manifest that is neither stock nor the pack's (repacked by another mod)
+  used to switch EchoCombat off. Now the pack's own resources (those in its added packages) are laid over it: the
+  installed entries stay in their order (a repack appends unsorted entries and may repeat a name), every pack entry
+  replaces the installed one of the same type+name in place, the rest are appended; the pack's packages are served
+  as the numbers after the installed ones. The merged manifest is written to `content\echocombat-merged\manifests\`.
+  Needs the repacked tail (an end record per package + a zero record); a stock-layout manifest isn't merged. On the
+  user's data: 3923 replaced, 18 added, package 4.
+- **EVR-Runtime's built-ins win** (loader `built_in()`): a `plugins\local` copy of something the runtime has built
+  in is not loaded (file left in place, `evr-loader.log` says so): `VeilNet.dll`, `DroneFix.dll`, `PowerBoost.dll`,
+  `EchoCombatContent.dll` (unless `"combat": false`), `EchoMapLoader.dll` (unless `"maps": false`). Two VeilNets
+  fought every frame (the old one hid the tac mods and reset the RULES), leaving blank station cells.
+- **Servers without EchoCombat** (`veilnet.cpp` `UpdateGearLists`): once a server has had 10 s and not answered,
+  LOADOUTS CLASSIC applies (the stock four in every station list; an EchoCombat item in hand is swapped to a stock
+  one and given back on an EchoCombat server). Seen right on a server without it and on the Rust server.
+- **Launcher** (`Echo-VR-Launcher-Dev`, uncommitted): an existing install is only linked to the live build, never
+  auto-repaired (the repair had put stock scripts over the personal disc mod).
+
+### Open
+
+- **Christmas lobby crash on load: FIXED 02:40** (was: 49 x "Failed to find script getdata binding for R15NetPeer",
+  then a bad function pointer at `0x1412ed4c0`). Cause: the map needs 18 Christmas script DLLs, which were only copied
+  into H:'s `bin\win10\scripts` (2026-12-20 17:31). C: had 3 of them; the other 15 were older builds (Aug 2025) under
+  the same names. The map file said `scripts: []`, so it ran on whatever the game folder had.
+  - Now the 18 DLLs are inside the .kfclvl (EvrMapLoader already supports it: serves them from its cache only while the
+    map is live, the game folder's own scripts stay untouched). Tool: `runtime/tools/add_map_scripts.py IN SCRIPTS OUT`;
+    scripts in `dev\xmas-scripts` (git-ignored). **Run it last**: `posterfix.py` writes the map without scripts.
+  - Installed on C: (old map in `echomaps\maps-aside\*.noscripts`) and H: (old: `echomaps\*.pre-scripts`), version
+    string ends in `+evr-scripts`. Output copy: `dev\out\withscripts\`.
+  - Tested on C: with every local plugin and EchoCombat on: 0 binding errors, 18/18 scripts from the map,
+    `mpl_lobby_b2` in 4.3 s, arena + combat lobbies after it, a minute in a live lobby at 74-81 fps, clean exit.
+  - Leaving the lobby into a match: the user reports it worked (Christmas, then their Rust server), but no client log of
+    that run was found. If it ever refuses, look for a `Conflict` block in `EchoMapLoader.log` (a map script still loaded).
+    H: with the new map: not launched yet.
+- **DONE: ask the server for the Christmas lobby.** The runtime sends a VeilNet ask (`X`) with the map it has, the
+  server answers (`Y`/`S`), and EvrMapLoader (host ABI 2) only replaces `mpl_lobby_b2` after a yes; no answer or
+  another server = the stock lobby. Code: `runtime/src/maps/lobby_ask*`, tests in `runtime/tests/maps`.
+  - EchoRustServer: `--season none|ask|xmas`, `ask` by default (launcher-setup `xmas_lobby` false = ask, true =
+    Christmas for everyone). Tested on H: the Christmas lobby comes up. Stock and Christmas players together in one
+    lobby: not tested live.
+  - Lobby objects on the server (`EchoRustServer src/engine/body.rs`, `props.rs`): they now have the game's own hulls
+    (`tools/gen_prop_shapes.py`, `data/prop_shapes.txt`), rotation and spin. A server object that is a ball fights
+    the client's real shape after every hit: that was the shaking. A handover needs a new touch generation, or the
+    client ignores the server's state.
+- **EchoReplay** `+0x4b030`: seen only at 01:46 and 01:58, not in the 7 runs since; cause not proven.
+  - It is `WalkAppliedOnce` (EchoReplay `identity_access.cpp`): `CustSlots` indexes the customisation tables with a
+    component handle nobody checked, got slots=0x56cd and count=0x91d8de0806964a11, and copied from it. A handle that is
+    not valid yet / any more (an entrant joining or leaving) would do that. Fix there: ask `ActorRefIsValid` first (the
+    loadout gate already does) and check the count and span before reading.
+  - No link to a runtime hook found. `+0x157d0` in the crash log is EchoReplay's own page probe, which it catches
+    itself: harmless. Its "BuildMismatch" lines were there before EVR-Runtime (2026-12-20 02:52).
+- Mods off = stock Echo plus the OVR login only: not started.
+- `release.yml` still doesn't ship `EvrMapLoader.dll`.

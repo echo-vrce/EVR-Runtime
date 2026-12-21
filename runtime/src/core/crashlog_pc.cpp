@@ -12,8 +12,12 @@
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
 
 #include "evr/core.h"
+#include "evr/frame.h"
 
 namespace evr {
 namespace {
@@ -77,6 +81,29 @@ void Write(HANDLE f, const char* format, ...) {
   WriteFile(f, line, static_cast<DWORD>(len), &wrote, nullptr);
 }
 
+// Unwinds `c` frame by frame into the log.
+void WriteStack(HANDLE f, const CONTEXT& c) {
+  CONTEXT ctx = c;
+  for (int i = 0; i < kMaxFrames && ctx.Rip != 0; ++i) {
+    char frame[160];
+    Where(ctx.Rip, frame, sizeof(frame));
+    Write(f, "  #%02d %s", i, frame);
+    DWORD64 imageBase = 0;
+    PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(ctx.Rip, &imageBase, nullptr);
+    if (fn == nullptr) {  // leaf function: the return address is at [rsp]
+      if (!IsReadable(reinterpret_cast<const void*>(ctx.Rsp), 8)) break;
+      ctx.Rip = *reinterpret_cast<const DWORD64*>(ctx.Rsp);
+      ctx.Rsp += 8;
+      continue;
+    }
+    void* handlerData = nullptr;
+    DWORD64 establisher = 0;
+    RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, ctx.Rip, fn, &ctx, &handlerData, &establisher, nullptr);
+  }
+}
+
+std::atomic<DWORD> g_mainThread{0};  // the game's main thread (the frame callbacks run on it)
+
 LONG CALLBACK OnException(EXCEPTION_POINTERS* info) {
   if (info == nullptr || info->ExceptionRecord == nullptr || info->ContextRecord == nullptr)
     return EXCEPTION_CONTINUE_SEARCH;
@@ -111,26 +138,255 @@ LONG CALLBACK OnException(EXCEPTION_POINTERS* info) {
   Write(f, "  r8 =%016llx r9 =%016llx r10=%016llx r11=%016llx", c.R8, c.R9, c.R10, c.R11);
   Write(f, "  r12=%016llx r13=%016llx r14=%016llx r15=%016llx", c.R12, c.R13, c.R14, c.R15);
 
-  // Unwind from the fault, frame by frame.
-  CONTEXT ctx = c;
-  for (int i = 0; i < kMaxFrames && ctx.Rip != 0; ++i) {
-    char frame[160];
-    Where(ctx.Rip, frame, sizeof(frame));
-    Write(f, "  #%02d %s", i, frame);
-    DWORD64 imageBase = 0;
-    PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(ctx.Rip, &imageBase, nullptr);
-    if (fn == nullptr) {  // leaf function: the return address is at [rsp]
-      if (!IsReadable(reinterpret_cast<const void*>(ctx.Rsp), 8)) break;
-      ctx.Rip = *reinterpret_cast<const DWORD64*>(ctx.Rsp);
-      ctx.Rsp += 8;
-      continue;
+  WriteStack(f, c);
+  // The game's deadlock watchdog (a thread of its own) writes to null on purpose when the main thread stopped
+  // ("Deadlock detected!", 0x1401d38bd): its own stack says nothing. Where the main thread was stuck does.
+  const auto exe = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+  const DWORD mainTid = g_mainThread.load();
+  if (at == exe + 0x1d38bd && mainTid != 0 && mainTid != GetCurrentThreadId()) {
+    HANDLE th = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, mainTid);
+    if (th != nullptr) {
+      if (SuspendThread(th) != static_cast<DWORD>(-1)) {
+        CONTEXT m{};
+        m.ContextFlags = CONTEXT_FULL;
+        if (GetThreadContext(th, &m)) {
+          Write(f, "  deadlock: the main thread (%lu) was here:", mainTid);
+          WriteStack(f, m);
+        }
+        ResumeThread(th);
+      }
+      CloseHandle(th);
     }
-    void* handlerData = nullptr;
-    DWORD64 establisher = 0;
-    RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, ctx.Rip, fn, &ctx, &handlerData, &establisher, nullptr);
   }
   CloseHandle(f);
   return EXCEPTION_CONTINUE_SEARCH;
+}
+
+// --- The plugin guard -------------------------------------------------------------------------------------------
+// A crash that is really going to end the game reaches the unhandled-exception filter, after every frame handler of
+// the game and of each plugin had its chance (EchoReplay, DiscTrajectory catch their own faults many times a second:
+// those are not crashes and nobody is blamed for them). There the faulting address and the unwound stack are looked
+// at. With a module from plugins\local on it, the game is not let die: the stack is unwound to where the game (or
+// the thread start) called into that plugin, and execution goes on there as if the plugin's function had returned 0.
+// The plugin counts as switched off for the rest of the session (each later crash in it is recovered the same way)
+// and a notice lists it once Echo VR is closed. Nothing is changed on disk: the next start loads it as before.
+// A crash with no plugin on the stack, or one whose stack can't be unwound to the game, still ends the game.
+char g_localDir[MAX_PATH] = {};
+std::size_t g_localDirLen = 0;
+char g_runtimePath[MAX_PATH] = {};
+char g_sessionPath[MAX_PATH] = {};  // %TEMP%\evr-guard-<pid>.txt: the names the closing notice shows
+LPTOP_LEVEL_EXCEPTION_FILTER g_previousFilter = nullptr;
+thread_local bool t_inFilter = false;
+
+constexpr int kMaxGuarded = 16;
+char g_guarded[kMaxGuarded][64] = {};
+std::atomic<int> g_guardedCount{0};
+std::atomic<int> g_recoveries{0};
+std::atomic<bool> g_noticeDue{false};
+
+bool IsGuarded(const char* name) {
+  const int n = g_guardedCount.load();
+  for (int i = 0; i < n && i < kMaxGuarded; ++i)
+    if (lstrcmpiA(g_guarded[i], name) == 0) return true;
+  return false;
+}
+
+/// The base name of the plugins\local module holding addr, or false.
+bool LocalPluginAt(std::uintptr_t addr, char* name, std::size_t n) {
+  HMODULE m = nullptr;
+  if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                          reinterpret_cast<LPCSTR>(addr), &m) ||
+      m == nullptr)
+    return false;
+  char path[MAX_PATH] = {};
+  if (GetModuleFileNameA(m, path, MAX_PATH) == 0 || g_localDirLen == 0) return false;
+  if (CompareStringA(LOCALE_INVARIANT, NORM_IGNORECASE, path, static_cast<int>(g_localDirLen), g_localDir,
+                     static_cast<int>(g_localDirLen)) != CSTR_EQUAL)
+    return false;
+  const char* base = path + g_localDirLen;
+  for (const char* c = base; *c; ++c)
+    if (*c == 92 || *c == 47) return false;  // a subfolder (local\disabled): not loaded by us
+  std::snprintf(name, n, "%s", base);
+  return name[0] != 0;
+}
+
+/// One frame up from ctx; false when it can't go on.
+bool Unwind(CONTEXT* ctx) {
+  DWORD64 imageBase = 0;
+  PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(ctx->Rip, &imageBase, nullptr);
+  if (fn == nullptr) {  // leaf function: the return address is at [rsp]
+    if (!IsReadable(reinterpret_cast<const void*>(ctx->Rsp), 8)) return false;
+    ctx->Rip = *reinterpret_cast<const DWORD64*>(ctx->Rsp);
+    ctx->Rsp += 8;
+    return ctx->Rip != 0;
+  }
+  void* handlerData = nullptr;
+  DWORD64 establisher = 0;
+  RtlVirtualUnwind(UNW_FLAG_NHANDLER, imageBase, ctx->Rip, fn, ctx, &handlerData, &establisher, nullptr);
+  return ctx->Rip != 0;
+}
+
+/// Finds the first plugins\local frame from the fault up, then the first frame above it outside that plugin: that
+/// frame's context (its caller, right after the call into the plugin returned) goes in out. False when there is no
+/// plugin on the stack or no way back out of it.
+// The game's own code: echovr.exe or a module EVR-Runtime ships (plugins\versions\...).
+bool GameCodeAt(std::uintptr_t addr) {
+  HMODULE m = nullptr;
+  if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                          reinterpret_cast<LPCSTR>(addr), &m) || m == nullptr)
+    return false;
+  if (m == GetModuleHandleW(nullptr)) return true;
+  char path[MAX_PATH] = {};
+  if (GetModuleFileNameA(m, path, MAX_PATH) == 0) return false;
+  CharLowerA(path);
+  return std::strstr(path, "\\plugins\\versions\\") != nullptr;
+}
+
+// A plugin is to blame only when the crash is in its code: the fault, or the first frames up to the first one in the
+// game, are the plugin's (a frame in no module -- a jump to garbage -- or in a system DLL the plugin called is passed
+// over). A crash in the game's own code with a plugin further down the stack (a plugin's hook of level loading
+// calling the game, which then crashed on bad level data) is the game's: cutting the plugin's call short there left
+// a level half loaded and the game hung ("Deadlock detected!", 2026-12-21).
+bool WayOut(const CONTEXT& fault, char* name, std::size_t n, CONTEXT* out) {
+  CONTEXT ctx = fault;
+  bool inside = false;
+  char here[MAX_PATH] = {};
+  for (int i = 0; i < 64 && ctx.Rip != 0; ++i) {
+    const bool plugin = LocalPluginAt(ctx.Rip, here, sizeof(here));
+    if (!inside && !plugin && GameCodeAt(ctx.Rip)) return false;  // the game's own crash
+    if (!inside && plugin) {
+      inside = true;
+      std::snprintf(name, n, "%s", here);
+    } else if (inside && (!plugin || lstrcmpiA(here, name) != 0)) {
+      *out = ctx;
+      return true;
+    }
+    if (!Unwind(&ctx)) return false;
+  }
+  return false;
+}
+
+void LogLine(const char* format, const char* name, unsigned long code, unsigned long long at) {
+  HANDLE l = CreateFileA(g_logPath, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
+                         FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (l == INVALID_HANDLE_VALUE) return;
+  SYSTEMTIME t;
+  GetLocalTime(&t);
+  char line[600];
+  std::snprintf(line, sizeof(line), format, name, code, at);
+  Write(l, "%02d:%02d:%02d.%03d E [EVR.GUARD] %s", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, line);
+  CloseHandle(l);
+}
+
+/// The guard's answer to an exception that is going to end the game: with a plugin on the stack, the context is
+/// moved to where the game called into the plugin (as if it returned 0) and true comes back; false otherwise.
+bool Recover(EXCEPTION_POINTERS* info) {
+  char name[MAX_PATH] = {};
+  CONTEXT back;
+  if (info == nullptr || info->ExceptionRecord == nullptr || info->ContextRecord == nullptr ||
+      info->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW ||
+      (info->ExceptionRecord->ExceptionFlags & EXCEPTION_NONCONTINUABLE) ||
+      !WayOut(*info->ContextRecord, name, sizeof(name), &back) || g_recoveries.fetch_add(1) >= 100000)
+    return false;
+  const auto code = info->ExceptionRecord->ExceptionCode;
+  const auto at = reinterpret_cast<unsigned long long>(info->ExceptionRecord->ExceptionAddress);
+  if (!IsGuarded(name)) {
+    const int slot = g_guardedCount.load();
+    if (slot < kMaxGuarded) {
+      std::snprintf(g_guarded[slot], sizeof(g_guarded[slot]), "%s", name);
+      g_guardedCount.store(slot + 1);
+    }
+    HANDLE f = CreateFileA(g_sessionPath, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f != INVALID_HANDLE_VALUE) {
+      Write(f, "%s", name);
+      CloseHandle(f);
+    }
+    g_noticeDue.store(true);
+    LogLine("%s crashed the game (exception 0x%08lx at %llx): the game goes on without it this session", name, code, at);
+  }
+  back.Rax = 0;  // what the plugin's function "returned"
+  std::memset(&back.Xmm0, 0, sizeof(back.Xmm0));
+  *info->ContextRecord = back;
+  return true;
+}
+
+LONG WINAPI OnUnhandled(EXCEPTION_POINTERS* info) {
+  if (t_inFilter) return EXCEPTION_CONTINUE_SEARCH;  // another filter chained back to us
+  t_inFilter = true;
+  LONG r = EXCEPTION_CONTINUE_SEARCH;
+  if (Recover(info)) r = EXCEPTION_CONTINUE_EXECUTION;
+  else if (g_previousFilter != nullptr && g_previousFilter != &OnUnhandled) r = g_previousFilter(info);
+  t_inFilter = false;
+  return r;
+}
+
+// The game catches a crash itself before Windows' last-chance filter: its main loop's __except filter funclet
+// (0x141678360) calls 0x1401cef00(text, text, EXCEPTION_POINTERS*), which writes RAD_CRASHDUMP and has the game
+// end; its own top-level filter 0x1401cee70(EXCEPTION_POINTERS*) does the same. Seen 2026-12-21: the guard's
+// last-chance filter ran 1.6 s after the dump, too late. So the guard answers inside both, first.
+using MainFilterFn = LONG (*)(const char*, const char*, EXCEPTION_POINTERS*);
+using TopFilterFn = LONG (*)(EXCEPTION_POINTERS*);
+MainFilterFn g_mainFilter = nullptr;
+TopFilterFn g_topFilter = nullptr;
+constexpr std::uint64_t kMainFilterVA = 0x1401cef00, kTopFilterVA = 0x1401cee70;
+constexpr std::uint8_t kMainFilterBytes[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x60};
+constexpr std::uint8_t kTopFilterBytes[] = {0x48, 0x83, 0xEC, 0x38, 0xBA, 0x01, 0x00, 0x00, 0x00, 0x33, 0xC0};
+
+LONG GameMainFilter(const char* a, const char* b, EXCEPTION_POINTERS* info) {
+  if (!t_inFilter) {
+    t_inFilter = true;
+    const bool back = Recover(info);
+    t_inFilter = false;
+    if (back) return EXCEPTION_CONTINUE_EXECUTION;
+  }
+  return g_mainFilter(a, b, info);
+}
+
+LONG GameTopFilter(EXCEPTION_POINTERS* info) {
+  if (!t_inFilter) {
+    t_inFilter = true;
+    const bool back = Recover(info);
+    t_inFilter = false;
+    if (back) return EXCEPTION_CONTINUE_EXECUTION;
+  }
+  return g_topFilter(info);
+}
+
+/// Once a plugin was switched off: a small watcher (rundll32 on this DLL's EvrCrashNotice) waits for Echo VR to
+/// close and then shows which plugins crashed. Started from a frame, never from inside the exception.
+void StartNotice() {
+  if (!g_noticeDue.exchange(false)) return;
+  static bool started = false;
+  if (started) return;
+  started = true;
+  char cmd[MAX_PATH * 2 + 64];
+  std::snprintf(cmd, sizeof(cmd), "rundll32.exe \"%s\",EvrCrashNotice %lu", g_runtimePath, GetCurrentProcessId());
+  STARTUPINFOA si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  if (CreateProcessA(nullptr, cmd, nullptr, nullptr, FALSE, DETACHED_PROCESS, nullptr, nullptr, &si, &pi)) {
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+  } else {
+    Log(LogLevel::Warning, "[EVR.GUARD] couldn't start the closing notice (error %lu)", GetLastError());
+  }
+}
+
+/// Keeps the guard first in line: the game and other plugins set their own filter after us (ours chains to theirs).
+void KeepFilter() {
+  if (g_mainThread.load() == 0) g_mainThread.store(GetCurrentThreadId());
+  static ULONGLONG at = 0;
+  const ULONGLONG now = GetTickCount64();
+  if (g_noticeDue.load()) StartNotice();
+  if (now - at < 2000) return;
+  at = now;
+  LPTOP_LEVEL_EXCEPTION_FILTER was = SetUnhandledExceptionFilter(&OnUnhandled);
+  if (was != &OnUnhandled) {
+    g_previousFilter = was;
+    static int said = 0;
+    if (said++ < 4) Log(LogLevel::Info, "[EVR.GUARD] crash guard first again (it chains to %p)", reinterpret_cast<void*>(was));
+  }
 }
 
 }  // namespace
@@ -139,6 +395,51 @@ void InstallCrashLog() {
   std::snprintf(g_logPath, sizeof(g_logPath), "%s\\evr-runtime.log", PluginsDir().c_str());
   const bool ok = AddVectoredExceptionHandler(1, &OnException) != nullptr;
   Log(ok ? LogLevel::Info : LogLevel::Warning, "[EVR.CRASH] crash logger %s", ok ? "installed" : "not installed");
+  std::snprintf(g_localDir, sizeof(g_localDir), "%s\\local\\", PluginsDir().c_str());
+  g_localDirLen = std::strlen(g_localDir);
+  HMODULE self = nullptr;
+  GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                     reinterpret_cast<LPCSTR>(&InstallCrashLog), &self);
+  GetModuleFileNameA(self, g_runtimePath, MAX_PATH);
+  char temp[MAX_PATH] = {};
+  GetTempPathA(MAX_PATH, temp);
+  std::snprintf(g_sessionPath, sizeof(g_sessionPath), "%sevr-guard-%lu.txt", temp, GetCurrentProcessId());
+  g_previousFilter = SetUnhandledExceptionFilter(&OnUnhandled);
+  OnFrame(&KeepFilter);
+  const bool main = HookVA(kMainFilterVA, kMainFilterBytes, reinterpret_cast<void*>(&GameMainFilter),
+                           reinterpret_cast<void**>(&g_mainFilter), "the game's crash filter (main loop)");
+  const bool top = HookVA(kTopFilterVA, kTopFilterBytes, reinterpret_cast<void*>(&GameTopFilter),
+                          reinterpret_cast<void**>(&g_topFilter), "the game's crash filter (top level)");
+  if (!main || !top) Log(LogLevel::Warning, "[EVR.GUARD] a game crash filter isn't hooked: a plugin crash there may still end the game");
+  Log(LogLevel::Info, "[EVR.GUARD] crash guard on: a plugin that crashes the game is switched off for the session, the game goes on");
 }
 
 }  // namespace evr
+
+// rundll32 entry (started by the guard): waits for Echo VR (the pid on the command line) to close, then names the
+// plugins that crashed in it (the guard wrote them to %TEMP%\\evr-guard-<pid>.txt).
+extern "C" __declspec(dllexport) void CALLBACK EvrCrashNotice(HWND, HINSTANCE, LPSTR cmdLine, int) {
+  const DWORD pid = static_cast<DWORD>(std::strtoul(cmdLine != nullptr ? cmdLine : "0", nullptr, 10));
+  if (HANDLE game = OpenProcess(SYNCHRONIZE, FALSE, pid)) {
+    WaitForSingleObject(game, INFINITE);
+    CloseHandle(game);
+  }
+  char temp[MAX_PATH] = {}, path[MAX_PATH] = {};
+  GetTempPathA(MAX_PATH, temp);
+  std::snprintf(path, sizeof(path), "%sevr-guard-%lu.txt", temp, static_cast<unsigned long>(pid));
+  std::string names;
+  if (FILE* f = std::fopen(path, "rb")) {
+    char line[260];
+    while (std::fgets(line, sizeof(line), f)) {
+      std::string n(line);
+      while (!n.empty() && (n.back() == '\r' || n.back() == '\n')) n.pop_back();
+      if (!n.empty() && names.find(n) == std::string::npos) names += "\n    " + n;
+    }
+    std::fclose(f);
+  }
+  DeleteFileA(path);
+  if (names.empty()) names = "\n    (see evr-runtime.log)";
+  const std::string body = "These mods crashed Echo VR this session and were switched off so the game could keep going:" +
+                           names + "\n\nThey load again the next time you start Echo VR.";
+  MessageBoxA(nullptr, body.c_str(), "EVR-Runtime: mods switched off", MB_OK | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
+}

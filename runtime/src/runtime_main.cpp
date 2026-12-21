@@ -17,6 +17,7 @@
 #include "evr/symbol.h"
 #include "evr/ui_text.h"
 #include "cdn/cdn.h"
+#include "cdn/cdn_store.h"
 #include "content/content.h"
 #include "cosmetics/cosmetics.h"
 #include "earlyquit/lockout.h"
@@ -146,6 +147,7 @@ int QueueEstimateScaleSetting() {
 // experiment; default after), "content_override": false only logs which copy the game read (default: serve ours).
 evr_content::Options ContentSettings() {
   evr_content::Options o;
+  for (const std::string& dir : evr_cdn::PackDirs()) o.roots.push_back(dir + "\\data");
   try {
     const nlohmann::json c = ReadConfig();
     o.before_stock = c.value("content_mount", std::string("after_stock")) == "before_stock";
@@ -176,9 +178,10 @@ extern "C" __declspec(dllexport) int EvrRuntimeStart(const char* version) {
   evr::InstallCrashLog();  // first: names any later crash in evr-runtime.log
   evr::InstallFaultGuard();  // after the crash log: a fault a guard catches is not logged as a crash
   // Custom and seasonal levels: first of every patch, since the map loader refuses functions another hook changed.
-  if (MapsSetting()) evr_maps::Start();
-  else evr::Log(evr::LogLevel::Info, "[EVR.MAPS] off (config.json \"maps\": false)");
   const bool server = IsServerLaunch();
+  if (!server) evr_cdn::Prepare();  // what the last run downloaded: its maps must be there when the map loader looks
+  if (MapsSetting()) evr_maps::Start(server);
+  else evr::Log(evr::LogLevel::Info, "[EVR.MAPS] off (config.json \"maps\": false)");
   // EchoCombat, on clients and servers alike (a combat server runs its scripts): its content before the game reads
   // its manifests, its gear once the runtime's own hooks are in (combat/combat.h).
   const bool combat = CombatSetting();
@@ -201,7 +204,7 @@ extern "C" __declspec(dllexport) int EvrRuntimeStart(const char* version) {
   evr_party::Install();  // the Social object and party replies; registers a frame callback
   evr::InstallFrameHook();
   evr_friends::Install();  // registers its frame and event callbacks
-  evr_content::Install(ContentSettings());  // the release's own package sets (after friends: same AddPackage hook)
+  evr_content::Install(ContentSettings());  // the package sets of the release and the CDN's packs (after friends: same AddPackage hook)
   evr_cosmetics::Install();  // Story rarity, booth source lines, release chassis (needs content; before the CDN)
   evr_create_join::Install();
   const int logEvents = LogEventsSetting();

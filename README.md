@@ -18,7 +18,7 @@ Atlas's REST API.
 | Create / join via code | `runtime/src/menu/create_join*` | **CREATE GAME** and **JOIN VIA CODE** cards, backed by Atlas invite codes. |
 | Early-quit info | `runtime/src/earlyquit` | Shows the early-quit lockout countdown and info pages that the stock client never shows. |
 | Login declaration | `runtime/src/login` | Adds an `evr_runtime` object (version, build, platform, channel) to the game's login request. |
-| CDN | `runtime/src/cdn` | Fetches Atlas's signed CDN index (new cosmetics, lobby posters) and caches the files. |
+| CDN | `runtime/src/cdn` | Maps, posters and cosmetics from cdn.readyatdusk.com, listed in github.com/echo-vrce/cdn-manifest: downloaded and checked now, in use from the next start. |
 | Wording | `runtime/src/menu/wording*` | Replaces stock menu texts that still name Oculus. |
 
 Every patch checks the game's bytes first. On a mismatch it is skipped and logged, never applied blind.
@@ -51,7 +51,7 @@ plugins\
   versions\<ver>\          installed releases; evr-runtime.dll lives here
   evr-runtime.log          the runtime's log
   local\                   dev mode only: extra plugin DLLs
-CDN\                       cosmetics and poster cache
+cdn\                       what the CDN gave: maps on their way in, unpacked packs
 ```
 
 Before the game's entry point runs, the loader:

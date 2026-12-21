@@ -24,15 +24,42 @@ std::wstring Wide(const std::string& s) {
   return w;
 }
 
+// VirtualQuery takes the process's address-space lock: called per pointer from hot paths it cost the main thread
+// whole milliseconds a frame (sampled 2026-12-21). Each thread keeps the regions it found committed for one frame
+// (16 ms); a check inside one of them needs no query. A cached answer is no staler than an uncached one already was
+// by the time the caller read the memory.
+struct RegionSeen {
+  std::uintptr_t lo = 0, hi = 0;
+  DWORD protect = 0;
+  ULONGLONG at = 0;
+};
+constexpr int kRegionsKept = 8;
+thread_local RegionSeen t_regions[kRegionsKept];
+thread_local int t_regionNext = 0;
+
 bool Region(const void* at, std::size_t length, DWORD wantMask) {
   if (at == nullptr) return false;
   auto p = reinterpret_cast<std::uintptr_t>(at);
   const std::uintptr_t end = p + length;
+  if (end < p) return false;
+  const ULONGLONG now = GetTickCount64();
   while (p < end) {
+    bool known = false;
+    for (RegionSeen& r : t_regions)
+      if (r.hi != 0 && p >= r.lo && p < r.hi && now - r.at <= 16 && (r.protect & wantMask)) {
+        p = r.hi;
+        known = true;
+        break;
+      }
+    if (known) continue;
     MEMORY_BASIC_INFORMATION mbi{};
     if (VirtualQuery(reinterpret_cast<const void*>(p), &mbi, sizeof(mbi)) == 0) return false;
     if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) || !(mbi.Protect & wantMask)) return false;
-    p = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+    const std::uintptr_t lo = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress);
+    RegionSeen& slot = t_regions[t_regionNext];
+    t_regionNext = (t_regionNext + 1) % kRegionsKept;
+    slot = {lo, lo + mbi.RegionSize, mbi.Protect, now};
+    p = lo + mbi.RegionSize;
   }
   return true;
 }

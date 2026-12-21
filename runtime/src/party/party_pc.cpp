@@ -528,6 +528,21 @@ std::uint64_t GameAccountNumber() {
   return out[1];
 }
 
+// GameAccountNumber follows five pointers with a VirtualQuery each. MemberId is asked for by the game constantly
+// and from every thread: uncached it cost the main thread most of the lobby frame (sampled 2026-12-21). The number
+// is the login's and does not change in a session: re-read once a second at most, and while it is still unknown.
+std::uint64_t CachedAccountNumber() {
+  static std::atomic<std::uint64_t> cached{0};
+  static std::atomic<std::uint64_t> readAt{0};
+  const std::uint64_t now = GetTickCount64();
+  const std::uint64_t at = readAt.load(std::memory_order_relaxed);
+  if (now - at < 1000) return cached.load(std::memory_order_relaxed);
+  readAt.store(now, std::memory_order_relaxed);
+  const std::uint64_t v = GameAccountNumber();
+  if (v != 0) cached.store(v, std::memory_order_relaxed);
+  return v != 0 ? v : cached.load(std::memory_order_relaxed);
+}
+
 // The local member's id is the one the game puts in its own requests (the lobby find's evr id): it must be the game's
 // login account number, not the Discord id the party protocol uses (Atlas closed the connection on a find with
 // "mismatched evr id" DMO-<discord id> vs DMO-<login number>, 2026-11-17 23:51). Other members keep their party ids.
@@ -537,7 +552,7 @@ std::uint64_t* S_MemberId(void*, std::uint64_t* out, std::uint32_t index) {
   if (out == nullptr) return out;
   std::uint64_t id = g_party.MemberIdAt(index);
   if (id != 0 && id == g_party.Self()) {
-    const std::uint64_t own = GameAccountNumber();
+    const std::uint64_t own = CachedAccountNumber();
     if (own != 0) id = own;
   }
   *out = id;

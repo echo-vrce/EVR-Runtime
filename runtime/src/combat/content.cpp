@@ -23,6 +23,7 @@
 
 #include <windows.h>
 #include <bcrypt.h>
+#include <shlobj.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -34,6 +35,8 @@
 #include "nevr/plugin_logger.h"
 #include "nlohmann/json.hpp"
 #include "content_gate.h"
+#include "manifest_merge.h"
+#include <zstd.h>
 
 #pragma comment(lib, "bcrypt.lib")
 
@@ -67,7 +70,7 @@ HANDLE g_ready = nullptr;
 constexpr DWORD kVerifyWaitMs = 30000;
 struct Check { std::wstring path; std::string want; std::string label; };
 std::vector<Check> g_checks;                     // pack files: sha256 must match content.json
-struct StockCheck { std::wstring path; std::string stock, pack, pkg; };
+struct StockCheck { std::wstring path; std::string stock, pack, pkg; bool merged = false; };
 std::vector<StockCheck> g_stock_checks;          // the game's manifests: stock (or already this pack's)
 
 // Filled before the hooks go in, only read afterwards.
@@ -198,6 +201,80 @@ std::wstring PackFile(const std::wstring &dir, const std::string &rel) {
 
 // Reads and checks content.json, the pack's files and the stock manifests; fills g_files and
 // g_scripts. false (reason logged) leaves both empty.
+// A manifest file: "ZSTD", u32 16, u64 raw size, u64 compressed size, one zstd frame.
+bool ReadManifestFile(const std::wstring &path, evr_combat::Bytes *raw) {
+    HANDLE h = Real_CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER size{};
+    std::vector<uint8_t> file;
+    DWORD got = 0;
+    bool ok = GetFileSizeEx(h, &size) && size.QuadPart >= 24 && size.QuadPart < (64ll << 20);
+    if (ok) {
+        file.resize((size_t)size.QuadPart);
+        ok = ReadFile(h, file.data(), (DWORD)file.size(), &got, nullptr) && got == file.size();
+    }
+    CloseHandle(h);
+    if (!ok || memcmp(file.data(), "ZSTD", 4) != 0) return false;
+    uint64_t n = 0, c = 0;
+    memcpy(&n, file.data() + 8, 8);
+    memcpy(&c, file.data() + 16, 8);
+    if (n > (512ull << 20) || c != file.size() - 24) return false;
+    raw->resize((size_t)n);
+    size_t out = ZSTD_decompress(raw->data(), raw->size(), file.data() + 24, (size_t)c);
+    return !ZSTD_isError(out) && out == raw->size();
+}
+
+bool WriteManifestFile(const std::wstring &path, const evr_combat::Bytes &raw) {
+    std::vector<uint8_t> file(24 + ZSTD_compressBound(raw.size()));
+    size_t c = ZSTD_compress(file.data() + 24, file.size() - 24, raw.data(), raw.size(), 3);
+    if (ZSTD_isError(c)) return false;
+    file.resize(24 + c);
+    memcpy(file.data(), "ZSTD", 4);
+    const uint32_t sixteen = 16;
+    const uint64_t n = raw.size(), cc = c;
+    memcpy(file.data() + 4, &sixteen, 4);
+    memcpy(file.data() + 8, &n, 8);
+    memcpy(file.data() + 16, &cc, 8);
+    const std::wstring folder = path.substr(0, path.find_last_of(L'\\'));
+    SHCreateDirectoryExW(nullptr, folder.c_str(), nullptr);
+    const std::wstring temp = path + L".tmp";
+    HANDLE h = Real_CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD put = 0;
+    bool ok = WriteFile(h, file.data(), (DWORD)file.size(), &put, nullptr) && put == file.size();
+    CloseHandle(h);
+    return ok && MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
+}
+
+// An installed manifest that is neither stock nor the pack's (another mod repacked it, with its own packages): lay
+// the pack's own resources over it (manifest_merge.h) instead of running stock. The merged manifest is written next
+// to the pack (<pack>-merged\manifests\<pkg>) and served in place of the installed one; the pack's added packages
+// are served under the numbers after the installed ones. False: serve as before (stock, or the pack's own).
+bool MergeOver(const std::wstring &dir, const std::wstring &installed, const std::wstring &pack_manifest,
+               const std::string &pkg, int stock_packages, std::wstring *merged, uint32_t *first_new) {
+    evr_combat::Bytes base, pack;
+    if (!ReadManifestFile(installed, &base) || !ReadManifestFile(pack_manifest, &pack)) return false;
+    if (base == pack) return false;                                        // already the pack's
+    evr_combat::RawManifest b;
+    if (!evr_combat::ReadRawManifest(base, &b) || !evr_combat::HasEndRecords(b)) return false;   // stock layout
+    evr_combat::MergeResult r;
+    std::string why;
+    if (!evr_combat::MergeOwnResources(base, pack, (uint32_t)stock_packages, &r, &why)) {
+        PluginLogError("the game's manifest %s isn't stock and can't take the pack's resources (%s)", pkg.c_str(), why.c_str());
+        return false;
+    }
+    *merged = dir + L"-merged\\manifests\\" + Widen(pkg);
+    if (!WriteManifestFile(*merged, r.manifest)) {
+        PluginLogError("couldn't write the merged manifest %s", Narrow(*merged).c_str());
+        return false;
+    }
+    *first_new = r.first_new;
+    PluginLog("the game's manifest %s isn't stock (%u packages): the pack's own resources go over it (%zu replaced, %zu "
+              "added, its package%s from %u)", pkg.c_str(), b.packages, r.replaced, r.added, r.added_packages > 1 ? "s" : "",
+              r.first_new);
+    return true;
+}
+
 bool LoadPack(const std::wstring &dir) {
     const std::wstring root = ExeDir() + L"\\..\\..";
     json pack;
@@ -253,8 +330,11 @@ bool LoadPack(const std::wstring &dir) {
             return false;
         }
         const std::wstring stock_path = data + L"\\manifests\\" + Widen(pkg);
-        g_stock_checks.push_back({stock_path, stock, files[file], pkg});   // checked by VerifyPack
-        mapped[Canonical(stock_path)] = PackFile(dir, file);
+        std::wstring merged_path;
+        uint32_t first_new = 0;
+        const bool merged = MergeOver(dir, stock_path, PackFile(dir, file), pkg, count, &merged_path, &first_new);
+        g_stock_checks.push_back({stock_path, stock, files[file], pkg, merged});   // checked by VerifyPack
+        mapped[Canonical(stock_path)] = merged ? merged_path : PackFile(dir, file);
         g_first_packages.push_back(data + L"\\packages\\" + Widen(pkg) + L"_0");
         auto pit = m.find("packages");
         if (pit != m.end() && !pit->is_array()) { PluginLogError("packages of %s isn't a list", pkg.c_str()); return false; }
@@ -269,7 +349,8 @@ bool LoadPack(const std::wstring &dir) {
                 PluginLogError("'%s' isn't one of %s's added packages", rel.c_str(), pkg.c_str());
                 return false;
             }
-            mapped[Canonical(data + L"\\packages\\" + Widen(name))] = PackFile(dir, rel);
+            const std::string served = merged ? pkg + "_" + std::to_string(first_new + (uint32_t)(n - count)) : name;
+            mapped[Canonical(data + L"\\packages\\" + Widen(served))] = PackFile(dir, rel);
         }
     }
 
@@ -321,6 +402,7 @@ bool VerifyPack() {
         }
     }
     for (const StockCheck &m : g_stock_checks) {
+        if (m.merged) continue;                           // not stock: served merged (MergeOver)
         std::string got = Sha256(m.path);
         if (got == m.pack) {
             PluginLog("the game's manifest %s already is this pack's: serving the pack over it", m.pkg.c_str());

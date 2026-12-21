@@ -95,7 +95,13 @@ jobs:
             echo "::error::EVR_SIGNING_KEY is not set on the '${{ github.ref_name == 'Main' && 'release' || 'beta' }}' environment"; exit 1
           fi
           mkdir -p rel/pc && cp runtime/evr-runtime.dll rel/pc/
-          # Release package sets (models: chassis, ...; runtime src/content, src/cosmetics). They are game-derived and
+          # The OVR platform stand-in (runtime/ovrplatform, prebuilt and committed): evr-runtime.dll loads it from its own
+          # folder (login/ovr_platform_pc.cpp). Without it a player with no Meta session can't sign in ("One or more
+          # prerequisites are missing"), so a release without it is refused.
+          test -f runtime/ovrplatform/evr_ovrplatform.dll || { echo "::error::runtime/ovrplatform/evr_ovrplatform.dll missing"; exit 1; }
+          cp runtime/ovrplatform/evr_ovrplatform.dll rel/pc/
+          # Release package sets (models; runtime src/content). New ones go to the CDN instead, inside a cosmetics
+          # pack (runtime/tools/make_cdn_pack.py), so a release normally carries none. They are game-derived and
           # large, so they are not in git: they live as assets of fixed per-platform content releases (manifest
           # <16 hex>, package <16 hex>_<n>, made with runtime tools/make_set.cpp). PCVR sets (rad15/win10) are in
           # "content-pc", Quest sets (rad15/android) in "content-quest". evr-sign builds a separate per-platform build
@@ -118,22 +124,19 @@ jobs:
               done
               echo "$rel_name: $(ls "$m" | wc -l) set(s)"
             else
-              echo "::warning::no $rel_name release: this release carries no $sub package sets"
+              echo "$rel_name: none (models come from the CDN)"
             fi
           }
           fetch_content content-pc pc win10
           fetch_content content-quest quest android
-          # EchoCombat (runtime src/combat) needs its content pack beside the DLL. It is game-derived and large, so
-          # it is not in git: the fixed release "combat-pc" holds it as echocombat-pack.zip (content/echocombat/...
-          # and PowerBoost.ini, made with runtime/tools/make_combat_pack.py --zip). Without it the combat parts stay
-          # off and the game runs stock Combat.
-          if gh release view combat-pc >/dev/null 2>&1; then
-            gh release download combat-pc --pattern echocombat-pack.zip --dir combat
-            unzip -q combat/echocombat-pack.zip -d rel/pc
-            echo "combat-pc: $(ls rel/pc/content/echocombat/scripts | wc -l) script(s), PowerBoost.ini $(test -f rel/pc/PowerBoost.ini && echo yes || echo NO)"
-          else
-            echo "::warning::no combat-pc release: this release carries no EchoCombat pack (EchoCombat stays off)"
-          fi
+          # The map loader (runtime/maploader, prebuilt and committed; its source is EchoConstruct's): custom and
+          # seasonal levels, src/maps.
+          cp runtime/maploader/EvrMapLoader.dll rel/pc/
+          # EchoCombat's content pack beside the DLL (content/echocombat/... and PowerBoost.ini, made with
+          # runtime/tools/make_combat_pack.py --zip): without it src/combat stays off.
+          unzip -q runtime/combatpack/echocombat-pack.zip -d rel/pc
+          test -f rel/pc/content/echocombat/content.json && test -f rel/pc/PowerBoost.ini
+          echo "EchoCombat: $(ls rel/pc/content/echocombat/scripts | wc -l) script(s)"
           printf '%s' "$EVR_SIGNING_KEY" > signing.key
           ./tools/evr-sign.exe build --key signing.key --label RELEASE --version "${{ steps.v.outputs.version }}" \
             --channel "${{ steps.v.outputs.channel }}" --commit "$GITHUB_SHA" --dir rel \

@@ -7,6 +7,7 @@
 
 #include "evr/core.h"
 #include "maps/evr_map_loader_abi.h"
+#include "maps/lobby_ask.h"
 
 namespace evr_maps {
 namespace {
@@ -41,6 +42,8 @@ void LoaderLog(int level, const char* line) {
   evr::Log(level >= 2 ? evr::LogLevel::Warning : evr::LogLevel::Info, "[EVR.MAPS] %s", line ? line : "");
 }
 
+int AllowLevel(std::uint64_t level) { return AllowReplacement(level) ? 1 : 0; }
+
 }  // namespace
 
 // The Map Editor's loader (EchoVR-Map-Editor loader/echo_editor_loader.dll): it does all its work in DllMain, finding
@@ -60,7 +63,7 @@ bool StartEditorLoader(const std::wstring& dll, const std::wstring& root) {
   return true;
 }
 
-bool Start() {
+bool Start(bool server) {
   const std::wstring release = ModuleDir(SelfModule());  // plugins\versions\<ver>
   const std::wstring exe = ModuleDir(nullptr);            // bin\win10
   if (release.empty() || exe.empty()) return false;
@@ -100,6 +103,7 @@ bool Start() {
   host.root = root.c_str();
   host.testmap = 0;
   host.log = LoaderLog;
+  host.allow = server ? nullptr : AllowLevel;
   const std::string v = version != nullptr && version() != nullptr ? version() : "?";
   evr::Log(evr::LogLevel::Info, "[EVR.MAPS] EvrMapLoader %s starting, maps in %s", v.c_str(),
            Narrow(root + L"\\maps").c_str());

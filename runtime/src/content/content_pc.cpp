@@ -1,5 +1,6 @@
 // The release's own package sets on PC (content.h, content_sets.h).
 //
+// Sets come from the CDN's packs (Options::roots, cdn/cdn.h) and from the release itself.
 // The active version folder is the folder evr-runtime.dll was loaded from (plugins\versions\<ver>\). Its sets sit
 // under <version dir>\data\rad15\win10\{manifests,packages}; stock _data is never touched, so a rollback (another
 // version folder) leaves no trace of them. Each set is mounted with the engine's AddPackage (evr/packages.h); every
@@ -37,8 +38,11 @@ struct Ours {
 };
 
 Options g_options;
-std::string g_dataRoot;
-std::vector<std::uint64_t> g_sets;
+struct MountedSet {
+  std::uint64_t id;
+  std::string root;
+};
+std::vector<MountedSet> g_sets;
 std::deque<Ours> g_ours;  // stable addresses: each is a transform's `user`
 
 bool ReadAll(const std::string& path, Bytes* out) {
@@ -120,10 +124,10 @@ bool Transform(const void* original, std::uint64_t size, const void** out, std::
 }
 
 void Mount(void* manager, const char* when) {
-  for (std::uint64_t set : g_sets) {
-    const std::uint32_t r = evr::AddPackage(manager, set, g_dataRoot.c_str());
+  for (const auto& [set, root] : g_sets) {
+    const std::uint32_t r = evr::AddPackage(manager, set, root.c_str());
     evr::Log(r == 0 ? evr::LogLevel::Info : evr::LogLevel::Warning, "[EVR.CONTENT] set 0x%016llx %s root=%s when=%s result=%u",
-             (unsigned long long)set, r == 0 ? "added" : "NOT added", g_dataRoot.c_str(), when, r);
+             (unsigned long long)set, r == 0 ? "added" : "NOT added", root.c_str(), when, r);
   }
 }
 
@@ -206,24 +210,22 @@ std::uint32_t DeserializeProbe(std::uint8_t* resource, void* streams) {
 }  // namespace
 
 bool SetMounted(std::uint64_t set) {
-  for (std::uint64_t s : g_sets)
-    if (s == set) return true;
+  for (const MountedSet& s : g_sets)
+    if (s.id == set) return true;
   return false;
 }
 
 void Install(const Options& options) {
   g_options = options;
-  const std::string version = VersionDir();
-  if (version.empty()) {
-    evr::Log(evr::LogLevel::Warning, "[EVR.CONTENT] version folder unknown: no release sets");
-    return;
+  std::vector<std::string> roots = options.roots;  // first, so a CDN pack's set wins over the release's copy
+  if (const std::string version = VersionDir(); !version.empty()) roots.push_back(version + "\\data");
+  for (const std::string& root : roots) {
+    const std::string win10 = root + "\\rad15\\win10";
+    for (std::uint64_t set : SetIds(ListFiles(win10 + "\\manifests")))
+      if (!SetMounted(set) && Register(set, win10)) g_sets.push_back({set, root});
   }
-  g_dataRoot = version + "\\data";
-  const std::string win10 = g_dataRoot + "\\rad15\\win10";
-  for (std::uint64_t set : SetIds(ListFiles(win10 + "\\manifests")))
-    if (Register(set, win10)) g_sets.push_back(set);
   if (g_sets.empty()) {
-    evr::Log(evr::LogLevel::Info, "[EVR.CONTENT] no release sets under %s", win10.c_str());
+    evr::Log(evr::LogLevel::Info, "[EVR.CONTENT] no package sets in this release or from the CDN");
     return;
   }
   if (options.probe)

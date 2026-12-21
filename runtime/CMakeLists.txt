@@ -44,6 +44,7 @@ add_executable(evr_tests
   tests/friends/test_friends_package.cpp
   tests/cdn/test_cdn_index.cpp
   tests/cdn/test_cdn_catalog.cpp
+  tests/cdn/test_cdn_manifest.cpp
   tests/cosmetics/test_cosmetics_items.cpp
   tests/updates/test_updates.cpp
   tests/earlyquit/test_lockout_rules.cpp
@@ -53,8 +54,11 @@ add_executable(evr_tests
   tests/menu/test_config_list.cpp
   tests/party/test_party_rules.cpp
   tests/content/test_content_sets.cpp
+  tests/combat/test_manifest_merge.cpp
+  tests/maps/test_lobby_ask.cpp
   tests/core/test_seh.cpp src/core/seh_pc.cpp)
-target_link_libraries(evr_tests PRIVATE evr_friends_logic GTest::gtest_main nlohmann_json::nlohmann_json)
+target_link_libraries(evr_tests PRIVATE evr_friends_logic GTest::gtest_main nlohmann_json::nlohmann_json zlibstatic)
+target_include_directories(evr_tests PRIVATE ${zlib_SOURCE_DIR} ${zlib_BINARY_DIR})
 add_test(NAME evr_tests COMMAND evr_tests)
 # The combat Detours shim runs on MinHook (built below); its test joins evr_tests once MinHook exists.
 
@@ -75,21 +79,6 @@ add_library(evr_minhook STATIC
   ${minhook_SOURCE_DIR}/src/trampoline.c ${minhook_SOURCE_DIR}/src/hde/hde64.c)
 target_include_directories(evr_minhook PUBLIC ${minhook_SOURCE_DIR}/include)
 
-# Monocypher 4 (CC0 / BSD-2-Clause): Ed25519 checks of the AtlasCDN index.
-FetchContent_Declare(monocypher URL https://monocypher.org/download/monocypher-4.0.2.tar.gz
-  DOWNLOAD_EXTRACT_TIMESTAMP ON)
-FetchContent_MakeAvailable(monocypher)
-add_library(evr_monocypher STATIC ${monocypher_SOURCE_DIR}/src/monocypher.c
-  ${monocypher_SOURCE_DIR}/src/optional/monocypher-ed25519.c)
-target_include_directories(evr_monocypher PUBLIC ${monocypher_SOURCE_DIR}/src ${monocypher_SOURCE_DIR}/src/optional)
-
-# The AtlasCDN index keys this build trusts (keys/cdn_pinned.txt), compiled in as kCdnPinnedText.
-set(EVR_CDN_KEYS ${CMAKE_CURRENT_SOURCE_DIR}/../keys/cdn_pinned.txt)
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${EVR_CDN_KEYS})
-file(READ ${EVR_CDN_KEYS} EVR_CDN_PINNED)
-file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/generated/cdn_pinned_keys.h
-  "#pragma once\ninline constexpr const char* kCdnPinnedText = R\"KEYS(${EVR_CDN_PINNED})KEYS\";\n")
-
 add_library(evr_core STATIC src/core/core_pc.cpp src/core/resources_pc.cpp src/core/ui_text_pc.cpp src/core/frame_pc.cpp
   src/core/events_pc.cpp src/core/actors_pc.cpp src/core/crashlog_pc.cpp src/core/packages_pc.cpp
   src/core/seh_pc.cpp)
@@ -97,11 +86,11 @@ target_include_directories(evr_core PUBLIC include)
 target_link_libraries(evr_core PUBLIC evr_minhook winhttp)
 
 add_library(evr_runtime SHARED src/runtime_main.cpp src/menu/create_join_pc.cpp src/menu/invite_pc.cpp src/menu/regions_pc.cpp src/menu/config_switch_pc.cpp
-  src/maps/maps_pc.cpp
+  src/maps/maps_pc.cpp src/maps/lobby_ask_pc.cpp
   src/friends/friends_install_pc.cpp src/friends/friends_panel_resources.cpp src/friends/friends_panel_pc.cpp
   src/friends/menu_friends_pack.cpp src/friends/menu_friends_profile.cpp src/friends/menu_friends_avatars.cpp
   src/social/social_pc.cpp src/login/login_pc.cpp src/login/ovr_platform_pc.cpp src/login/ovr_diag_pc.cpp
-  src/login/unlocks_probe_pc.cpp src/cdn/cdn_pc.cpp src/updates/updates_pc.cpp
+  src/login/unlocks_probe_pc.cpp src/cdn/cdn_pc.cpp src/cdn/cdn_store_pc.cpp src/updates/updates_pc.cpp
   src/earlyquit/lockout_pc.cpp src/menu/wording_pc.cpp src/menu/queue_pc.cpp
   src/content/content_pc.cpp src/cosmetics/cosmetics_pc.cpp)
 # Parties (src/party, tablet parties): built into every runtime DLL, stable and beta alike.
@@ -124,8 +113,7 @@ target_include_directories(evr_tests PRIVATE src/combat)
 target_link_libraries(evr_tests PRIVATE evr_minhook)
 set_target_properties(evr_runtime PROPERTIES OUTPUT_NAME "evr-runtime" PREFIX "")
 target_link_libraries(evr_runtime PRIVATE evr_core evr_friends_logic nlohmann_json::nlohmann_json zlibstatic
-  evr_monocypher bcrypt shell32 psapi)
-target_include_directories(evr_runtime PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
+  bcrypt shell32 psapi)
 # zlib's CMake puts zconf.h in its build tree.
 target_include_directories(evr_runtime PRIVATE ${zlib_SOURCE_DIR} ${zlib_BINARY_DIR})
 if(MINGW)

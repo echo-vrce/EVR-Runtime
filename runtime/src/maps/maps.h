@@ -10,8 +10,9 @@
 
 namespace evr_maps {
 
-/// Loads EvrMapLoader.dll and starts it. False (logged): no map loads and the game runs its stock levels.
-bool Start();
+/// Loads EvrMapLoader.dll and starts it. On a client the lobby's replacement (Christmas) loads only where the game server
+/// hosts it (maps/lobby_ask.h); a dedicated server (`server`) loads what it has. False (logged): no map loads and the game runs its stock levels.
+bool Start(bool server);
 
 /// "<loader version>" once started, else empty: declared to Atlas at login with the installed maps.
 std::string LoaderVersion();

@@ -1,0 +1,535 @@
+// cdn/cdn_store_pc.cpp: see cdn_store.h.
+//
+// config.json (dev): "cdn": false turns it off; "cdn_channel" picks "stable" or "beta" whatever the loader says;
+// "cdn_manifest" and "cdn_url" point it at another manifest and file server (a local test).
+#include "cdn/cdn_store.h"
+
+#include <windows.h>
+#include <bcrypt.h>
+#include <winhttp.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <exception>
+#include <map>
+#include <set>
+#include <thread>
+
+#include <nlohmann/json.hpp>
+
+#include "cdn/cdn_manifest.h"
+#include "cdn/cdn_pack.h"
+#include "cdn/zip_read.h"
+#include "evr/core.h"
+#include "login/login.h"
+
+namespace evr_cdn {
+namespace {
+
+using evr::Log;
+using evr::LogLevel;
+
+constexpr DWORD kRetryMs = 60 * 1000;
+constexpr DWORD kChannelWaitMs = 3 * 60 * 1000;
+constexpr std::uint64_t kBytesPerSecond = 6ull << 20;  // a download must not starve the match being played
+constexpr std::uint64_t kSpare = 512ull << 20;         // disk space left alone
+
+std::string Dir() { return evr::PluginsDir() + "\\cdn"; }
+std::string StorePath(const std::string& sha) { return Dir() + "\\store\\" + sha; }
+std::string PackPath(const std::string& sha) { return Dir() + "\\packs\\" + sha; }
+std::string MapsRoot() { return evr::PluginsDir() + "\\echomaps"; }
+std::string MapPath(const std::string& name) { return MapsRoot() + "\\maps\\" + name + ".kfclvl"; }
+
+/// Where the map loader keeps a map's members, unpacked.
+std::string MapCache(const std::string& name) { return MapsRoot() + "\\cache\\" + name; }
+
+std::string ReadText(const std::string& path) {
+  std::string text;
+  if (FILE* f = std::fopen(path.c_str(), "rb")) {
+    char buf[65536];
+    std::size_t n;
+    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) text.append(buf, n);
+    std::fclose(f);
+  }
+  return text;
+}
+
+bool WriteText(const std::string& path, const std::string& text) {
+  const std::string tmp = path + ".tmp";
+  FILE* f = std::fopen(tmp.c_str(), "wb");
+  if (f == nullptr) return false;
+  const bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size();
+  return std::fclose(f) == 0 && ok && MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
+}
+
+bool IsDir(const std::string& path) {
+  const DWORD a = GetFileAttributesA(path.c_str());
+  return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+void MakeDirs(const std::string& path) {
+  for (std::size_t at = path.find('\\', 3); at != std::string::npos; at = path.find('\\', at + 1))
+    CreateDirectoryA(path.substr(0, at).c_str(), nullptr);
+  CreateDirectoryA(path.c_str(), nullptr);
+}
+
+std::vector<std::string> Names(const std::string& dir) {
+  std::vector<std::string> names;
+  WIN32_FIND_DATAA fd;
+  const HANDLE h = FindFirstFileA((dir + "\\*").c_str(), &fd);
+  if (h == INVALID_HANDLE_VALUE) return names;
+  do {
+    const std::string n = fd.cFileName;
+    if (n != "." && n != "..") names.push_back(n);
+  } while (FindNextFileA(h, &fd));
+  FindClose(h);
+  return names;
+}
+
+void RemoveTree(const std::string& path) {
+  const DWORD a = GetFileAttributesA(path.c_str());
+  if (a == INVALID_FILE_ATTRIBUTES) return;
+  if ((a & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+    DeleteFileA(path.c_str());
+    return;
+  }
+  if ((a & FILE_ATTRIBUTE_REPARSE_POINT) == 0)
+    for (const std::string& n : Names(path)) RemoveTree(path + "\\" + n);
+  RemoveDirectoryA(path.c_str());
+}
+
+/// A file as it was when its hash was checked: "<size> <write time> ". The map loader's own stamp starts the same way.
+std::string Stamp(const std::string& path) {
+  WIN32_FILE_ATTRIBUTE_DATA d;
+  if (!GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &d) || (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return {};
+  return std::to_string(std::uint64_t{d.nFileSizeHigh} << 32 | d.nFileSizeLow) + " " +
+         std::to_string(std::uint64_t{d.ftLastWriteTime.dwHighDateTime} << 32 | d.ftLastWriteTime.dwLowDateTime) + " ";
+}
+
+std::string HashFile(const std::string& path) {
+  FILE* f = std::fopen(path.c_str(), "rb");
+  if (f == nullptr) return {};
+  BCRYPT_ALG_HANDLE alg = nullptr;
+  BCRYPT_HASH_HANDLE h = nullptr;
+  std::uint8_t digest[32] = {};
+  bool ok = BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0 &&
+            BCryptCreateHash(alg, &h, nullptr, 0, nullptr, 0, 0) == 0;
+  std::vector<std::uint8_t> buf(1 << 20);
+  std::size_t n;
+  while (ok && (n = std::fread(buf.data(), 1, buf.size(), f)) > 0) ok = BCryptHashData(h, buf.data(), static_cast<ULONG>(n), 0) == 0;
+  ok = ok && std::ferror(f) == 0 && BCryptFinishHash(h, digest, sizeof digest, 0) == 0;
+  if (h != nullptr) BCryptDestroyHash(h);
+  if (alg != nullptr) BCryptCloseAlgorithmProvider(alg, 0);
+  std::fclose(f);
+  if (!ok) return {};
+  std::string hex;
+  for (std::uint8_t b : digest) {
+    hex += "0123456789abcdef"[b >> 4];
+    hex += "0123456789abcdef"[b & 15];
+  }
+  return hex;
+}
+
+struct InstalledMap {
+  std::string path, sha256, stamp;  // its CDN path, and the file as we left it
+};
+
+struct State {
+  std::map<std::string, std::string> wanted;      // CDN path -> sha256, as the last manifest read had it
+  std::map<std::string, std::string> stamps;      // store\<sha256> -> its stamp when it was checked
+  std::map<std::string, InstalledMap> maps;       // map name -> the file we installed
+  std::map<std::string, std::string> packs;       // CDN path -> sha256 of the pack in use
+};
+
+std::string StatePath() { return Dir() + "\\cdn.json"; }
+
+std::map<std::string, std::string> Strings(const nlohmann::json& j, const char* key) {
+  std::map<std::string, std::string> out;
+  if (j.contains(key) && j[key].is_object())
+    for (const auto& [k, v] : j[key].items())
+      if (v.is_string()) out[k] = v.get<std::string>();
+  return out;
+}
+
+State LoadState() {
+  State s;
+  const nlohmann::json j = nlohmann::json::parse(ReadText(StatePath()), nullptr, false);
+  if (!j.is_object()) return s;
+  s.wanted = Strings(j, "wanted");
+  s.stamps = Strings(j, "stamps");
+  s.packs = Strings(j, "packs");
+  if (j.contains("maps") && j["maps"].is_object())
+    for (const auto& [name, m] : j["maps"].items())
+      if (m.is_object()) s.maps[name] = {Text(m, "path"), Text(m, "sha256"), Text(m, "stamp")};
+  return s;
+}
+
+void SaveState(const State& s) {
+  nlohmann::json j{{"wanted", s.wanted}, {"stamps", s.stamps}, {"packs", s.packs}, {"maps", nlohmann::json::object()}};
+  for (const auto& [name, m] : s.maps) j["maps"][name] = {{"path", m.path}, {"sha256", m.sha256}, {"stamp", m.stamp}};
+  if (!WriteText(StatePath(), j.dump(1))) Log(LogLevel::Warning, "[EVR.CDN] cdn.json not written");
+}
+
+struct Settings {
+  bool on = true;
+  std::string channel, manifest = kManifestUrl, url = kCdnUrl;
+};
+
+Settings ReadSettings() {
+  Settings s;
+  const nlohmann::json j = nlohmann::json::parse(ReadText(evr::PluginsDir() + "\\config.json"), nullptr, false);
+  if (!j.is_object()) return s;
+  if (j.contains("cdn") && j["cdn"].is_boolean()) s.on = j["cdn"].get<bool>();
+  s.channel = Text(j, "cdn_channel");
+  if (const std::string m = Text(j, "cdn_manifest"); !m.empty()) s.manifest = m;
+  if (const std::string u = Text(j, "cdn_url"); !u.empty()) s.url = u.back() == '/' ? u : u + "/";
+  return s;
+}
+
+// One game process at a time works on the folder: a second one started beside it only reads what is in use.
+HANDLE g_owner = nullptr;
+bool Own() {
+  std::uint64_t id = 14695981039346656037ull;
+  for (char c : Lower(Dir())) id = (id ^ static_cast<std::uint8_t>(c)) * 1099511628211ull;
+  char name[48];
+  std::snprintf(name, sizeof name, "Local\\evr-cdn-%016llx", static_cast<unsigned long long>(id));
+  const HANDLE h = CreateMutexA(nullptr, FALSE, name);
+  if (h != nullptr && GetLastError() == ERROR_ALREADY_EXISTS) {
+    CloseHandle(h);
+    return false;
+  }
+  g_owner = h;  // held by its existence, for the whole process
+  return h != nullptr;
+}
+
+std::vector<std::string> g_packDirs;
+
+// ---- the start after a download ----
+
+std::string MapName(ZipFile* zip) {
+  std::string manifest;
+  const ZipMember* m = zip->ok() ? zip->Find("manifest.json") : nullptr;
+  if (m == nullptr || m->size > (64u << 20) || !zip->ReadAll(*m, &manifest)) return {};
+  return MapNameFromManifest(manifest);
+}
+
+void InstallMap(State* s, const std::string& path, const std::string& sha) {
+  const std::string from = StorePath(sha);
+  const auto stamp = s->stamps.find(sha);
+  if (stamp == s->stamps.end() || stamp->second != Stamp(from)) return;  // not downloaded, or not the file we checked
+  std::string name;
+  {
+    ZipFile zip(from);
+    name = MapName(&zip);
+  }
+  // Without its unpacked copy the loader would unpack it now, and the game's watchdog ends a game that waits 10 s.
+  if (name.empty() || !IsDir(MapCache(name) + "\\" + sha)) {
+    Log(LogLevel::Warning, "[EVR.CDN] %s not installed: its unpacked copy is gone, made again first", path.c_str());
+    s->stamps.erase(stamp);
+    return;
+  }
+  const std::string to = MapPath(name);
+  const auto mine = s->maps.find(name);
+  if (const std::string there = Stamp(to); !there.empty() && (mine == s->maps.end() || mine->second.stamp != there)) {
+    Log(LogLevel::Warning, "[EVR.CDN] %s not installed: maps\\%s.kfclvl is a map of the player's own (remove it to get the CDN's)",
+        path.c_str(), name.c_str());
+    return;
+  }
+  MakeDirs(MapsRoot() + "\\maps");
+  if (!MoveFileExA(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+    Log(LogLevel::Warning, "[EVR.CDN] %s not installed (Windows error %lu): next start", path.c_str(), GetLastError());
+    return;
+  }
+  s->maps[name] = {path, sha, Stamp(to)};
+  s->stamps.erase(sha);
+  // The map loader would hash the whole file again on the way into the lobby: it takes this stamp instead.
+  WriteText(MapCache(name) + "\\stamp.txt", Stamp(to) + sha);
+  Log(LogLevel::Info, "[EVR.CDN] map %s installed from %s", name.c_str(), path.c_str());
+}
+
+void PutInUse(State* s) {
+  const State before = *s;
+  for (const auto& [path, sha] : s->wanted)
+    if (KindOf(path.substr(path.find('/', path.find('/') + 1) + 1)) == FileKind::Map) InstallMap(s, path, sha);
+  for (auto it = s->maps.begin(); it != s->maps.end();) {
+    const std::string to = MapPath(it->first), there = Stamp(to);
+    const auto want = s->wanted.find(it->second.path);
+    // Gone from the manifest, or its path now holds a map for another level that is already in place.
+    const bool replaced = want != s->wanted.end() && want->second != it->second.sha256 &&
+                          std::any_of(s->maps.begin(), s->maps.end(), [&](const auto& o) { return o.second.sha256 == want->second; });
+    const bool ours = there == it->second.stamp;
+    if (!there.empty() && ours && want != s->wanted.end() && !replaced) {
+      ++it;
+      continue;
+    }
+    if (!there.empty() && ours && !DeleteFileA(to.c_str())) {
+      ++it;  // in use: next start
+      continue;
+    }
+    Log(LogLevel::Info, "[EVR.CDN] map %s %s", it->first.c_str(),
+        there.empty() ? "was removed by the player" : ours ? "taken out: the CDN no longer lists it" : "was changed by the player: left to them");
+    it = s->maps.erase(it);
+  }
+  for (auto it = s->packs.begin(); it != s->packs.end();) it = s->wanted.count(it->first) != 0 ? std::next(it) : s->packs.erase(it);
+  for (const auto& [path, sha] : s->wanted)
+    if (IsDir(PackPath(sha))) s->packs[path] = sha;
+  if (before.maps.size() != s->maps.size() || before.packs != s->packs || before.stamps != s->stamps) SaveState(*s);
+}
+
+// ---- the worker ----
+
+enum class Got { Yes, Later, Never };
+
+/// GET url into `part`, going on where an earlier try stopped.
+Got Download(const std::string& url, const std::string& part) {
+  std::wstring wide(url.begin(), url.end());  // SafePath: ASCII
+  URL_COMPONENTS uc{};
+  uc.dwStructSize = sizeof uc;
+  wchar_t host[256]{}, path[1024]{};
+  uc.lpszHostName = host;
+  uc.dwHostNameLength = 256;
+  uc.lpszUrlPath = path;
+  uc.dwUrlPathLength = 1024;
+  if (!WinHttpCrackUrl(wide.c_str(), 0, 0, &uc)) return Got::Never;
+  FILE* f = std::fopen(part.c_str(), "ab");
+  if (f == nullptr) return Got::Later;
+  _fseeki64(f, 0, SEEK_END);
+  std::uint64_t have = static_cast<std::uint64_t>(_ftelli64(f));
+  Got result = Got::Later;
+  const HINTERNET s = WinHttpOpen(L"evr-runtime", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0);
+  if (s != nullptr) WinHttpSetTimeouts(s, 10000, 10000, 30000, 30000);
+  const HINTERNET c = s != nullptr ? WinHttpConnect(s, host, uc.nPort, 0) : nullptr;
+  const HINTERNET r = c != nullptr ? WinHttpOpenRequest(c, L"GET", path, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                                        uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)
+                                   : nullptr;
+  const std::wstring range = have > 0 ? L"Range: bytes=" + std::to_wstring(have) + L"-" : L"";
+  if (r != nullptr && WinHttpSendRequest(r, have > 0 ? range.c_str() : WINHTTP_NO_ADDITIONAL_HEADERS, static_cast<DWORD>(-1),
+                                         WINHTTP_NO_REQUEST_DATA, 0, 0, 0) && WinHttpReceiveResponse(r, nullptr)) {
+    DWORD status = 0, len = sizeof status;
+    WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &len,
+                        WINHTTP_NO_HEADER_INDEX);
+    wchar_t length[32]{};
+    len = sizeof length;
+    const bool sized = WinHttpQueryHeaders(r, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX, length, &len,
+                                           WINHTTP_NO_HEADER_INDEX) != 0;
+    const std::uint64_t coming = sized ? _wcstoui64(length, nullptr, 10) : 0;
+    ULARGE_INTEGER room{};
+    const bool known = GetDiskFreeSpaceExA(Dir().c_str(), &room, nullptr, nullptr) != 0;
+    if (status == 200 && have > 0) {  // no resume there: from the start
+      have = 0;
+      std::fclose(f);
+      f = std::fopen(part.c_str(), "wb");
+    }
+    if (status == 416) {
+      result = Got::Yes;  // nothing after what we have; the hash decides
+    } else if (status != 200 && status != 206) {
+      Log(LogLevel::Warning, "[EVR.CDN] %s: HTTP %lu", url.c_str(), status);
+      result = status >= 500 || status == 429 ? Got::Later : Got::Never;
+    } else if (known && room.QuadPart < coming * 2 + kSpare) {  // twice: a map is unpacked by the map loader
+      Log(LogLevel::Warning, "[EVR.CDN] %s: not enough free disk space (%llu MB free, %llu MB needed)", url.c_str(),
+          static_cast<unsigned long long>(room.QuadPart >> 20), static_cast<unsigned long long>((coming * 2 + kSpare) >> 20));
+      result = Got::Never;
+    } else if (f != nullptr) {
+      std::vector<char> buf(256 << 10);
+      std::uint64_t got = 0;
+      const ULONGLONG start = GetTickCount64();
+      for (;;) {
+        DWORD n = 0;
+        if (!WinHttpReadData(r, buf.data(), static_cast<DWORD>(buf.size()), &n)) break;
+        if (n == 0) {
+          result = !sized || got == coming ? Got::Yes : Got::Later;
+          break;
+        }
+        if (std::fwrite(buf.data(), 1, n, f) != n) break;
+        got += n;
+        const ULONGLONG due = got * 1000 / kBytesPerSecond, spent = GetTickCount64() - start;
+        if (due > spent) Sleep(static_cast<DWORD>(due - spent));
+      }
+    }
+  }
+  if (r != nullptr) WinHttpCloseHandle(r);
+  if (c != nullptr) WinHttpCloseHandle(c);
+  if (s != nullptr) WinHttpCloseHandle(s);
+  if (f != nullptr && std::fclose(f) != 0) result = Got::Later;
+  return result;
+}
+
+bool Extract(ZipFile* zip, const ZipMember& m, std::string to) {
+  std::replace(to.begin(), to.end(), '/', '\\');
+  MakeDirs(to.substr(0, to.find_last_of('\\')));
+  FILE* f = std::fopen(to.c_str(), "wb");
+  if (f == nullptr) return false;
+  const bool ok = zip->Read(m, [&](const void* p, std::size_t n) { return std::fwrite(p, 1, n, f) == n; });
+  return std::fclose(f) == 0 && ok;
+}
+
+/// Unpacks a map to where the map loader looks for its members, before it is installed (InstallMap).
+bool UnpackMap(const std::string& file, const std::string& sha) {
+  ZipFile zip(file);
+  const std::string name = MapName(&zip);
+  if (name.empty()) return false;
+  const std::string to = MapCache(name) + "\\" + sha, tmp = to + ".tmp";
+  if (IsDir(to)) return true;
+  RemoveTree(tmp);
+  bool ok = true;
+  for (const ZipMember& m : zip.members()) {
+    if (m.name.rfind("overlay/", 0) != 0) continue;
+    ok = ok && SafePath(m.name) && Extract(&zip, m, tmp + "\\" + m.name);
+  }
+  ok = ok && MoveFileExA(tmp.c_str(), to.c_str(), 0) != 0;
+  if (!ok) RemoveTree(tmp);
+  return ok;
+}
+
+bool UnpackPack(const std::string& file, const std::string& sha) {
+  const std::string tmp = PackPath(sha) + ".tmp";
+  RemoveTree(tmp);
+  ZipFile zip(file);
+  if (!zip.ok() || zip.Find(kPackIndex) == nullptr) return false;
+  for (const ZipMember& m : zip.members()) {
+    if (!IsPackMember(m.name)) {
+      Log(LogLevel::Warning, "[EVR.CDN] pack refused: member %.80s", m.name.c_str());
+      return false;
+    }
+    if (!Extract(&zip, m, tmp + "\\" + m.name)) return false;
+  }
+  return MoveFileExA(tmp.c_str(), PackPath(sha).c_str(), 0) != 0;
+}
+
+/// Whether this install holds the file, checked: downloaded and waiting, in use, or put there by the player.
+bool Have(State* s, const WantedFile& w) {
+  if (w.kind == FileKind::Pack) return IsDir(PackPath(w.sha256));
+  if (const auto it = s->stamps.find(w.sha256); it != s->stamps.end() && it->second == Stamp(StorePath(w.sha256))) return true;
+  for (const auto& [name, m] : s->maps)
+    if (m.sha256 == w.sha256 && m.stamp == Stamp(MapPath(name))) {
+      s->maps[name].path = w.path;
+      return true;
+    }
+  for (const std::string& file : Names(MapsRoot() + "\\maps")) {
+    if (KindOf(file) != FileKind::Map) continue;
+    const std::string name = file.substr(0, file.size() - 7);
+    if (s->maps.count(name) != 0 || HashFile(MapPath(name)) != w.sha256) continue;
+    Log(LogLevel::Info, "[EVR.CDN] %s: maps\\%s is already this file", w.path.c_str(), file.c_str());
+    s->maps[name] = {w.path, w.sha256, Stamp(MapPath(name))};
+    return true;
+  }
+  return false;
+}
+
+Got Fetch(State* s, const Settings& settings, const WantedFile& w) {
+  const std::string file = StorePath(w.sha256), part = file + ".part";
+  Log(LogLevel::Info, "[EVR.CDN] %s: downloading", w.path.c_str());
+  MoveFileExA(file.c_str(), part.c_str(), MOVEFILE_REPLACE_EXISTING);  // whole, but its unpacked copy is gone
+  if (const Got g = Download(settings.url + w.path, part); g != Got::Yes) return g;
+  if (const std::string sha = HashFile(part); sha != w.sha256) {
+    Log(LogLevel::Warning, "[EVR.CDN] %s refused: its sha256 is %s, the manifest says %s", w.path.c_str(), sha.c_str(), w.sha256.c_str());
+    DeleteFileA(part.c_str());
+    return Got::Never;
+  }
+  if (w.kind == FileKind::Pack) {
+    const bool ok = UnpackPack(part, w.sha256);
+    RemoveTree(PackPath(w.sha256) + ".tmp");
+    DeleteFileA(part.c_str());
+    if (!ok) {
+      Log(LogLevel::Warning, "[EVR.CDN] %s refused: not a pack, or the disk is full", w.path.c_str());
+      return Got::Never;
+    }
+  } else {
+    if (!UnpackMap(part, w.sha256)) {
+      Log(LogLevel::Warning, "[EVR.CDN] %s refused: not a map, or the disk is full", w.path.c_str());
+      DeleteFileA(part.c_str());
+      return Got::Never;
+    }
+    if (!MoveFileExA(part.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING)) return Got::Later;
+    s->stamps[w.sha256] = Stamp(file);
+    SaveState(*s);
+  }
+  Log(LogLevel::Info, "[EVR.CDN] %s: downloaded and checked, in use from the next start", w.path.c_str());
+  return Got::Yes;
+}
+
+/// What no path wants and nothing uses.
+void Clean(State* s) {
+  std::set<std::string> keep;
+  for (const auto& [path, sha] : s->wanted) keep.insert(sha);
+  for (const auto& [path, sha] : s->packs) keep.insert(sha);  // the previous one, still in use this session
+  for (const std::string& n : Names(Dir() + "\\store"))
+    if (keep.count(n.substr(0, 64)) == 0) DeleteFileA((Dir() + "\\store\\" + n).c_str());
+  for (const std::string& n : Names(Dir() + "\\packs"))
+    if (keep.count(n) == 0) RemoveTree(Dir() + "\\packs\\" + n);
+  for (auto it = s->stamps.begin(); it != s->stamps.end();) it = keep.count(it->first) != 0 ? std::next(it) : s->stamps.erase(it);
+  // The cache of the Atlas CDN, which this replaced.
+  for (const char* old : {"\\files", "\\index.signed.json", "\\state.json"}) RemoveTree(Dir() + old);
+}
+
+void Work(const Settings& settings) {
+  std::string channel = settings.channel;
+  for (const ULONGLONG start = GetTickCount64(); channel.empty(); Sleep(500)) {
+    channel = evr_login::UpdateChannel();
+    if (channel.empty() && GetTickCount64() - start > kChannelWaitMs) {
+      Log(LogLevel::Warning, "[EVR.CDN] the update channel is not known: nothing checked this time");
+      return;
+    }
+    if (!channel.empty()) break;
+  }
+  const std::string folder = ChannelFolder("pc", channel);
+  std::vector<WantedFile> files;
+  std::vector<std::string> ignored;
+  for (;; Sleep(kRetryMs)) {
+    const evr::HttpReply r = evr::Http("GET", settings.manifest, "", "", 8u << 20);
+    if (r.ok && r.status == 200 && ParseManifest(r.body, folder, &files, &ignored)) break;
+    Log(LogLevel::Warning, "[EVR.CDN] manifest not read (HTTP %ld, %zu bytes): again in a minute", r.status, r.body.size());
+  }
+  for (const std::string& path : ignored) Log(LogLevel::Info, "[EVR.CDN] %s ignored: not a name this build knows", path.c_str());
+  for (const char* d : {"\\store", "\\packs"}) MakeDirs(Dir() + d);
+  State s = LoadState();
+  s.wanted.clear();
+  for (const WantedFile& w : files) s.wanted[w.path] = w.sha256;
+  Clean(&s);
+  std::vector<WantedFile> missing;
+  for (const WantedFile& w : files)
+    if (!Have(&s, w)) missing.push_back(w);
+  SaveState(s);
+  Log(LogLevel::Info, "[EVR.CDN] %s: %zu files, %zu to download", folder.c_str(), files.size(), missing.size());
+  for (; !missing.empty(); Sleep(missing.empty() ? 0 : kRetryMs)) {
+    std::vector<WantedFile> later;
+    for (const WantedFile& w : missing)
+      if (Fetch(&s, settings, w) == Got::Later) later.push_back(w);
+    missing = std::move(later);
+  }
+}
+
+}  // namespace
+
+void Prepare() {
+  const Settings settings = ReadSettings();
+  if (!settings.on) return;
+  State s = LoadState();
+  if (Own()) PutInUse(&s);
+  for (const auto& [path, sha] : s.packs)
+    if (IsDir(PackPath(sha))) {
+      g_packDirs.push_back(PackPath(sha));
+      Log(LogLevel::Info, "[EVR.CDN] pack %s in use", path.c_str());
+    }
+}
+
+const std::vector<std::string>& PackDirs() { return g_packDirs; }
+
+void StartDownloads() {
+  const Settings settings = ReadSettings();
+  if (!settings.on || g_owner == nullptr) {
+    Log(LogLevel::Info, "[EVR.CDN] no downloads: %s", settings.on ? "another game process has the folder" : "config.json \"cdn\": false");
+    return;
+  }
+  std::thread([settings] {
+    SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);  // disk and CPU after the game
+    try {
+      Work(settings);
+    } catch (const std::exception& e) {
+      Log(LogLevel::Warning, "[EVR.CDN] downloads stopped: %s", e.what());
+    }
+  }).detach();
+}
+
+}  // namespace evr_cdn

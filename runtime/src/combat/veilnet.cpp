@@ -72,6 +72,7 @@
 #include "nevr/plugin_logger.h"
 #include "station_icon_keys.h"
 #include "wineclock.h"
+#include "maps/lobby_ask.h"
 
 #pragma comment(lib, "ws2_32.lib")
 
@@ -756,6 +757,7 @@ uint32_t LoadoutMode() {
     return m <= LOADOUT_NEW ? m : LOADOUT_ALL;
 }
 volatile ULONGLONG g_last_answer = 0;           // client: when the server last answered a hello
+volatile ULONGLONG g_server_since = 0;          // client: when this game's current server was first seen (0: none)
 volatile uint32_t g_last_answer_flags = 0;      // ... and what it said (ANSWER_MEDIGUN)
 
 // RULES CAPTURE TIME 0 = an instant capture. The script stores the capture time as float(T mod 60),
@@ -1099,7 +1101,13 @@ void ApplyPause();
 void ApplyPayload();
 void RefreshStations();
 int WSAAPI Hooked_sendto(SOCKET s, const char *buf, int len, int flags, const sockaddr *to, int tolen) {
-    if (!g_server) SawSend(s, to);
+    if (!g_server) {
+        SawSend(s, to);
+        if (to && to->sa_family == AF_INET) {
+            const sockaddr_in &a = *(const sockaddr_in *)to;
+            evr_maps::OnGameSend(a.sin_addr.s_addr, a.sin_port, buf, len);
+        }
+    }
     return Real_sendto(s, buf, len, flags, to, tolen);
 }
 
@@ -2270,8 +2278,15 @@ void UpdateGearLists() {
     AcquireSRWLockExclusive(&g_lists_lock);
     ULONGLONG now = GetTickCount64();
     bool answered = g_last_answer && now - g_last_answer < SERVER_TIMEOUT;
-    if (g_rules && !answered) {                                  // no EchoCombat server: ALL, off, 1.0x
-        g_rules[CLASSIC_SHOWN] = g_rules[CHASSIS_SHOWN] = 0;
+    // No EchoCombat server: the stock game's gear (LOADOUTS CLASSIC: the stock four in every list, an
+    // EchoCombat item in hand swapped to a stock one and given back on an EchoCombat server), chassis off,
+    // 1.0x. With ALL, a stock server's station showed EchoCombat's guns and ordnances, the drone a blank
+    // cell (user, 2026-12-21).
+    // (Only once the server has had 10 s to answer: while joining, the lists stay as they were.)
+    const ULONGLONG since = g_server_since;
+    if (g_rules && !answered) {
+        g_rules[CLASSIC_SHOWN] = since && now - since > 10000 ? LOADOUT_CLASSIC : LOADOUT_ALL;
+        g_rules[CHASSIS_SHOWN] = 0;
         g_rules[RATE_SHOWN] = g_rules[PAUSED_SHOWN] = 0;
         g_rules[PAYLOAD_MAP] = g_rules[PSPEED_SHOWN] = g_rules[CHECKPOINT_SHOWN] = g_rules[SKIP_SHOWN] = 0;
         g_rules[PAUSE_QUEUED_SHOWN] = 0;
@@ -2651,7 +2666,13 @@ DWORD WINAPI Tick(LPVOID) {
                     static int game_tries = 0;
                     if (imp != hello_imp) { hello_imp = imp; game_tries = 0; }
                     const bool up = OverGame();
-                    if (imp && (up || game_tries < 5 || game_tries % 15 == 0)) QueueOverGame('H', 0);
+                    if (imp && (up || game_tries < 5 || game_tries % 15 == 0)) {
+                        // 'S': which lobby this game loaded, to a server that was asked (maps/lobby_ask.h).
+                        // It must know: each kind has its own objects.
+                        const int lobby = evr_maps::LobbyToReport();
+                        if (lobby >= 0) QueueOverGame('S', (uint32_t)lobby);
+                        QueueOverGame('H', 0);
+                    }
                     game_tries = up ? 0 : game_tries + 1;
                 }
                 static sockaddr_in hello_to = {};
@@ -2661,9 +2682,10 @@ DWORD WINAPI Tick(LPVOID) {
                 if (!ServerDest(d)) {
                     unanswered = 0;                      // not connected: start again on the next one
                     hello_to = {};
+                    g_server_since = 0;
                 } else {
                     ULONGLONG a = g_last_answer;
-                    if (!Same(d.addr, hello_to)) { hello_to = d.addr; unanswered = 0; }
+                    if (!Same(d.addr, hello_to)) { hello_to = d.addr; unanswered = 0; g_server_since = now; }
                     else if (a && now - a < SERVER_TIMEOUT) unanswered = 0;
                     if (unanswered < HELLO_TRIES && !OverGame()) {
                         SendToServer('H', 0);
@@ -3158,6 +3180,7 @@ bool Install(bool server) {
     LONG rc = DetourTransactionCommit();
     if (rc != NO_ERROR) { LogWarning("hooking sendto / recvfrom failed (%ld): UMBRAL VEIL stays local", rc); return false; }
     g_hooked = true;
+    if (!g_server) evr_maps::GameSendsSeen();
     Log(g_server ? "server: relaying UMBRAL VEIL over the game's own connection"
                  : "client: UMBRAL VEIL goes over the game's own connection");
     if (!g_server) Log(HookOverGame() ? "game connection: VeilNet can go over it (EchoRustServer answers there)"

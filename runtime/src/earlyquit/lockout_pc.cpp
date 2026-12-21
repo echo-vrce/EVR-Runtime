@@ -65,6 +65,72 @@ constexpr std::size_t kEarlyQuits = 0x64830;
 // The tablet's ReturnToHome bit-5 node (lockout_rules.h). Script library loaded by the game at run time, image base
 // 0x180000000 on disk; the node is at RVA 0x8f60 and its select at +0x5a. Bytes up to the select are checked before
 // anything is written; the library is looked up every frame, so a reload is patched again.
+
+// The script libraries the passes below patch, by name. GetModuleHandleA takes the loader lock, which the game's
+// streaming threads hold for milliseconds at a time: called four times every frame it cost 4-5 ms a frame in the
+// lobby (EVR.PERF, 2026-12-21). So each library is looked up once and then kept current by the loader's own
+// load/unload notification; a frame reads an atomic.
+struct UnicodeName {
+  USHORT length, maximum;
+  PWSTR buffer;
+};
+struct DllNote {
+  ULONG flags;
+  const UnicodeName* fullName;
+  const UnicodeName* baseName;
+  PVOID base;
+  ULONG size;
+};
+constexpr std::size_t kMaxCached = 8;
+const char* g_cachedName[kMaxCached] = {};
+std::atomic<HMODULE> g_cachedBase[kMaxCached];
+std::atomic<std::size_t> g_cachedCount{0};
+std::atomic<bool> g_watchingLibs{false};
+
+bool SameName(const UnicodeName& n, const char* name) {
+  const std::size_t chars = n.length / sizeof(wchar_t);
+  if (n.buffer == nullptr || std::strlen(name) != chars) return false;
+  for (std::size_t i = 0; i < chars; ++i) {
+    wchar_t c = n.buffer[i];
+    if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a');
+    if (c != static_cast<wchar_t>(name[i])) return false;
+  }
+  return true;
+}
+
+void CALLBACK OnLibraryNote(ULONG reason, const DllNote* data, PVOID) {
+  if ((reason != 1 && reason != 2) || data == nullptr || data->baseName == nullptr) return;
+  const std::size_t count = g_cachedCount.load(std::memory_order_acquire);
+  for (std::size_t i = 0; i < count; ++i)
+    if (SameName(*data->baseName, g_cachedName[i]))
+      g_cachedBase[i].store(reason == 1 ? static_cast<HMODULE>(data->base) : nullptr, std::memory_order_release);
+}
+
+void WatchLibraries() {
+  using Callback = void(CALLBACK*)(ULONG, const DllNote*, PVOID);
+  using Register = LONG(NTAPI*)(ULONG, Callback, PVOID, PVOID*);
+  HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+  auto reg = ntdll ? reinterpret_cast<Register>(GetProcAddress(ntdll, "LdrRegisterDllNotification")) : nullptr;
+  static PVOID cookie = nullptr;
+  g_watchingLibs.store(reg != nullptr && reg(0, &OnLibraryNote, nullptr, &cookie) >= 0);
+}
+
+/// The loaded base of script library `name` (lower case), or nullptr. Frame thread only.
+HMODULE CachedLibrary(const char* name) {
+  if (!g_watchingLibs.load()) return GetModuleHandleA(name);
+  const std::size_t count = g_cachedCount.load(std::memory_order_relaxed);
+  for (std::size_t i = 0; i < count; ++i)
+    if (g_cachedName[i] == name) return g_cachedBase[i].load(std::memory_order_acquire);
+  if (count == kMaxCached) return GetModuleHandleA(name);
+  // First use: the name goes in before the count, so the notification sees it; then the one lookup.
+  g_cachedName[count] = name;
+  g_cachedBase[count].store(nullptr);
+  g_cachedCount.store(count + 1, std::memory_order_release);
+  HMODULE now = GetModuleHandleA(name);
+  if (now != nullptr) g_cachedBase[count].store(now, std::memory_order_release);
+  return g_cachedBase[count].load(std::memory_order_acquire);
+}
+
 constexpr const char* kTabletLibrary = "18000621255c6ea5.dll";
 constexpr std::size_t kNodeRva = 0x8F60;
 constexpr std::size_t kSelectAt = 0x5A;
@@ -81,10 +147,20 @@ std::atomic<bool> g_noticePending{false};
 std::atomic<void*> g_netGame{nullptr};      // from the setter (it runs at login)
 std::atomic<bool> g_atlasReportedQuit{false};
 
+// IsWritable is a VirtualQuery, which waits on the process's address-space lock while the game streams: checked
+// once per pointer, not every frame.
+std::uint64_t* g_flagsChecked = nullptr;
+bool g_flagsOk = false;
+
 std::uint64_t* FlagsOf(void* netGame) {
   std::uint64_t* flags = nullptr;
   std::memcpy(&flags, static_cast<std::uint8_t*>(netGame) + kFlagsPtr, sizeof(flags));
-  return (flags != nullptr && evr::IsWritable(flags, sizeof(*flags))) ? flags : nullptr;
+  if (flags == nullptr) return nullptr;
+  if (flags != g_flagsChecked) {
+    g_flagsChecked = flags;
+    g_flagsOk = evr::IsWritable(flags, sizeof(*flags));
+  }
+  return g_flagsOk ? flags : nullptr;
 }
 
 void ApplyWarning() {
@@ -111,7 +187,7 @@ bool g_libraryOk = false;
 
 /// Makes the node match g_noticePending. Game-loop thread (frame callback, event listener).
 void ApplyNotice() {
-  HMODULE lib = GetModuleHandleA(kTabletLibrary);
+  HMODULE lib = CachedLibrary(kTabletLibrary);
   if (lib == nullptr) {
     g_checkedLibrary = nullptr;
     return;
@@ -143,7 +219,7 @@ constexpr const char* kBarLibrary = "17d77f27d465760b.dll";
 HMODULE g_barLibrary = nullptr;
 
 void ApplyBar() {
-  HMODULE lib = GetModuleHandleA(kBarLibrary);
+  HMODULE lib = CachedLibrary(kBarLibrary);
   if (lib == nullptr || lib == g_barLibrary) {
     if (lib == nullptr) g_barLibrary = nullptr;
     return;
@@ -188,7 +264,7 @@ bool WriteCode(std::uint8_t* at, const std::uint8_t* bytes, std::size_t n) {
 HMODULE g_cardLibrary = nullptr;
 
 void ApplyCard() {
-  HMODULE lib = GetModuleHandleA(kCardLibrary);
+  HMODULE lib = CachedLibrary(kCardLibrary);
   if (lib == nullptr || lib == g_cardLibrary) {
     if (lib == nullptr) g_cardLibrary = nullptr;
     return;
@@ -219,7 +295,7 @@ HMODULE g_menuChecked = nullptr;
 bool g_menuOk = false;
 
 void ApplyMenuPage() {
-  HMODULE lib = GetModuleHandleA(kMenuLibrary);
+  HMODULE lib = CachedLibrary(kMenuLibrary);
   if (lib == nullptr) {
     g_menuChecked = nullptr;
     return;
@@ -275,13 +351,31 @@ void RedrawBar() {
            "[EVR.EARLYQUIT] find-match bar switched off right after it came on: %d of 3 bar actors switched back on", on);
 }
 
+double g_passMs[6] = {};
+double g_passMax[6] = {};
+int g_passFrames = 0;
+
 void OnNoticeFrame() {
-  RedrawBar();
-  ApplyNotice();
-  ApplyWarning();
-  ApplyBar();
-  ApplyMenuPage();
-  ApplyCard();
+  static LARGE_INTEGER freq = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return f; }();
+  void (*const passes[6])() = {RedrawBar, ApplyNotice, ApplyWarning, ApplyBar, ApplyMenuPage, ApplyCard};
+  for (int i = 0; i < 6; ++i) {
+    LARGE_INTEGER t0, t1;
+    QueryPerformanceCounter(&t0);
+    passes[i]();
+    QueryPerformanceCounter(&t1);
+    const double ms = double(t1.QuadPart - t0.QuadPart) * 1000.0 / double(freq.QuadPart);
+    g_passMs[i] += ms;
+    if (ms > g_passMax[i]) g_passMax[i] = ms;
+  }
+  if (++g_passFrames < 600) return;
+  evr::Log(evr::LogLevel::Info,
+           "[EVR.PERF]   earlyquit passes avg/max ms: redraw %.3f/%.2f notice %.3f/%.2f warning %.3f/%.2f bar %.3f/%.2f "
+           "menu %.3f/%.2f card %.3f/%.2f",
+           g_passMs[0] / g_passFrames, g_passMax[0], g_passMs[1] / g_passFrames, g_passMax[1],
+           g_passMs[2] / g_passFrames, g_passMax[2], g_passMs[3] / g_passFrames, g_passMax[3],
+           g_passMs[4] / g_passFrames, g_passMax[4], g_passMs[5] / g_passFrames, g_passMax[5]);
+  for (int i = 0; i < 6; ++i) g_passMs[i] = g_passMax[i] = 0;
+  g_passFrames = 0;
 }
 
 void OnNoticeButton(std::uint64_t /*space*/, std::uint64_t event) {
@@ -391,6 +485,7 @@ void Install() {
   const bool expression = evr::HookVA(kExpressionVA, kExpressionBytes, reinterpret_cast<void*>(&ExpressionHook),
                                       reinterpret_cast<void**>(&g_expression), "EarlyQuitPenaltyExpression");
   const bool flags = PatchCodeByte(kFlagsCallbackVA, kFlagsCallbackBytes, kMaskByte, kOurFlagMask, "feature-flag mask");
+  WatchLibraries();
   evr::OnFrame(&OnNoticeFrame);
   evr::OnComponentEvent(&OnNoticeButton);
   evr::OnActorEnabled(&OnBarActor);
