@@ -113,6 +113,48 @@ inline std::vector<PinnedKey> ParsePinned(const std::string& text) {
   return keys;
 }
 
+inline std::string Text(const nlohmann::json& j, const char* key) {
+  return j.contains(key) && j[key].is_string() ? j[key].get<std::string>() : std::string();
+}
+
+// Reads the index's "entries" array into `out`. `error` gets "entry <id>" for the first one that is not usable.
+inline bool ParseEntries(const nlohmann::json& idx, Index* out, std::string* error) {
+  if (!idx.is_object() || !idx.contains("entries") || !idx["entries"].is_array()) {
+    *error = "malformed";
+    return false;
+  }
+  Index& r = *out;
+  if (idx["entries"].size() > kMaxEntries) {
+    *error = "entry";
+    return false;
+  }
+  for (const auto& e : idx["entries"]) {
+    Entry x;
+    if (!e.is_object()) {
+      *error = "entry";
+      return false;
+    }
+    x.id = Text(e, "id");
+    x.kind = Text(e, "kind");
+    x.sha256 = Text(e, "sha256");
+    x.size = e.contains("size") && e["size"].is_number_unsigned() ? e["size"].get<std::uint64_t>() : 0;
+    if (e.contains("platform") && e["platform"].is_string()) x.platform = e["platform"].get<std::string>();
+    if (!x.platform.empty() && x.platform != "pc" && x.platform != "quest") {
+      *error = "entry " + x.id;
+      return false;
+    }
+    if (e.contains("asset") && e["asset"].is_string()) x.asset = e["asset"].get<std::string>();
+    if (e.contains("title") && e["title"].is_string()) x.title = e["title"].get<std::string>();
+    if (x.id.empty() || (x.kind != "poster" && x.kind != "cosmetic" && x.kind != "stock_fix") || !ParseHex64(Text(e, "type"), &x.type) ||
+        !ParseHex64(Text(e, "name"), &x.name) || !IsSha256Hex(x.sha256) || x.size == 0 || x.size > kMaxFileBytes) {
+      *error = "entry " + x.id;
+      return false;
+    }
+    r.entries.push_back(std::move(x));
+  }
+  return true;
+}
+
 // Verifies the envelope against the pinned keys (`threshold` distinct keys must sign) and parses the index.
 // `error` gets a short reason on failure: malformed, signature, schema, expired, entry.
 inline bool Open(const std::string& envelope, const std::vector<PinnedKey>& pinned, std::size_t threshold,
@@ -159,34 +201,7 @@ inline bool Open(const std::string& envelope, const std::vector<PinnedKey>& pinn
     *error = "expired";
     return false;
   }
-  if (idx["entries"].size() > kMaxEntries) {
-    *error = "entry";
-    return false;
-  }
-  for (const auto& e : idx["entries"]) {
-    Entry x;
-    if (!e.is_object()) {
-      *error = "entry";
-      return false;
-    }
-    x.id = e.value("id", "");
-    x.kind = e.value("kind", "");
-    x.sha256 = e.value("sha256", "");
-    x.size = e.value("size", 0ull);
-    if (e.contains("platform") && e["platform"].is_string()) x.platform = e["platform"].get<std::string>();
-    if (!x.platform.empty() && x.platform != "pc" && x.platform != "quest") {
-      *error = "entry " + x.id;
-      return false;
-    }
-    if (e.contains("asset") && e["asset"].is_string()) x.asset = e["asset"].get<std::string>();
-    if (e.contains("title") && e["title"].is_string()) x.title = e["title"].get<std::string>();
-    if (x.id.empty() || (x.kind != "poster" && x.kind != "cosmetic") || !ParseHex64(e.value("type", ""), &x.type) ||
-        !ParseHex64(e.value("name", ""), &x.name) || !IsSha256Hex(x.sha256) || x.size == 0 || x.size > kMaxFileBytes) {
-      *error = "entry " + x.id;
-      return false;
-    }
-    r.entries.push_back(std::move(x));
-  }
+  if (!ParseEntries(idx, &r, error)) return false;
   *out = std::move(r);
   return true;
 }

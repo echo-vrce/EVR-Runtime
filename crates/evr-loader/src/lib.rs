@@ -47,6 +47,9 @@ struct LocalConfig {
     show_skipped: bool,
     /// Developer machine: never count failed boots (killing the game while iterating would roll back).
     dev: bool,
+    /// The runtime's own switches (runtime_main.cpp): EchoCombat and the map loader are on unless set false.
+    combat: Option<bool>,
+    maps: Option<bool>,
 }
 
 fn game_dir() -> PathBuf {
@@ -156,9 +159,10 @@ fn early() {
         Ok(s) => log(&format!("boot installed={:?} last_good={:?} fails={}", s.installed, s.last_good, s.boot_fails)),
         Err(e) => log(&format!("boot error: {e}")),
     }
-    load_runtime(&u);
+    let runtime = load_runtime(&u);
     if lc.dev {
-        load_local_plugins();
+        let skip = if runtime { built_in(&lc) } else { Vec::new() };
+        load_local_plugins(&skip);
     }
 }
 
@@ -178,10 +182,31 @@ fn local_plugin_paths(dir: &std::path::Path) -> Vec<PathBuf> {
 /// Dev mode only: your own DLLs from `plugins\local\`, after the runtime (so its hooks are in place first). Each is
 /// loaded with LoadLibrary (its DllMain runs); a DLL that exports `EvrPluginStart` (extern "C" fn() -> i32) has it
 /// called once. Off outside dev mode: otherwise any DLL dropped there would run inside every player's game.
-fn load_local_plugins() {
+/// Local plugins the running runtime has built in (lower-case file names): EchoCombat's VeilNet, DroneFix, PowerBoost
+/// and its content loader, and the map loader. A copy left in `plugins\local\` from before EVR-Runtime ran next to the
+/// runtime's own, two of each fighting (an old VeilNet hid the tac mods and reset the RULES every frame, 2026-12-21):
+/// the runtime's wins and the copy isn't loaded (the file stays).
+fn built_in(lc: &LocalConfig) -> Vec<&'static str> {
+    let mut v = Vec::new();
+    if lc.combat != Some(false) {
+        v.extend(["veilnet.dll", "dronefix.dll", "powerboost.dll", "echocombatcontent.dll"]);
+    }
+    if lc.maps != Some(false) {
+        v.push("echomaploader.dll");
+    }
+    v
+}
+
+fn load_local_plugins(skip: &[&str]) {
     let dir = root().join("local");
     let _ = std::fs::create_dir_all(&dir);
     for p in local_plugin_paths(&dir) {
+        let name = p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        if skip.contains(&name.as_str()) {
+            log(&format!("local plugin {} not loaded: EVR-Runtime has it built in", p.display()));
+            continue;
+        }
+        let threads = process_threads();
         let h = unsafe { LoadLibraryW(wide(&p.to_string_lossy()).as_ptr()) };
         if h.is_null() {
             log(&format!("local plugin {} loaded=false", p.display()));
@@ -194,26 +219,60 @@ fn load_local_plugins() {
             }
             None => log(&format!("local plugin {} loaded=true", p.display())),
         }
+        // A plugin that starts threads usually hooks the engine from them. The next plugin hooking the same function
+        // at the same moment can copy the stock bytes from before the first one's jump went in, and its call-through
+        // then skips that plugin for good (EDITHHud's thread cut ForceGrab out of CR15NetGame::Update, 2026-12-21).
+        // So the next plugin waits until this one's start-up threads have had their moment.
+        if process_threads() > threads {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
     }
 }
 
-fn load_runtime(u: &Updater) {
-    let Some(dir) = u.active_dir() else { return };
+/// How many threads this process has now (0 if it can't tell).
+fn process_threads() -> usize {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+    };
+    let me = std::process::id();
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if snap == INVALID_HANDLE_VALUE {
+        return 0;
+    }
+    let mut e: THREADENTRY32 = unsafe { std::mem::zeroed() };
+    e.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+    let mut n = 0;
+    let mut ok = unsafe { Thread32First(snap, &mut e) } != 0;
+    while ok {
+        if e.th32OwnerProcessID == me {
+            n += 1;
+        }
+        ok = unsafe { Thread32Next(snap, &mut e) } != 0;
+    }
+    unsafe { CloseHandle(snap) };
+    n
+}
+
+fn load_runtime(u: &Updater) -> bool {
+    let Some(dir) = u.active_dir() else { return false };
     let rt = dir.join("evr-runtime.dll");
     if !rt.exists() {
-        return;
+        return false;
     }
     let h = unsafe { LoadLibraryW(wide(&rt.to_string_lossy()).as_ptr()) };
     log(&format!("runtime {} loaded={}", rt.display(), !h.is_null()));
     if h.is_null() {
-        return;
+        return false;
     }
     let Some(start) = (unsafe { GetProcAddress(h, b"EvrRuntimeStart\0".as_ptr()) }) else {
-        return log("runtime has no EvrRuntimeStart");
+        log("runtime has no EvrRuntimeStart");
+        return false;
     };
     let start: extern "C" fn(*const u8) -> i32 = unsafe { std::mem::transmute(start) };
     let ver = format!("{}\0", u.state().installed.map(|v| v.to_string()).unwrap_or_default());
     log(&format!("runtime start -> {}", start(ver.as_ptr())));
+    true
 }
 
 fn session() -> &'static Session {

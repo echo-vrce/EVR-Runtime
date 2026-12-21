@@ -1,0 +1,15 @@
+[package]
+name = "evr-http-quest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "HTTP(S) and SHA-256 for the Quest runtime: one static library with a C ABI, wrapped by runtime/quest/platform"
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+# rustls + ring with the Mozilla root set compiled in (webpki-roots); no gzip, no proxy, no native roots.
+# Same ureq line the updater already pins in Cargo.lock.
+ureq = { version = "2", default-features = false, features = ["tls"] }
+sha2.workspace = true

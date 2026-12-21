@@ -50,8 +50,7 @@ jobs:
           update: true
           install: git mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-make
       - run: gcc --version | head -1
-      # Parties (src/party) are untested in game: built into beta (DevTest) only, never into stable (Main).
-      - run: cmake -S runtime -B runtime/build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release -DEVR_PARTY=${{ github.ref_name == 'DevTest' && 'ON' || 'OFF' }}
+      - run: cmake -S runtime -B runtime/build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build runtime/build -j 4
       - run: ctest --test-dir runtime/build --output-on-failure
       - uses: actions/upload-artifact@v4
@@ -96,12 +95,71 @@ jobs:
             echo "::error::EVR_SIGNING_KEY is not set on the '${{ github.ref_name == 'Main' && 'release' || 'beta' }}' environment"; exit 1
           fi
           mkdir -p rel/pc && cp runtime/evr-runtime.dll rel/pc/
+          # The OVR platform stand-in (runtime/ovrplatform, prebuilt and committed): evr-runtime.dll loads it from its own
+          # folder (login/ovr_platform_pc.cpp). Without it a player with no Meta session can't sign in ("One or more
+          # prerequisites are missing"), so a release without it is refused.
+          test -f runtime/ovrplatform/evr_ovrplatform.dll || { echo "::error::runtime/ovrplatform/evr_ovrplatform.dll missing"; exit 1; }
+          cp runtime/ovrplatform/evr_ovrplatform.dll rel/pc/
+          # Release package sets (models; runtime src/content). New ones go to the CDN instead, inside a cosmetics
+          # pack (runtime/tools/make_cdn_pack.py), so a release normally carries none. They are game-derived and
+          # large, so they are not in git: they live as assets of fixed per-platform content releases (manifest
+          # <16 hex>, package <16 hex>_<n>, made with runtime tools/make_set.cpp). PCVR sets (rad15/win10) are in
+          # "content-pc", Quest sets (rad15/android) in "content-quest". evr-sign builds a separate per-platform build
+          # from rel/pc and rel/quest, and each loader applies only its own platform's files (Platform::current), so a
+          # PCVR client never downloads Quest packages and a Quest client never downloads PCVR ones. Every release
+          # carries them; the updater copies an unchanged file from the installed version instead of re-downloading.
+          #
+          # fetch_content <release> <rel subdir> <rad15 platform dir>: lay a content release out as a loose-folder tree.
+          fetch_content() {
+            local rel_name="$1" sub="$2" plat="$3"
+            if gh release view "$rel_name" >/dev/null 2>&1; then
+              local m="rel/$sub/data/rad15/$plat/manifests" p="rel/$sub/data/rad15/$plat/packages"
+              mkdir -p "content-$sub" "$m" "$p"
+              gh release download "$rel_name" --dir "content-$sub"
+              for f in "content-$sub"/*; do
+                n=$(basename "$f")
+                if [[ "$n" =~ ^[0-9a-f]{16}$ ]]; then cp "$f" "$m/"
+                elif [[ "$n" =~ ^[0-9a-f]{16}_[0-9]+$ ]]; then cp "$f" "$p/"
+                fi
+              done
+              echo "$rel_name: $(ls "$m" | wc -l) set(s)"
+            else
+              echo "$rel_name: none (models come from the CDN)"
+            fi
+          }
+          fetch_content content-pc pc win10
+          fetch_content content-quest quest android
+          # The map loader (runtime/maploader, prebuilt and committed; its source is EchoConstruct's): custom and
+          # seasonal levels, src/maps.
+          cp runtime/maploader/EvrMapLoader.dll rel/pc/
+          # EchoCombat's content pack beside the DLL (content/echocombat/... and PowerBoost.ini, made with
+          # runtime/tools/make_combat_pack.py --zip): without it src/combat stays off.
+          7z x -y -orel/pc runtime/combatpack/echocombat-pack.zip >/dev/null   # the runner has no unzip
+          test -f rel/pc/content/echocombat/content.json && test -f rel/pc/PowerBoost.ini
+          echo "EchoCombat: $(ls rel/pc/content/echocombat/scripts | wc -l) script(s)"
           printf '%s' "$EVR_SIGNING_KEY" > signing.key
           ./tools/evr-sign.exe build --key signing.key --label RELEASE --version "${{ steps.v.outputs.version }}" \
             --channel "${{ steps.v.outputs.channel }}" --commit "$GITHUB_SHA" --dir rel \
             --base-url "$REPO_URL/releases/download/${{ steps.v.outputs.tag }}" \
             --title "EVR-Runtime ${{ steps.v.outputs.tag }}" --out upload
           rm -f signing.key
+      - name: Package the PC install (evr-runtime-pc.zip)
+        # What the launcher (Echo-VR-Launcher) lays into a game's bin\win10 on first install: the loader, this
+        # release as plugins\versions\<ver> and a state.json naming it. Every later update comes through the game's
+        # own UPDATES menu (the signed feed), so the zip is only the base. Checked by the launcher against the
+        # .sha256 published beside it.
+        run: |
+          ver="${{ steps.v.outputs.version }}"
+          test -f pc/hid.dll || { echo "::error::build-pc made no hid.dll"; exit 1; }
+          rm -rf pkg && mkdir -p "pkg/plugins/versions/$ver"
+          cp pc/hid.dll pkg/
+          cp -r rel/pc/. "pkg/plugins/versions/$ver/"
+          cp upload/manifest.signed.json "pkg/plugins/versions/$ver/"
+          printf '{"installed":"%s","skipped":null,"pending":null,"last_good":null,"boot_fails":0,"bad":[],"ok":[]}\n' "$ver" \
+            > pkg/plugins/state.json
+          (cd pkg && 7z a -tzip -mx=7 ../upload/evr-runtime-pc.zip . >/dev/null)
+          (cd upload && sha256sum evr-runtime-pc.zip > evr-runtime-pc.zip.sha256)
+          echo "evr-runtime-pc.zip: $(stat -c %s upload/evr-runtime-pc.zip) bytes, $(cat upload/evr-runtime-pc.zip.sha256)"
       - name: Create release
         run: |
           shopt -s nullglob
@@ -113,4 +171,4 @@ jobs:
         run: |
           gh release view devtest >/dev/null 2>&1 || gh release create devtest --target "$GITHUB_SHA" --prerelease \
             --latest=false --title "DevTest beta feed" --notes "Rolling beta feed. Only Atlas beta testers are pointed here."
-          gh release upload devtest upload/manifest.signed.json --clobber
+          gh release upload devtest upload/manifest.signed.json upload/evr-runtime-pc.zip upload/evr-runtime-pc.zip.sha256 --clobber

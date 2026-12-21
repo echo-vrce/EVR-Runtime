@@ -1,6 +1,6 @@
 # EVR-Runtime handoff
 
-Updated: 2026-11-18 01:40 (top section); older sections from 2026-11-17. This is the one handoff for the whole stack: **EVR-Runtime** (this repo), **atlas**
+Updated: 2026-12-21 (top section: the new CDN); older sections from 2026-11-17/18. This is the one handoff for the whole stack: **EVR-Runtime** (this repo), **atlas**
 (`J:\EchoVR-Tools-Launcher\atlas`, the Nakama fork) and **EchoRustServer** (`J:\EchoVR-Tools-Launcher\EchoRustServer`,
 the Rust game server and launcher). Nothing is committed in any of them; all work is in the working trees.
 
@@ -8,6 +8,196 @@ the Rust game server and launcher). Nothing is committed in any of them; all wor
 - Then the runtime sections (what EVR-Runtime is, what is proven, early-quit lockout, parties on PC).
 - Appendix A: the full atlas + EchoRustServer handoff (local test stack, atlas changes, Rust server, restarts,
   next steps). The same text also lives in `J:\EchoVR-Tools-Launcher\EchoRustServer\HANDOFF.md`.
+
+## 2026-12-21: the CDN is cdn.readyatdusk.com now (0.10.7), combat pack and map loader in the release
+
+- **Source:** the manifest `github.com/echo-vrce/cdn-manifest` (`manifest.json`, path -> sha256, 2 approvals), files at
+  `https://cdn.readyatdusk.com/<path>`, uploaded on publish.readyatdusk.com. The Atlas CDN index is no longer read on PC.
+- **Folders:** `<pc|quest>/<prod|dev|base>/`. Loader channel "stable" -> `prod`, anything else -> `dev`; `base` is the
+  installers'. **The name says what a file is:** `*.kfclvl` = a map (any name; the level is read from the file);
+  `posters*.zip` / `posters/*.zip` and `cosmetics*.zip` / `cosmetics/*.zip` = a pack. Anything else is ignored (logged).
+- **Code:** `cdn/cdn_manifest.h` (names, folders), `cdn/cdn_pack.h` (pack members), `cdn/zip_read.h`, all pure and tested
+  (`tests/cdn/test_cdn_manifest.cpp`); `cdn/cdn_store_pc.cpp` (download, check, install); `cdn/cdn_pc.cpp` serves packs.
+- **Flow:** the worker waits for the channel, reads the manifest, downloads what is missing (6 MB/s at most, resumable
+  `.part`), hashes it from the disk. The next start's `Prepare()` (before the map loader) moves maps to
+  `plugins\echomaps\maps\<level>.kfclvl` and reads packs from `plugins\cdn\packs\<sha256>`. A path gone from the manifest
+  is taken out of use the same way. A map the player put there themself is never replaced (a warning says so), unless it
+  is byte for byte the CDN's file: then the CDN takes it over. State: `plugins\cdn\cdn.json`.
+- **config.json (dev):** `"cdn": false`, `"cdn_channel"`, `"cdn_manifest"`, `"cdn_url"` (a local server).
+- **Packs:** `runtime/tools/make_cdn_pack.py`. The Lone Echo chassis set (`c96127ee5f10ed19`) travels in `cosmetics.zip`,
+  so releases carry no package sets any more.
+- **Release:** `EvrMapLoader.dll` (`runtime/maploader`, prebuilt) and the EchoCombat pack (`runtime/combatpack`) are now
+  committed and copied by `release.yml`; nothing depends on `plugins\local`.
+- **Trust:** maps carry script DLLs, and the manifest is not signed: its GitHub approvals and HTTPS are what protect players.
+
+### Next steps (2026-12-21 04:35)
+
+1. **Done: 0.10.7 checked in game on H:** against a local stand-in CDN: folder choice, wrong hash refused, missing file
+   skipped, resume after a dropped connection, map and packs in use at the next start, combat 3/3, Christmas lobby loaded,
+   and a map taken off the manifest removed again. H: is back to its own maps and `plugins\local`.
+   Found and fixed on the way: the first start with a new map crashed ("Deadlock detected!"), as the map loader unpacked
+   690 MB while the game waited and the game's watchdog allows 10 s. The CDN worker now unpacks a map before it is
+   installed. **A map copied into `maps\` by hand can still hit this on a slow disk** (EchoConstruct, `map_loader.cpp`:
+   `verify_adds` waits for the warm-up thread); starting again does not help when the unpacking never gets 10 s.
+2. **Done:** `DevTest` pushed (0.10.7).
+3. **Check the `v0.10.7-beta` release** (the `beta` environment may wait for a reviewer): it must have
+   `EvrMapLoader.dll`, `evr_ovrplatform.dll`, `PowerBoost.ini` and the `content__echocombat__*` files.
+4. **The user uploads to the CDN** from `dev\cdn-upload\` (git-ignored): `xmas.kfclvl`, `xmas-arena-wing.kfclvl`,
+   `posters.zip`, `cosmetics.zip`, each to `pc/dev/` and `pc/prod/`; `manifest-entries.txt` there holds the JSON for the
+   PR. Until the packs are live, 0.10.7 shows no custom posters, item fixes or Lone Echo chassis (the Atlas CDN is gone).
+   `prod` only matters once `Main` ships this runtime.
+5. **Then test against the real CDN** (no overrides in config.json).
+6. **EchoRustServer: server-owned props and the disc still glitch** (known issue in v0.7.9, pushed). Leads: near the Fury
+   objects 28 and 29 were "knocked" again every ~4 frames; `knock` tests only the centre line; ownership handover; send
+   rate (every 3 ticks at 120 Hz against native's ~45 Hz). First get a recording of a glitching prop to compare with
+   native. Also check that the v0.7.9 release run finished.
+7. **Quest:** the twin of `cdn_store_pc.cpp` (QUEST-HANDOFF.md, last section).
+8. Not started: "mods off" mode; EchoReplay's `+0x4b030` fix. Not tested: stock and Christmas players side by side.
+   `mpl_lobby_b_combat` (Christmas combat wing) is held back: it crashes with EchoCombat.
+
+## 2026-12-20 (late): EchoCombat fixes: content race, party guns out, SERIES-10 Combat-only, VeilNet source checks (NOTHING committed)
+
+- **Why combat was missing (18:50 and 20:01 runs):** `[EchoCombatContent] loaded too late` -> content off -> DroneFix /
+  PowerBoost / VeilNet off. The pack hashed its 23 files (2+ s, behind the map loader) before hooking, and the game
+  opened its data first. `combat/content.cpp` now hooks first and verifies behind the hooks: an open the pack would
+  serve waits (max 30 s) for the check (`VerifyPack`, `ServedAfterWait`). Test run 21:52: checked in 31 ms, content
+  and gear 3/3 on.
+- **Party guns removed from the runtime:** every CONFETTI / BUBBLE / MONEY GUN path in `combat/powerboost.cpp` (input
+  pulse, gun fire, bullet spawn, damage drop, slot -> Pulsar, PFX swap, catalogue hooks, RULES mailbox writes) and
+  VeilNet's `kPartyGuns` (a saved party gun is now "not a gun -> PULSAR"). The pack (2.0.10) never had them
+  (`PARTY_GUNS = False`, stock Pulsar script). The EchoCombat repo still has `tools/fix_party_*.py` (not built).
+- **SERIES-10 ONLY is Combat-only, three layers:**
+  - client `InCombatLevel()` now needs the session game type (client lobby `*(netgame+40h)+6A0h`, verified in game:
+    social lobby reads 042d9cf9cfddcf76) to be echo_combat / _private / _public_ai / _private_ai AND the owner level a
+    Combat map; fails closed. Logs `[VeilNet] session: game type ..., level ...` on every change.
+  - client: a server 'G' with the S10 bit is ignored outside Combat, and the shown rule is cleared on leaving Combat.
+  - servers: C++ VeilNet (`g_combat_private`) and EchoRustServer `src/engine/veilnet.rs` (`combat_private`, new test
+    `series_10_and_loadouts_are_combat_only`, 15/15 pass) refuse SERIES-10 ONLY and LOADOUTS outside Combat private.
+    The Rust server is built/tested only: NOT redeployed (the running echo-rust-server.exe is the old one).
+- **VeilNet client hardening:** a client takes VeilNet packets only from the game server it is playing on, on the game's
+  own socket (`FromServer`); before, 'K' (drone killed), 'M' (MEDIGUN) and the gear events were taken from anyone who
+  could reach the port. Drops are logged (first 5, then every 1000th).
+- **VeilNet client never worked inside the runtime (fixed 22:00):** `Real_sendto = sendto` in a MinGW DLL is the DLL's
+  own import stub, so the hooks never saw the game's traffic: no server, no hello, EchoCombat tac mods hidden. Now
+  resolved from ws2_32.dll (`sendto 00007ff... (WS2_32.dll)` in the log). Test 22:06: server found, rules arrived.
+- **VeilNet over the game connection (started):** message type `SEchoCombatVeilNet` = 0x034856d16f0cb56a carrying the
+  16-byte packet as a reliable broadcaster message. Client: `HookedDeliver` (0xf80860) takes it (only from the game
+  broadcaster's remote peer), sends via 0xf89af0 under the netgame lock (+30h) to PEER_ALL_PEERS; once the server
+  answers there, raw packets are neither sent nor taken. EchoRustServer: `msg::VEILNET`, `Session::veil_inbox`,
+  `veil_over_game` / `veil_send`, mod.rs `veil_from_games`, raw packets from such a game dropped. Built + tested
+  (16/16), NOT deployed: the running dist\windows\echo-rust-server.exe is old, so clients use the raw fallback.
+  **Working end to end 22:20**: the live server is built from the `xmas-season` worktree
+  (J:\EchoVR-Tools-Launcher\EchoRustServer-arena; the main tree's build lacks `--season`), so the change was ported
+  there (scratchpad port.py), 16/16 tests, copied to dist\windows\echo-rust-server.exe (previous kept as
+  echo-rust-server.1928.exe), launcher restarted: 8 servers registered. Client: "server answered over the game
+  connection"; server: "VeilNet over the game connection". NOTE: the same edits are also uncommitted in the main
+  EchoRustServer tree (suhtm-tests).
+- The EchoCombat pack's files were served in every run since 20:21 (also the runs the user called fine); what changed
+  at 22:06 is that VeilNet works, so the station shows the EchoCombat items with the pack's placeholder icons
+  (gear_icons.py copies stock icons) and the padlock slot. 2.0.10 is the newest pack.
+- **Open (user, 22:0x):** missing assets / changed audio + textures with combat on; the padlock slot in every station
+  row pushes icons onto a second line. Leads: the pack's package _3 rewrites tables of the combat lobby
+  cb9977f7fc2b4526 (FIX_TYPES x LEVELS: models, texture streaming ...) which the Christmas map loader also overlays;
+  the side package's UMBRAL VEIL sound bank; gear_icons.py only blanks LOCK's texture (slot stays) and new items still
+  have placeholder icons.
+- **EchoCombat's data was never served inside the runtime (fixed 22:26):** same MinGW import-stub bug as VeilNet:
+  content.cpp hooked its own `CreateFileW` stub, so only the pack's scripts loaded (module loader), against stock data:
+  the "missing logos / audio / icons". Now kernel32's CreateFileW/A (log "hooking CreateFileW at ... (KERNEL32.DLL)",
+  and per-file "... -> ...\content\echocombat\..." lines).
+- **Crash with the pack's data + the Christmas combat lobby:** echovr+0xd3b40 from CR15NetDamageableCS::vfunc_15 ->
+  0xd0e350 (a null global 0x20d3a98), ~16 s in, when mpl_lobby_b_combat (cb9977f7fc2b4526) loads. The pack rewrites
+  that level's tables (FIX_TYPES x LEVELS) and the Christmas overlay replaces the level. `mpl_lobby_b_combat.kfclvl`
+  moved to `plugins\echomaps\aside\`: no crash, Christmas b2 + arena lobbies still on. TODO: rebuild the Christmas
+  combat lobby on top of EchoCombat's version of the level (or drop the pack's cb9977f7 tables).
+- **Station "next slot" boxes:** VeilNet now publishes only the item count to the station script (mailbox +14h..+16h,
+  fix_station_cells.py), so the blanked LOCK cell goes off the canvas. Not seen in VR yet.
+- **NEUTRON renamed CIRCUIT BREAKER (2026-12-20):** EchoCombat fix_point.py / gear_icons.py (both trees), new callout
+  assets/vo/point.wav from the fine-tuned F5 Hera model (voiceclone\Lib\ckpts\hra\model_1200.pt, ref "Energy Barrier."),
+  set to -23.4 LUFS like the stock equip callouts (the old NEUTRON line was -16.7, far too loud). Pack rebuilt from
+  EchoCombat-nevr (deploy_and_launch.py --stage-only, which now also runs fix_station_layout.py; make_release.py) and
+  installed with runtime/tools/make_combat_pack.py. Old pack: scratchpad echocombat.pack-before-cb.
+- **Pulsar manual vent: NOT found/fixed.** Ruled out: the pack's Pulsar script (stock in 2.0.10), PowerBoost's input
+  hook (trigger only, MEDIGUN / party only), MEDIGUN heat writes (COMET only), VeilNet's DCE hooks (only drop cease-fire
+  events while paused), mp_weapon_settings merge (only smg/chain/magnum changed). Needs a repro: which gun/button, Combat
+  or Arena, with combat off (`plugins\config.json "combat": false`) does it vent?
+- Installed: `plugins\versions\0.10.1\evr-runtime.dll` (old: `evr-runtime.dll.pre-combatfix`). 138 unit tests pass.
+
+## 2026-12-20: Christmas lobby (mpl_lobby_b2) fixes + EvrMapLoader warm-up (in game, user testing; NOTHING committed)
+
+Where we are: the cosmetic-area poster fit (old open item 1) is built and installed as `+evr-framefit`, NOT yet seen in
+VR. Previous installed map kept as `plugins\echomaps\mpl_lobby_b2.kfclvl.pre-framefit`. Atlas + siteproxy were not running
+at hand-off, so no launch was done.
+
+### Files and how to rebuild the map
+- Build script: `H:\EVR\EVR-Runtime\dev\xmtools\posterfix.py IN OUT` (durable copy; `dev/` is git-ignored; the old
+  scratchpad `J:\TMP\claude\s\987322748759\scratchpad\xmtools` is stale now). Earlier copy: `posterfix_v_ring.py`.
+  Also in `dev\xmtools`: `map_loader.*.orig`, `handoff_xmas.md`. Run from `H:\EVR\EVR-Runtime\dev` (helpers use
+  relative `xmtools/...` paths); OUT = `dev\out\mpl_lobby_b2.kfclvl`. kfclvl2 lives in `echoquest-combat\tools\xmas\layer`.
+  - IN (always): `H:\EVR\ready-at-dawn-echo-arena\bin\win10\plugins\echomaps\mpl_lobby_b2.kfclvl.pre-posterspots`
+  - OUT: `scratchpad\out\mpl_lobby_b2.kfclvl`, then `kfclvl2.py check OUT`, copy to `...\echomaps\maps\`.
+  - Run with `python -X utf8 -I` from the scratchpad folder. Tools from `J:\EchoVR-Tools-Launcher\echoquest-combat\tools`
+    (part_graft, firstlight, kfclvl2, re49/vis_extend, re49/minimap112).
+  - Current installed version string: `...+evr-stockring+evr-nonwood+evr-ringscreens+evr-backings+evr-wingvis+evr-framefit`.
+- What the script does (lists at the top of the file):
+  - RESTORE_ACTORS: stock poster actors the layer hid (scale back), incl. ring back pair 3f027dcc / ec1dc211 and centre
+    screen ebea426d.
+  - RESTORE_FRAMES: stock statics put back, incl. the 3 central_screen_backing 982067d2 / 9f2ef0ba / 90f836e1 (were
+    see-through). The 4 projector frames f933ad05 / 543d26b2 / 2186f476 / 2ef4ebba stay OUT (Christmas wood frame there).
+  - XMAS_POSTER_STATICS removed: 2018 posters, the Happy Holidays screens 0e169bad / 7cadc6be / 074afe84 and the
+    Christmas layer's own 416-tri screens on all 6 ring spots + centre (7d180838, 87e9682d, 4a900038, f4c3dad8,
+    16bbb127, 62aed9b6, 17836a0b). Stock ring (backings, projectors, curved screens) is fully stock now.
+  - STOCK_UNDER_XMAS removed: 6 light fixtures; train room circular_structure_a 6258941a; train-room columns d22ad56d /
+    dfd17c75 / 2eee9db1 (poked through the wood pillars). circular_structure_b c8f00378 must STAY (light ring hangs
+    from it; hiding it = "missing model").
+  - MOVE_OUT: mute/VoIP posters 3f1ede54 / c2c852ad moved 6 cm along wall normal (-0.0956,0,0.9954).
+  - Vis grant: every Christmas static's PVS slot set in ALL 40 cells (incl. Arena wing 22/24/26, else the tree seen
+    through the Arena-wing window vanished). Fixes floor switching wood/stock.
+  - Placeholder swap: "XMAS Lobby" textures b4bd0d5a -> evr_lobby_poster 85c8a8ec, 20271bae -> a240a4bc (2k array).
+- User rules for this map: Christmas on top; where stock and Christmas wood overlap hide the non-wood (stock) piece,
+  but only if Christmas rebuilds it (check holes). Do NOT hide the train doorway grips (a098c759, a2e64583, d7e391e7),
+  grips wrapped in snow/lights, the big lobby columns (ribbon wrap only), ceiling cstm_floor_b, launch tube frames.
+  Posters always come from the CDN (PCVR-Posters.zip / Quest-Posters.zip via atlas stockfix + zz-default-lobby-poster).
+- Analysis helpers in `scratchpad\xmtools\`: render2.py (z-buffer render, stock red / Christmas green, HIDE env to
+  hole-check), pierce.py (stock edges through Christmas tris), dup2.py (share of stock rebuilt by Christmas, incl.
+  underside), near.py / planes.py / info.py / gone.py (stock statics missing from the map), actscale.py, pmodel.py.
+
+### Open
+1. Cosmetic-area poster fit: BUILT, needs a VR look (mute/VoIP pair, "Find your style", the x -17 / -11 posters, the
+   x -13.2 pair). What was found and done (`xmtools/fit.py PRE LEVEL` prints each stock poster vs its frame opening):
+   - The stock posters' real mesh is the first qword of their per-actor CInstanceModelCR row (row = mesh, -1, 4 floats,
+     flags, model `poster_default` 80011e8d, actor, ...): mostly `prp_itt_screen_poster_lobby_flat_di` fe34e923
+     (x -1.937..1.941, y 0.061..2.171 at scale 1, origin at the bottom edge).
+   - Frame opening = bbox of the 2018 poster in the pre-posterspots map. Results: door tops ae23b469 / 1e160d3d, e2747ae0
+     and 76a6384e already fit (<3 cm).
+   - posterfix.py `FIT`: mute pair 3f1ede54 / c2c852ad shifted 13.1 cm left along the wall, top down 17 cm, bottom up
+     10.4 cm (size already right; the 6 cm MOVE_OUT stays). c8d28884 (x -17.05, frame 7f427f96) and c5ed4efa (x -11.23,
+     frame 97f4cbc7) scale 1.0 -> 0.9 and shift +-11 cm (frames 3.49 x 1.91 m vs poster 3.88 x 2.11).
+   - posterfix.py `MESH_SWAP`: ef4bbc9e (top poster at x -13.22) used the curved `large_central_di` 80c7c7e9 (2.51 x 1.12 m
+     at 0.7) in a flat 2.71 x 1.49 frame (7b8f2177); swapped to flat_di fe34e923, which at 0.7 fits exactly like
+     e2747ae0 below it. If that poster renders wrong (blank / wrong texture), drop MESH_SWAP and use non-uniform scale.
+   - Not touched: bottom door posters 3aeb597b / 629eca1f (no 2018 frame there), 5th poster d0194ead (stays hidden), the
+     corner screens.
+   - If something is off by a few cm in VR, adjust the (dx, dy) in FIT and rebuild; dx is along the wall, dy is up.
+2. FPS drops / ~40 s texture streaming in the Christmas lobby: not measured; no frame-time logging exists. Suspect the
+   all-cells vis grant (more draws). Needs an in-game measurement.
+3. Collision: hidden stock statics keep their collision (train-room columns are inside wood, ring structure is
+   overhead, so low risk).
+4. Quest: none of this is ported to the Quest map.
+
+### EvrMapLoader warm-up (EchoConstruct worktree `J:\EchoVR-Tools-Launcher\EchoConstruct\.claude\worktrees\evr-runtime-host`)
+- `loader/plugin/map_loader.{hpp,cpp}`, `dll_main.cpp` (uncommitted; originals in scratchpad `map_loader.*.orig`):
+  - new `LoaderOptions::warm_in_background` (game host sets it): a thread hashes the maps, prunes old builds under
+    `cache\<map>\<sha>` and pre-extracts the package; cache_mutex_ serializes with the level-load path; thread joined
+    in ~MapLoader. Tests keep the old synchronous path (`identify_maps()`).
+  - Result in game: first level load waited 0.8 s instead of 4 s; boot->lobby 13.6 s vs 15.9 s; cache 6.5 GB -> 659 MB.
+  - Build: vcvars64 + ninja in `build-evr` (`EvrMapLoader.dll maploader_host_test.exe`); host test 925/925 pass.
+  - Installed to `plugins\versions\0.10.1\EvrMapLoader.dll` (old kept as `EvrMapLoader.dll.pre-warm`).
+
+### Also uncommitted from this session
+- Atlas poster pack / stockfix / fallback-tier changes (`server/evr_assets_posterpack*.go`, `evr_atlascdn.go`,
+  `evr_assets_stockfix.go`, `evr_assets_site.go`); running `HOWTOBUILD/local/atlas.exe`.
+- EchoRustServer xmas-season branch (cube sat, train whistle, snowballs, Fury, map orientation).
+- The user has not said yes to any commit.
 
 ## 2026-11-18: guild asset site, lobby poster texture, CDN cosmetics (built and tested locally; NOT tried in game)
 
@@ -77,6 +267,40 @@ Nothing committed.
   when the colour order matches; the game's own order is inconsistent) and `classic` (horizontal). One colour: plain tile.
 - Generated stub icons for review: `H:\EVR\generated-emissive-icons\` (with `_comparison.png`).
 - Quest: not covered (no Quest runtime reads stock fixes).
+
+### Lone Echo chassis (Delta-13, Jack), Story rarity, live profile refresh (2026-11-18 16:50, local only, uncommitted)
+- Runtime `src/cosmetics/` (new): `cosmetics_items.h` (pure, PC+Quest) has the two chassis records (template
+  `rwd_chassis_body_s11_a`, rarity story, models at +632/+152/+584/+144) and the Story constants; `cosmetics_pc.cpp`
+  appends them to the item list ONLY when set `evr_newcosmetics_chassis` (`c96127ee5f10ed19`) is mounted, ports
+  EchoBits&Bobs StoryRarity (frames, label, card text pink; IsReadable instead of SEH; card script DLL pinned), and
+  now owns the AssignmentStr hook (CDN source lines via `SetSourceLines`, Story line "Lone Echo Story Character").
+- `content_pc.cpp` reads one block per resource (not the whole package) and drops our copy once the set wins;
+  `evr_content::SetMounted`. `BuildPackageSet(..., allow_empty)` (the models list 4 zero-byte payloads).
+- Tool `evr_make_set <data root> <set name> <tree> <list>`; list = scratchpad `chassisset/files.txt` (208 files from
+  NewCosmetics `out/input-pcvr`). Output: manifest 3 KB + package 212 MB (488 MB raw). Game-derived: never commit.
+- Updater (`crates/evr-updater`): a file the installed/pending/last_good version has with the same sha256 is copied,
+  not downloaded (only for loaders built after this). Release workflow: pulls sets from the release `content-pc`
+  (assets `<16hex>` and `<16hex>_0`; create it with `--prerelease --latest=false` so the feed's latest is unchanged).
+- Deployed: `versions .10.1` (build-party) and `0.10.0` (build) DLLs (backups `.pre-chassis`); the set is in
+  `versions .10.1\data
+ad15\win10`. NOT yet seen in game.
+- Atlas: `releaseStockItems` (both chassis, kind chassis, rarity story, grantable); icons drawn into
+  `HOWTOBUILD/local/catalog/icons/{57c8bcce0355ae83,d61eb3df90c1f617}.png`; rarity "story" (#FC0087) for site items;
+  `evr_profile_live.go`: after SetOwned the player's login sessions get LoggedInUserProfileSuccess again; "everyone"
+  changes refresh every online player. Unverified whether the client applies an unsolicited profile. Deployed as
+  `atlas.chassis.exe` (backup `atlas.pre-chassis.exe`); WSL Postgres had stopped and was restarted with a keep-alive.
+- **Bug fixed 17:00:** `cdn_index.h` only accepted kinds poster/cosmetic, so every index with a `stock_fix` entry was
+  refused ("index refused: entry stockfix-...") and stock fixes NEVER reached the game (also in pushed 0.10.1).
+  Story frame: the "7" sprite draws white; now the Common sprite tinted #FC0087 (the plugin ini's real setting).
+  Atlas `stockNames`: rwd_tint_0026 = Royal Jade, rwd_tint_0027 = Mirage. Deployed `atlas.chassis2.exe` + both DLLs.
+- **17:20 visor + boosters:** Jack/Delta glass (Faceplate/Visor groups) now uses a renamed copy of Series-11's visor
+  glass (NewCosmetics `blend_import.STOCK_VISOR_GLASS = False`; the stock glass takes the player's tint, the copy
+  should not; emotes on the visor are expected to stop). Built with scratchpad `build_novisortint.py` into
+  `nvt_out`, files by `chassisset/select2.py` (also the two boosters): set now 244 resources, package 227 MB. Runtime
+  `ChassisItems()` also appends `rwd_booster_le2_delta_a` / `rwd_booster_le1_jack_a` (template rwd_booster_default,
+  model at +632 only, material +144); Atlas `releaseStockItems` lists them. Deployed (`atlas.boosters.exe`). Not seen in game.
+- Quest: no Quest runtime build exists yet; the item/rarity logic is in pure headers ready for it, but the chassis
+  assets are PC only (Quest needs converted models: ASTC textures, decimated meshes).
 
 ### More kinds and "Everyone has it" (04:28, deployed as `atlas.kinds2.exe`)
 - New site kinds: banner (`rwd_banner_s1_basic`, cropped 1024x2048), medal (`rwd_medal_s1_arena_bronze`, 512x512),
@@ -253,7 +477,8 @@ Only players a global operator puts in with Atlas's Discord command `/beta` get 
 
 **Done: shipping `_data` package sets with an update — WORKS ON SCREEN (user saw magenta, 01:17)**
 - `runtime/src/content/` (`content_sets.h` pure, `content_pc.cpp`): the version folder is the folder evr-runtime.dll
-  was loaded from; every `<version dir>\dataad15\win10\manifests\<16 hex>` set (packages `...\packages\<id>_<n>`) is
+  was loaded from; every `<version dir>\data
+ad15\win10\manifests\<16 hex>` set (packages `...\packages\<id>_<n>`) is
   checked and mounted with AddPackage after the stock sets. Log: `[EVR.CONTENT] set 0x... added|NOT added`.
 - A set mounted after the stock sets **wins**: the game reads our copy of a (type, name) the stock data also has, and
   builds the texture from it (probe: CGTextureResource deserialise, `texture_before=0 ... result=0`).
@@ -1598,3 +1823,147 @@ Background and constraints: the section above ("Shipping new `_data` packages wi
   log shows the set mounted -> the changed picture shows -> roll back to the previous version and the stock picture
   is back.
 - Never write into the game's own `_data` folder.
+
+## 2026-11-18 18:25: `-server` skips client changes (installed, untested, uncommitted)
+
+- `runtime/src/runtime_main.cpp`: `IsServerLaunch()` (`CommandLineToArgvW`, `-server` in any case). On a server
+  launch `EvrRuntimeStart` installs only the crash log, `evr_provider` (pnsovr -> pnsdemo) and `evr_login`. It skips
+  everything else: menus, item list / release chassis, content sets, CDN, friends, queue, updates, early quit,
+  party, event/actor hooks. It logs `[EVR] server launch (-server): client changes skipped`.
+  `runtime/CMakeLists.txt` links `shell32`.
+- Why: a native headless server (`echovr -server -headless`) from the runtime install failed to load
+  `mpl_lobby_b2` (`[NETGAME] Failed to load level`), so the user could not record native (EchoRustServer HANDOFF,
+  2026-11-18 18:30).
+- Built in `runtime/build-party` (party ON, matches the installed 0.10.1); ctest passes. Installed as
+  `pluginsersions .10.1\evr-runtime.dll`, previous kept as `evr-runtime.dll.pre-serverskip`.
+- An earlier attempt made the loader skip the runtime under `-server`. It was reverted (the server needs the login
+  redirect); `crates/evr-loader` is unchanged. `target/release/hid.dll` was rebuilt from the reverted source.
+- Next: start the server from `H:\EVR
+eady-at-dawn-echo-arena` and confirm the log line and the lobby load. If it
+  still fails, the dev-mode local plugins (~28 DLLs in `plugins\local`) also load into the server; the loader
+  could skip them under `-server` (EchoRelay.Patch is needed for the headless login, so keep that one).
+
+## 2026-11-18 23:35: Early Quits deployed
+
+- Built in `runtime/build-party` (party ON, matching the installed 0.10.1); ctest passes. Installed as `plugins/versions/0.10.1/evr-runtime.dll`; the previous DLL is kept as `evr-runtime.dll.pre-earlyquits`. The tablet's "Arena Ties" row is renamed "Early Quits" (`menu/wording.h`). Not yet seen in game.
+
+### Early Quits, take 2 (2026-11-18 23:45, deployed, not yet seen in game)
+
+- In game the stats row still said "Arena Ties" with the 23:35 DLL loaded, so that label skips SetItemText.
+  "Arena Ties" is not in echovr.exe.
+- `menu/wording_pc.cpp` now also rewrites the stock strings where they sit: every 250 ms it lists the loaded script
+  libraries (`<16 hex>.dll`, via K32EnumProcessModules; `psapi` added to the link). It scans each new library's
+  read-only data sections for a whole `stock\0` and writes our text in place. A library reloaded at the same address
+  with the stock text back is rewritten again. `wording.h` gained `FindWhole`/`InPlace`, and `Rewrite::tight` is the
+  fallback ("Early Quit") when the zero bytes after the stock NUL leave no room for "Early Quits". Tests:
+  `MenuWording.*` (7); all 109 pass.
+- Log: `[EVR.WORDING] <lib>.dll+0x<rva> "Arena Ties" -> "..."` for each hit. If no such line appears after the
+  stats page is open, the label is not in a script library (it may come from packed data); look there next.
+- Built in `runtime/build-party`. Installed in 0.10.1; previous DLL kept as `evr-runtime.dll.pre-wordingscan`.
+
+## 2026-11-19 00:15: EchoCombat built into the runtime (deployed, smoke-tested, uncommitted)
+
+The user asked for EchoCombat (`J:\EchoVR-Tools-Launcher\EchoCombat`) to be merged into EVR-Runtime. They chose to compile it into the DLL, on in every build (no CMake option). `plugins\config.json` `"combat": false` turns it off.
+
+- **Sources:** `runtime/src/combat/` holds `content.cpp`, `dronefix.cpp`, `powerboost.cpp`, `veilnet.cpp`, `content_gate.h`, `nevr_plugin.h`, `station_icon_keys.h` and `wineclock.h`, taken from EchoCombat's `nevr-pack` branch at 2.0.10 (commit 15a2083). Those versions start from an init call and have the "content served" gate. CombatBots (work in progress) is left out.
+- **Port to MinGW:**
+  - `__try/__except` became `EVR_TRY/EVR_EXCEPT` (77 sites), a new core fault guard (`include/evr/seh.h`, `src/core/seh_pc.cpp`). A first-in-line vectored handler restores the context saved by `evr_seh_capture`, a tail jump to RtlCaptureContext marked `returns_twice`. Only 0xC… codes are caught. `-Wclobbered` flagged 13 spots; all were checked and are safe.
+  - Detours is replaced by `src/combat/shim/detours.h` plus `detours_shim_pc.cpp` on MinHook, with all-or-nothing commits.
+  - nEVR's plugin API and logger come from `shim/nevr/`; log lines read `[EVR.COMBAT] [PowerBoost] ...`.
+  - `compat.h` is force-included. Per-file defines rename each part's `NvrPluginInitEx`/`DllMain`, and `combat_pc.cpp` calls them.
+- **Hook chaining:** the runtime hooks SendComponentEvent (0x50FB60, 0x50FED0) and SetItemText (0x37D470), and VeilNet hooks the same three. `evr::Hook` now records each hook's original slot (`evr::HookOriginalSlot`). When MinHook reports a target as already hooked, the shim chains in: runtime detour → VeilNet detour → original. That needs the runtime's hooks to be in first, hence the order below.
+- **Order** (`runtime_main.cpp`):
+  1. `InstallCrashLog`
+  2. `InstallFaultGuard`
+  3. `evr_combat::InstallContent`, before the server branch, on clients and servers
+  4. all runtime hooks
+  5. `evr_combat::InstallGear` last. On a `-server` launch it runs after login.
+- **Content:** the pack sits at `<version dir>\content\echocombat\` (content.json, 2 manifests, 2 added packages, 19 script DLLs), with `PowerBoost.ini` beside `evr-runtime.dll`. Manifests and packages are served through CreateFileW/A and scripts through the module loader (0xEB0F0). Nothing in the game folder changes. If a stock manifest hash differs, nothing is served and the gear parts stay off.
+- **Release:** `runtime/tools/make_combat_pack.py <EchoCombat-nevr>\build\release\EchoCombat --zip|--install`.
+  - `release.yml` unpacks `echocombat-pack.zip` from a fixed GitHub release `combat-pc` into `rel/pc` (same pattern as `content-pc`). That release does not exist yet: create it and upload the zip before the next tag, or releases ship without the pack (combat then stays off).
+- **Tests:** `FaultGuard.*` (6) and `DetoursShim.*` (3, including chaining). 118 tests pass in `build` and `build-party`.
+- **Deployed:** party build into `plugins\versions\0.10.1\evr-runtime.dll` (backup `evr-runtime.dll.pre-combat`), plus the pack and `PowerBoost.ini`. The standalone `PowerBoost.dll`, `DroneFix.dll` and `VeilNet.dll` moved from `plugins\local` to `plugins\disabled\echocombat-standalone\`, so they don't hook twice. CombatBots.dll and dbgcore.dll were left in place.
+- **Smoke test** (`-noovr -windowed -mp`, 00:11): pack served (23 files checked, 19 scripts), DroneFix, PowerBoost and VeilNet on (client), VeilNet's 3 hooks chained, login and lobby reached, no new faults. The one crash-log line is `EchoVR-Haptics.dll`, which was already there before.
+- **Not yet tried:** a Combat match (gear in hand, RULES/PAUSE, a server running the runtime).
+
+## 2026-12-21 night: performance, crash guard, EchoCombat on repacked data, built-ins win (installed on C:, uncommitted)
+
+All of this is in the working tree after 9acb4df, installed on `C:\Oculus\...\ready-at-dawn-echo-arena` and checked
+in game unless it says otherwise. Nothing committed.
+
+- **FPS (25 -> 80-90).** The runtime's frame cost is now 0.1 ms (`[EVR.PERF]` lines every 10 s, per-callback timing,
+  `core/frame_pc.cpp`). Three VirtualQuery storms were the cause:
+  - party `S_MemberId` (the game calls it from every thread): `CachedAccountNumber()` in `party/party_pc.cpp`, read
+    at most once a second;
+  - `evr::IsReadable` / `Region()` in `core/core_pc.cpp`: each thread caches 8 checked regions for 16 ms;
+  - early quit's `FlagsOf` (`earlyquit/lockout_pc.cpp`): `IsWritable` cached per pointer; module handles come from
+    `LdrRegisterDllNotification` instead of four `GetModuleHandleA` calls a frame.
+- **Loader spacing (ForceGrab).** EDITHHud's start-up thread hooked `CR15NetGame::Update` (0x1bf610) at the moment
+  ForceGrab did, and ForceGrab's hook was cut out of the chain (it never ticked). `crates/evr-loader`: after a local
+  plugin loads, if the process gained threads, wait 300 ms before the next one.
+- **Crash guard** (`core/crashlog_pc.cpp`). A crash in a `plugins\local` plugin's own code is recovered: unwind to
+  where the game called the plugin, return 0, the plugin counts as off for that session (`[EVR.GUARD]` line,
+  `%TEMP%\evr-guard-<pid>.txt`); when Echo closes, `rundll32 evr-runtime.dll,EvrCrashNotice <pid>` shows "mods
+  switched off" listing them. Nothing changes on disk: next start loads every plugin again. Details:
+  - the game catches crashes before Windows' last-chance filter: its main-loop filter funclet calls `0x1401cef00`
+    (writes RAD_CRASHDUMP, ends the game), its top-level filter is `0x1401cee70`. Both are hooked and the guard
+    answers first;
+  - blame only when the crash is in the plugin's code (the fault, or the first frames before the first game frame;
+    frames in no module or in system DLLs are passed over). A game crash with a plugin lower down (EchoTablet /
+    EvrMapLoader hooking level load) is the game's: cutting the plugin's call short there left the level load's
+    lock held and the game hung until its watchdog fired ("Deadlock detected!");
+  - the watchdog writes to null at `0x1401d38bd`; the crash log now also writes the main thread's stack then
+    ("deadlock: the main thread (...) was here").
+- **EchoCombat on non-stock data** (`combat/manifest_merge.h`, tests `tests/combat/test_manifest_merge.cpp`, wired
+  in `content.cpp` `MergeOver`). An installed manifest that is neither stock nor the pack's (repacked by another mod)
+  used to switch EchoCombat off. Now the pack's own resources (those in its added packages) are laid over it: the
+  installed entries stay in their order (a repack appends unsorted entries and may repeat a name), every pack entry
+  replaces the installed one of the same type+name in place, the rest are appended; the pack's packages are served
+  as the numbers after the installed ones. The merged manifest is written to `content\echocombat-merged\manifests\`.
+  Needs the repacked tail (an end record per package + a zero record); a stock-layout manifest isn't merged. On the
+  user's data: 3923 replaced, 18 added, package 4.
+- **EVR-Runtime's built-ins win** (loader `built_in()`): a `plugins\local` copy of something the runtime has built
+  in is not loaded (file left in place, `evr-loader.log` says so): `VeilNet.dll`, `DroneFix.dll`, `PowerBoost.dll`,
+  `EchoCombatContent.dll` (unless `"combat": false`), `EchoMapLoader.dll` (unless `"maps": false`). Two VeilNets
+  fought every frame (the old one hid the tac mods and reset the RULES), leaving blank station cells.
+- **Servers without EchoCombat** (`veilnet.cpp` `UpdateGearLists`): once a server has had 10 s and not answered,
+  LOADOUTS CLASSIC applies (the stock four in every station list; an EchoCombat item in hand is swapped to a stock
+  one and given back on an EchoCombat server). Seen right on a server without it and on the Rust server.
+- **Launcher** (`Echo-VR-Launcher-Dev`, uncommitted): an existing install is only linked to the live build, never
+  auto-repaired (the repair had put stock scripts over the personal disc mod).
+
+### Open
+
+- **Christmas lobby crash on load: FIXED 02:40** (was: 49 x "Failed to find script getdata binding for R15NetPeer",
+  then a bad function pointer at `0x1412ed4c0`). Cause: the map needs 18 Christmas script DLLs, which were only copied
+  into H:'s `bin\win10\scripts` (2026-12-20 17:31). C: had 3 of them; the other 15 were older builds (Aug 2025) under
+  the same names. The map file said `scripts: []`, so it ran on whatever the game folder had.
+  - Now the 18 DLLs are inside the .kfclvl (EvrMapLoader already supports it: serves them from its cache only while the
+    map is live, the game folder's own scripts stay untouched). Tool: `runtime/tools/add_map_scripts.py IN SCRIPTS OUT`;
+    scripts in `dev\xmas-scripts` (git-ignored). **Run it last**: `posterfix.py` writes the map without scripts.
+  - Installed on C: (old map in `echomaps\maps-aside\*.noscripts`) and H: (old: `echomaps\*.pre-scripts`), version
+    string ends in `+evr-scripts`. Output copy: `dev\out\withscripts\`.
+  - Tested on C: with every local plugin and EchoCombat on: 0 binding errors, 18/18 scripts from the map,
+    `mpl_lobby_b2` in 4.3 s, arena + combat lobbies after it, a minute in a live lobby at 74-81 fps, clean exit.
+  - Leaving the lobby into a match: the user reports it worked (Christmas, then their Rust server), but no client log of
+    that run was found. If it ever refuses, look for a `Conflict` block in `EchoMapLoader.log` (a map script still loaded).
+    H: with the new map: not launched yet.
+- **DONE: ask the server for the Christmas lobby.** The runtime sends a VeilNet ask (`X`) with the map it has, the
+  server answers (`Y`/`S`), and EvrMapLoader (host ABI 2) only replaces `mpl_lobby_b2` after a yes; no answer or
+  another server = the stock lobby. Code: `runtime/src/maps/lobby_ask*`, tests in `runtime/tests/maps`.
+  - EchoRustServer: `--season none|ask|xmas`, `ask` by default (launcher-setup `xmas_lobby` false = ask, true =
+    Christmas for everyone). Tested on H: the Christmas lobby comes up. Stock and Christmas players together in one
+    lobby: not tested live.
+  - Lobby objects on the server (`EchoRustServer src/engine/body.rs`, `props.rs`): they now have the game's own hulls
+    (`tools/gen_prop_shapes.py`, `data/prop_shapes.txt`), rotation and spin. A server object that is a ball fights
+    the client's real shape after every hit: that was the shaking. A handover needs a new touch generation, or the
+    client ignores the server's state.
+- **EchoReplay** `+0x4b030`: seen only at 01:46 and 01:58, not in the 7 runs since; cause not proven.
+  - It is `WalkAppliedOnce` (EchoReplay `identity_access.cpp`): `CustSlots` indexes the customisation tables with a
+    component handle nobody checked, got slots=0x56cd and count=0x91d8de0806964a11, and copied from it. A handle that is
+    not valid yet / any more (an entrant joining or leaving) would do that. Fix there: ask `ActorRefIsValid` first (the
+    loadout gate already does) and check the count and span before reading.
+  - No link to a runtime hook found. `+0x157d0` in the crash log is EchoReplay's own page probe, which it catches
+    itself: harmless. Its "BuildMismatch" lines were there before EVR-Runtime (2026-12-20 02:52).
+- Mods off = stock Echo plus the OVR login only: not started.
+- `release.yml` still doesn't ship `EvrMapLoader.dll`.

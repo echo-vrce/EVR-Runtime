@@ -1,6 +1,7 @@
 // evr-runtime.dll entry. Loaded by the loader (hid.dll) from the active loose folder before echovr.exe's own entry point
 // runs, so engine hooks are in place before CEngine::Init.
 #include <windows.h>
+#include <shellapi.h>
 
 #include <cstdint>
 #include <cstdio>
@@ -16,20 +17,26 @@
 #include "evr/symbol.h"
 #include "evr/ui_text.h"
 #include "cdn/cdn.h"
+#include "cdn/cdn_store.h"
 #include "content/content.h"
+#include "cosmetics/cosmetics.h"
 #include "earlyquit/lockout.h"
 #include "menu/wording.h"
 #include "friends/friends_install.h"
 #include "login/login.h"
-#include "login/provider_redirect.h"
+#include "maps/maps.h"
+#include "login/ovr_platform.h"
+#include "login/ovr_diag.h"
 #include "login/unlocks_probe.h"
 #include "menu/create_join.h"
 #include "menu/invite.h"
+#include "menu/regions.h"
+#include "menu/config_switch.h"
 #include "menu/queue.h"
 #include "evr/crashlog.h"
-#if EVR_PARTY
+#include "evr/seh.h"
+#include "combat/combat.h"
 #include "party/party.h"
-#endif
 #include "updates/updates.h"
 
 namespace {
@@ -74,9 +81,54 @@ int LogEventsSetting() {
 
 // plugins\config.json "queue_gate": true opens the matchmaker queue's platform gate (menu/queue_pc.cpp). Off by
 // default: with it on the game crashed on the first social lobby find (2026-11-17 22:23 and 22:28).
+// plugins\config.json "combat": false turns EchoCombat (combat/) off; on by default.
+bool CombatSetting() {
+  try {
+    return ReadConfig().value("combat", true);
+  } catch (const nlohmann::json::exception&) {
+    return true;
+  }
+}
+
+bool MapsSetting() {
+  try {
+    return ReadConfig().value("maps", true);
+  } catch (const nlohmann::json::exception&) {
+    return true;
+  }
+}
+
 bool QueueGateSetting() {
   try {
     return ReadConfig().value("queue_gate", false);
+  } catch (const nlohmann::json::exception&) {
+    return false;
+  }
+}
+
+// plugins\config.json "ovr_diag": true installs the pnsovr RadPlugin instrumentation (login/ovr_diag.h) in place of
+// the entitlement hook, to diagnose the OVR provider standup. "ovr_standup": true additionally drives pnsovr's
+// RadPlugin setup (implies ovr_diag). Both off by default.
+bool OvrStandupSetting() {
+  try {
+    return ReadConfig().value("ovr_standup", false);
+  } catch (const nlohmann::json::exception&) {
+    return false;
+  }
+}
+bool OvrDiagSetting() {
+  try {
+    return ReadConfig().value("ovr_diag", false) || OvrStandupSetting();
+  } catch (const nlohmann::json::exception&) {
+    return false;
+  }
+}
+
+// plugins\config.json "ovr_standin": "always" makes pnsovr use the OVR platform stand-in even when Meta's platform has a
+// signed-in Oculus user (login/ovr_platform.h); "auto" (default) uses Meta's when it has one.
+bool OvrAlwaysStandinSetting() {
+  try {
+    return ReadConfig().value("ovr_standin", std::string("auto")) == "always";
   } catch (const nlohmann::json::exception&) {
     return false;
   }
@@ -95,6 +147,7 @@ int QueueEstimateScaleSetting() {
 // experiment; default after), "content_override": false only logs which copy the game read (default: serve ours).
 evr_content::Options ContentSettings() {
   evr_content::Options o;
+  for (const std::string& dir : evr_cdn::PackDirs()) o.roots.push_back(dir + "\\data");
   try {
     const nlohmann::json c = ReadConfig();
     o.before_stock = c.value("content_mount", std::string("after_stock")) == "before_stock";
@@ -105,6 +158,17 @@ evr_content::Options ContentSettings() {
   return o;
 }
 
+// Whether the game was started as a dedicated server: `-server` among its command-line arguments (any case).
+bool IsServerLaunch() {
+  int argc = 0;
+  LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+  if (!argv) return false;
+  bool server = false;
+  for (int i = 1; i < argc && !server; ++i) server = _wcsicmp(argv[i], L"-server") == 0;
+  LocalFree(argv);
+  return server;
+}
+
 }  // namespace
 
 extern "C" __declspec(dllexport) int EvrRuntimeStart(const char* version) {
@@ -112,17 +176,36 @@ extern "C" __declspec(dllexport) int EvrRuntimeStart(const char* version) {
   evr::Log(evr::LogLevel::Info, "[EVR] runtime %s start: game timestamp=0x%08x image=0x%x", version ? version : "?",
            b.timestamp, b.sizeOfImage);
   evr::InstallCrashLog();  // first: names any later crash in evr-runtime.log
+  evr::InstallFaultGuard();  // after the crash log: a fault a guard catches is not logged as a crash
+  // Custom and seasonal levels: first of every patch, since the map loader refuses functions another hook changed.
+  const bool server = IsServerLaunch();
+  if (!server) evr_cdn::Prepare();  // what the last run downloaded: its maps must be there when the map loader looks
+  if (MapsSetting()) evr_maps::Start(server);
+  else evr::Log(evr::LogLevel::Info, "[EVR.MAPS] off (config.json \"maps\": false)");
+  // EchoCombat, on clients and servers alike (a combat server runs its scripts): its content before the game reads
+  // its manifests, its gear once the runtime's own hooks are in (combat/combat.h).
+  const bool combat = CombatSetting();
+  if (combat) evr_combat::InstallContent(server);
+  else evr::Log(evr::LogLevel::Info, "[EVR.COMBAT] off (config.json \"combat\": false)");
+  if (server) {
+    // A dedicated server (`-server`): login only (the runtime declaration). Every client
+    // change (menus, item list, content sets, CDN, friends, queue, updates) is skipped: with them the server failed
+    // to load the lobby level ("[NETGAME] Failed to load level", mpl_lobby_b2, 2026-11-18).
+    evr::Log(evr::LogLevel::Info, "[EVR] server launch (-server): client changes skipped");
+    evr_login::Install(version);
+    if (combat) evr_combat::InstallGear(true);
+    return 0;
+  }
   evr::InstallResourceHook();
   evr_earlyquit::Install();  // registers frame and event callbacks
   if (QueueGateSetting()) evr_queue::Install(QueueEstimateScaleSetting());  // before login: the queue mode is read when login settings arrive
   evr_wording::Install();  // a text filter: before InstallUiText
   evr::InstallUiText();
-#if EVR_PARTY
-  evr_party::Install();  // the Social object and party replies; registers a frame callback (cmake -DEVR_PARTY=ON)
-#endif
+  evr_party::Install();  // the Social object and party replies; registers a frame callback
   evr::InstallFrameHook();
   evr_friends::Install();  // registers its frame and event callbacks
-  evr_content::Install(ContentSettings());  // the release's own package sets (after friends: same AddPackage hook)
+  evr_content::Install(ContentSettings());  // the package sets of the release and the CDN's packs (after friends: same AddPackage hook)
+  evr_cosmetics::Install();  // Story rarity, booth source lines, release chassis (needs content; before the CDN)
   evr_create_join::Install();
   const int logEvents = LogEventsSetting();
   evr_updates::Install();  // after the friends panel: its level edits run first
@@ -130,10 +213,20 @@ extern "C" __declspec(dllexport) int EvrRuntimeStart(const char* version) {
   evr::InstallEventHook();
   evr::InstallActorHooks(logEvents);
   evr_invite::Install(logEvents > 0);
-  evr_provider::Install();  // pnsovr -> pnsdemo, so login works without -noovr (no Oculus prerequisites)
+  evr_regions::Install();  // SERVER REGION shows Atlas's live regions
+  evr_config_switch::Install();  // CHANGE LOBBY becomes CHANGE CONFIG
+  // No provider redirect (pnsovr -> pnsdemo): OVR stays active and the real pnsovr provider loads and inits normally.
+  // We redirect pnsovr's LibOVRPlatform imports to our stand-in so the delisted app still gets entitlement and a
+  // logged-in user, and its sign-in succeeds (login/ovr_platform.h). With "ovr_diag": true, the observe-only RadPlugin
+  // instrumentation (login/ovr_diag.h) takes that hook's place.
+  if (OvrDiagSetting())
+    evr_ovrdiag::Install(OvrStandupSetting());
+  else
+    evr_platform::Install(OvrAlwaysStandinSetting());
   evr_login::Install(version);
   if (logEvents > 0) evr_unlocks_probe::Install();
   evr_cdn::Start();
+  if (combat) evr_combat::InstallGear(false);  // last: after every runtime hook (combat/combat.h)
   // Features install here, each guarded by its own prologue checks:
   //   friends panel (resource transforms, AddPackage, avatars), update panel, CDN cosmetics/posters,
   //   early-quit lockout countdown.

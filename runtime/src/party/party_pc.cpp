@@ -4,7 +4,7 @@
 //
 // How it fits together:
 //   - Social accessor (0x1406169C0, called once from CR15NetGame::Initialize): the stock one asks the platform DLL
-//     for its Social object and gets nothing on PC. We return ours instead; the game then calls Initialize (slot 9)
+//     for its Social object (nothing from pnsdemo; pnsovr's own, on Oculus rooms, with OVR). We always return ours; the game then calls Initialize (slot 9)
 //     with its 15 party callbacks and drives the object every frame through Update (slot 13).
 //   - The TcpBroadcaster's incoming dispatcher (0x140F85480): LoginSuccess tells us which broadcaster and peer is the
 //     login service; the SNS party replies are fed to the party model (party_rules.h) and kept from the game, which
@@ -153,6 +153,11 @@ std::atomic<bool> g_installed{false};
 std::condition_variable g_wake;
 std::vector<std::string> g_inviteQueue;  // Nakama user ids
 bool g_wakeSoon = false;
+
+// Invite popups wait for the sender's name (the popup reads it once, when it opens), at most this long.
+constexpr std::uint64_t kInviteNameWaitMs = 3000;
+std::map<std::uint64_t, std::uint64_t> g_inviteSeen;  // invite's party id -> when we first saw it (ms)
+std::set<std::uint64_t> g_invitePopped;               // invites whose popup was raised
 
 const char* Intern(const std::string& s) { return g_interned.insert(s).first->c_str(); }
 
@@ -523,6 +528,21 @@ std::uint64_t GameAccountNumber() {
   return out[1];
 }
 
+// GameAccountNumber follows five pointers with a VirtualQuery each. MemberId is asked for by the game constantly
+// and from every thread: uncached it cost the main thread most of the lobby frame (sampled 2026-12-21). The number
+// is the login's and does not change in a session: re-read once a second at most, and while it is still unknown.
+std::uint64_t CachedAccountNumber() {
+  static std::atomic<std::uint64_t> cached{0};
+  static std::atomic<std::uint64_t> readAt{0};
+  const std::uint64_t now = GetTickCount64();
+  const std::uint64_t at = readAt.load(std::memory_order_relaxed);
+  if (now - at < 1000) return cached.load(std::memory_order_relaxed);
+  readAt.store(now, std::memory_order_relaxed);
+  const std::uint64_t v = GameAccountNumber();
+  if (v != 0) cached.store(v, std::memory_order_relaxed);
+  return v != 0 ? v : cached.load(std::memory_order_relaxed);
+}
+
 // The local member's id is the one the game puts in its own requests (the lobby find's evr id): it must be the game's
 // login account number, not the Discord id the party protocol uses (Atlas closed the connection on a find with
 // "mismatched evr id" DMO-<discord id> vs DMO-<login number>, 2026-11-17 23:51). Other members keep their party ids.
@@ -532,7 +552,7 @@ std::uint64_t* S_MemberId(void*, std::uint64_t* out, std::uint32_t index) {
   if (out == nullptr) return out;
   std::uint64_t id = g_party.MemberIdAt(index);
   if (id != 0 && id == g_party.Self()) {
-    const std::uint64_t own = GameAccountNumber();
+    const std::uint64_t own = CachedAccountNumber();
     if (own != 0) id = own;
   }
   *out = id;
@@ -606,26 +626,60 @@ std::uint32_t S_FriendIsInvitable(void* self, std::uint32_t index) {
   return g_party.CanInvite(HostWantsJoinable(self)) ? 1U : 0U;
 }
 
+// An invite is hidden from the game until its sender is named (or kInviteNameWaitMs passed): the game
+// reads a sender's name as soon as the invite count goes up, and keeps that name. Caller holds g_mutex.
+bool InviteShown(const Invite& inv) {
+  if (g_names.find(inv.senderId) != g_names.end()) return true;
+  const std::uint64_t now = GetTickCount64();
+  const std::uint64_t seen = g_inviteSeen.emplace(inv.partyId, now).first->second;
+  return now - seen >= kInviteNameWaitMs;
+}
+// The game's index-th invite (newest first) among the shown ones, and its index in the model.
+const Invite* VisibleInvite(std::int32_t index, std::size_t* modelIndex = nullptr) {
+  if (index < 0) return nullptr;
+  std::int32_t at = 0;
+  for (std::size_t i = 0; g_party.InviteAt(i) != nullptr; ++i) {
+    const Invite* inv = g_party.InviteAt(i);
+    if (!InviteShown(*inv)) continue;
+    if (at++ == index) {
+      if (modelIndex != nullptr) *modelIndex = i;
+      return inv;
+    }
+  }
+  return nullptr;
+}
+
 std::uint32_t S_InviteCount(void*) {
   std::lock_guard<std::mutex> lock(g_mutex);
-  return static_cast<std::uint32_t>(g_party.InviteCount());
+  std::uint32_t n = 0;
+  for (std::size_t i = 0; g_party.InviteAt(i) != nullptr; ++i) n += InviteShown(*g_party.InviteAt(i)) ? 1U : 0U;
+  return n;
 }
 const char* S_InviteSender(void*, std::int32_t index) {
   std::lock_guard<std::mutex> lock(g_mutex);
-  const Invite* inv = index < 0 ? nullptr : g_party.InviteAt(static_cast<std::size_t>(index));
-  return inv == nullptr ? "" : Intern(NameOf(inv->senderId));
+  const Invite* inv = VisibleInvite(index);
+  const char* name = inv == nullptr ? "" : Intern(NameOf(inv->senderId));
+  static std::string last;
+  const std::string key = std::to_string(index) + "=" + name;
+  if (key != last) {
+    last = key;
+    Log(LogLevel::Info, "[EVR.PARTY] game read invite %d sender: %s", index, name);
+  }
+  return name;
 }
 std::uint64_t S_InviteSentTime(void*, std::int32_t index) {
   std::lock_guard<std::mutex> lock(g_mutex);
-  const Invite* inv = index < 0 ? nullptr : g_party.InviteAt(static_cast<std::size_t>(index));
+  const Invite* inv = VisibleInvite(index);
   return inv == nullptr ? 0 : inv->sentTime;
 }
 
 void S_AcceptInvite(void*, std::int32_t index) {
-  if (index < 0) return;
+  std::uint64_t party = 0;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_party.InviteAt(static_cast<std::size_t>(index)) == nullptr || g_party.Busy()) return;
+    const Invite* inv = VisibleInvite(index);
+    if (inv == nullptr || g_party.Busy()) return;
+    party = inv->partyId;
   }
   if (!Gate(kCbInviteAccepted)) {
     Log(LogLevel::Info, "[EVR.PARTY] accept invite: the game declined");
@@ -633,14 +687,20 @@ void S_AcceptInvite(void*, std::int32_t index) {
   }
   std::lock_guard<std::mutex> lock(g_mutex);
   EnsureSelf();
-  Queue(g_party.AcceptInvite(static_cast<std::size_t>(index)), "accept invite");
+  for (std::size_t i = 0; g_party.InviteAt(i) != nullptr; ++i)  // the same invite, wherever it now is
+    if (g_party.InviteAt(i)->partyId == party) {
+      Queue(g_party.AcceptInvite(i), "accept invite");
+      return;
+    }
 }
 
 void S_DismissInvite(void*, std::int32_t index) {
   if (index < 0) return;
   std::lock_guard<std::mutex> lock(g_mutex);
   EnsureSelf();
-  Queue(g_party.DismissInvite(static_cast<std::size_t>(index)), "dismiss invite");
+  std::size_t at = 0;
+  if (VisibleInvite(index, &at) == nullptr) return;
+  Queue(g_party.DismissInvite(at), "dismiss invite");
 }
 
 void JoinParty(void*, std::uint64_t partyId) {
@@ -678,6 +738,18 @@ void S_Update(void* self, const void*) {
       g_wake.notify_one();
     }
     events = g_party.DrainEvents();
+    // An invite's popup is raised once, when the game first gets to see it.
+    std::set<std::uint64_t> present;
+    for (std::size_t i = 0; g_party.InviteAt(i) != nullptr; ++i) {
+      const Invite* inv = g_party.InviteAt(i);
+      present.insert(inv->partyId);
+      if (InviteShown(*inv) && g_invitePopped.insert(inv->partyId).second)
+        events.push_back(Event{EventKind::kInviteReceived, 1, 0});
+    }
+    for (auto it = g_invitePopped.begin(); it != g_invitePopped.end();)
+      it = present.count(*it) != 0 ? std::next(it) : g_invitePopped.erase(it);
+    for (auto it = g_inviteSeen.begin(); it != g_inviteSeen.end();)
+      it = present.count(it->first) != 0 ? std::next(it) : g_inviteSeen.erase(it);
     for (const Event& e : events)
       if (e.kind == EventKind::kMemberLeft) leftNames.emplace_back(e.id, NameOf(e.id));
     if (!events.empty()) {
@@ -687,7 +759,9 @@ void S_Update(void* self, const void*) {
   }
   std::size_t left = 0;
   for (const Event& e : events) {
-    Log(LogLevel::Info, "[EVR.PARTY] %s (value %u)", EventName(e.kind), e.value);
+    if (e.kind != EventKind::kInviteReceived || e.value != 0)
+      Log(LogLevel::Info, "[EVR.PARTY] %s%s (value %u)", EventName(e.kind),
+          e.kind == EventKind::kInviteReceived ? ", popup shown" : "", e.value);
     switch (e.kind) {
       case EventKind::kCreated: Call(kCbCreated); break;
       case EventKind::kCreateFailed: break;  // the game has no callback for it
@@ -709,7 +783,9 @@ void S_Update(void* self, const void*) {
         CallIdName(kCbMemberLeft, e.id, name);
         break;
       }
-      case EventKind::kInviteReceived: CallU32(kCbInviteReceived, 0); break;
+      case EventKind::kInviteReceived:
+        if (e.value != 0) CallU32(kCbInviteReceived, 0);  // value 1: held until the sender is named
+        break;
     }
   }
 }
@@ -821,13 +897,13 @@ void BuildObject() {
 
 // ---- hooks ----
 
+// Always ours: parties go through Atlas. With OVR active, pnsovr offers its own Social object, but that one runs on
+// Oculus rooms (the OVR stand-in answers "unavailable", and Meta's rooms do not serve the delisted app), so handing
+// it to the game silently loses tablet parties. The platform's object is still created; the game just never uses it.
 void* AccessorHook(void* module) {
   void* stock = g_accessor(module);
-  if (stock != nullptr) {
-    Log(LogLevel::Info, "[EVR.PARTY] the platform has a Social object; ours is not used");
-    return stock;
-  }
-  Log(LogLevel::Info, "[EVR.PARTY] social object handed to the game (parties through Atlas)");
+  Log(LogLevel::Info, "[EVR.PARTY] social object handed to the game (parties through Atlas)%s",
+      stock != nullptr ? "; the platform's own Social object is not used" : "");
   return g_object;
 }
 
@@ -922,6 +998,11 @@ void Worker() {
       if (r.ok) {
         ApplyNames(r.body);
         std::lock_guard<std::mutex> lock(g_mutex);
+        for (const std::uint64_t id : unnamed) {
+          const auto it = g_names.find(id);
+          Log(LogLevel::Info, "[EVR.PARTY] name for %llu: %s", (unsigned long long)id,
+              it != g_names.end() && !it->second.empty() ? it->second.c_str() : "(none from Atlas)");
+        }
         for (const std::uint64_t id : unnamed) g_names.emplace(id, "");  // asked once; unknown stays PLAYER
       } else {
         namesRetryAt = now + 15000;

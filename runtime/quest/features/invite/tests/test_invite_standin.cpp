@@ -1,0 +1,222 @@
+// The invite feature end to end against a stand-in Atlas on 127.0.0.1 inside this process (the container runs with
+// --network none), through the real evr::Http, and a stand-in for the game's join (a fake CR15Game and a stand-in
+// BeginMultiplayer that consumes the staged id the way 0x1201d88 does). Tests run in order and share state.
+#include <arpa/inet.h>
+#include <gtest/gtest.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "features/invite/invite_quest.h"
+
+namespace iv = evr::quest::invite;
+
+namespace {
+
+struct Seen {
+    std::string method, path, auth, body;
+};
+
+class StandIn {
+  public:
+    StandIn() {
+        fd_ = socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        bind(fd_, reinterpret_cast<sockaddr*>(&a), sizeof a);
+        socklen_t n = sizeof a;
+        getsockname(fd_, reinterpret_cast<sockaddr*>(&a), &n);
+        port_ = ntohs(a.sin_port);
+        listen(fd_, 16);
+        std::thread([this] { Loop(); }).detach();
+    }
+    std::string Base() const { return "http://127.0.0.1:" + std::to_string(port_); }
+    std::vector<Seen> Take() {
+        std::lock_guard<std::mutex> l(m_);
+        std::vector<Seen> out;
+        out.swap(seen_);
+        return out;
+    }
+
+  private:
+    void Loop() {
+        for (;;) {
+            const int c = accept(fd_, nullptr, nullptr);
+            if (c < 0) return;
+            std::string req;
+            char buf[4096];
+            std::size_t need = std::string::npos;
+            for (;;) {
+                const ssize_t k = read(c, buf, sizeof buf);
+                if (k <= 0) break;
+                req.append(buf, static_cast<std::size_t>(k));
+                const std::size_t he = req.find("\r\n\r\n");
+                if (he != std::string::npos && need == std::string::npos) {
+                    std::size_t len = 0;
+                    const std::size_t cl = req.find("ontent-Length: ");
+                    const std::size_t cl2 = req.find("ontent-length: ");
+                    const std::size_t at = cl != std::string::npos ? cl : cl2;
+                    if (at != std::string::npos && at < he) len = std::stoul(req.substr(at + 15));
+                    need = he + 4 + len;
+                }
+                if (need != std::string::npos && req.size() >= need) break;
+            }
+            Seen s;
+            s.method = req.substr(0, req.find(' '));
+            const std::size_t p0 = req.find(' ') + 1;
+            s.path = req.substr(p0, req.find(' ', p0) - p0);
+            for (const char* h : {"Authorization: ", "authorization: "}) {
+                const std::size_t ah = req.find(h);
+                if (ah != std::string::npos) s.auth = req.substr(ah + 15, req.find("\r\n", ah) - ah - 15);
+            }
+            s.body = req.substr(req.find("\r\n\r\n") + 4);
+            std::string body = "{}";
+            if (s.path.find("invite/create") != std::string::npos)
+                body = R"({"code":"Q7X2","match_id":"e4fc4864-c557-4de4-a471-ffe0eddabb55","expires_at":"2026-12-20T09:00:00Z"})";
+            else if (s.path.find("invite/resolve") != std::string::npos)
+                body = R"({"match_id":"11223344-5566-7788-99aa-bbccddeeff00.n1","mode":"social","level":"lobby"})";
+            else if (s.path.find("invite/regions") != std::string::npos)
+                body = R"([{"code":"uswest-1","location":"US West"}])";
+            {
+                std::lock_guard<std::mutex> l(m_);
+                seen_.push_back(s);
+            }
+            const std::string resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                                     std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+            (void)!write(c, resp.data(), resp.size());
+            close(c);
+        }
+    }
+    int fd_ = -1, port_ = 0;
+    std::mutex m_;
+    std::vector<Seen> seen_;
+};
+
+StandIn& Server() {
+    static StandIn* s = new StandIn;
+    return *s;
+}
+
+std::vector<std::uint8_t> g_game(0x8600, 0);
+const std::uint8_t g_nil[16] = {};
+std::atomic<int> g_begins{0};
+std::uint8_t g_consumed[16];
+
+extern "C" __attribute__((noinline)) void iv_standin_begin(void* game) {
+    auto* g = static_cast<std::uint8_t*>(game);
+    ++g_begins;
+    std::memcpy(g_consumed, g + iv::route::kLobbyId, 16);
+    std::memset(g + iv::route::kLobbyId, 0, 16);  // 0x1202198: the id is cleared after the call
+}
+
+evr::HttpReply RealHttp(const char* m, const std::string& u, const std::string& b, const std::string& p, std::size_t mx) {
+    return evr::Http(m, u, b, p, mx);
+}
+
+void Click(const std::string& line) { iv::OnMetricLog(reinterpret_cast<std::uint64_t>(line.data()), line.size()); }
+
+const std::string kCreate =
+    R"({"panel_type":"deep_linking","panel_name":"create_game_review_settings","event_name":"create_invite",)"
+    R"("event_detail":{"Server_region":"US WEST","Expires_after":"3 HOURS"}})";
+const std::string kJoin =
+    R"({"panel_type":"deep_linking","panel_name":"join_via_code","event_name":"join","join_code":"Q7X2"})";
+
+iv::Targets Join() {
+    iv::Targets t;
+    t.begin = reinterpret_cast<void*>(&iv_standin_begin);
+    t.nil = g_nil;
+    return t;
+}
+
+}  // namespace
+
+TEST(InviteStandIn, StageASendsNothing) {
+    iv::SetTokenSource([] { return std::string("test-token-1"); });
+    iv::InstallAt(Join(), false, Server().Base(), RealHttp);
+    Click(kCreate);
+    Click(kJoin);
+    iv::WaitIdleForTest();
+    usleep(200000);
+    EXPECT_EQ(Server().Take().size(), 0u);
+    EXPECT_EQ(iv::RequestsForTest(), 0);
+}
+
+TEST(InviteStandIn, SwitchWithoutAddressSendsNothing) {
+    iv::InstallAt(Join(), true, "", RealHttp);
+    Click(kCreate);
+    iv::WaitIdleForTest();
+    usleep(200000);
+    EXPECT_EQ(Server().Take().size(), 0u);
+    EXPECT_EQ(iv::RequestsForTest(), 0);
+}
+
+TEST(InviteStandIn, AddressWithoutTokenSendsNothing) {
+    iv::SetTokenSource(nullptr);
+    iv::InstallAt(Join(), true, Server().Base(), RealHttp);
+    Click(kCreate);
+    iv::WaitIdleForTest();
+    usleep(200000);
+    EXPECT_EQ(Server().Take().size(), 0u);
+}
+
+TEST(InviteStandIn, CreateSendsRegionsThenCreate) {
+    iv::SetTokenSource([] { return std::string("test-token-1"); });
+    Click(kCreate);
+    iv::WaitIdleForTest();
+    const std::vector<Seen> s = Server().Take();
+    ASSERT_EQ(s.size(), 2u);
+    EXPECT_EQ(s[0].path, "/v2/rpc/invite/regions?unwrap");
+    EXPECT_EQ(s[1].method, "POST");
+    EXPECT_EQ(s[1].path, "/v2/rpc/invite/create?unwrap");
+    EXPECT_EQ(s[1].auth, "Bearer test-token-1");
+    EXPECT_NE(s[1].body.find(R"("region":"uswest-1")"), std::string::npos);
+    EXPECT_NE(s[1].body.find(R"("expires_s":10800)"), std::string::npos);
+    const evr_invite::Result r = evr_invite::Last();
+    EXPECT_TRUE(r.ok);
+    EXPECT_EQ(r.code, "Q7X2");
+}
+
+TEST(InviteStandIn, JoinCodeResolvesStagesAndBegins) {
+    Click(kJoin);
+    iv::WaitIdleForTest();
+    const std::vector<Seen> s = Server().Take();
+    ASSERT_EQ(s.size(), 1u);
+    EXPECT_EQ(s[0].path, "/v2/rpc/invite/resolve?unwrap");
+    EXPECT_EQ(s[0].body, R"({"code":"Q7X2"})");
+    iv::OnFrame(g_game.data());
+    EXPECT_EQ(g_begins.load(), 1);
+    const std::uint8_t want[16] = {0x44, 0x33, 0x22, 0x11, 0x66, 0x55, 0x88, 0x77,
+                                   0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00};
+    EXPECT_EQ(std::memcmp(g_consumed, want, 16), 0);
+    EXPECT_EQ(g_game[iv::route::kTeam], 0xFF);
+    iv::OnFrame(g_game.data());  // nothing queued: no second begin
+    EXPECT_EQ(g_begins.load(), 1);
+}
+
+TEST(InviteStandIn, JoinRefusedWhileAnotherRouteIsPending) {
+    g_game[iv::route::kGroupId] = 1;
+    Click(kJoin);
+    iv::WaitIdleForTest();
+    EXPECT_EQ(Server().Take().size(), 1u);  // resolved, so a join is queued
+    iv::OnFrame(g_game.data());
+    EXPECT_EQ(g_begins.load(), 1);  // refused: the lobby-group route is pending
+    EXPECT_EQ(g_game[iv::route::kLobbyId], 0);
+    g_game[iv::route::kGroupId] = 0;
+}
+
+TEST(InviteStandIn, JoinWithoutTheGameFunctionStartsNothing) {
+    iv::InstallAt(iv::Targets{}, true, Server().Base(), RealHttp);
+    Click(kJoin);
+    iv::WaitIdleForTest();
+    Server().Take();
+    iv::OnFrame(g_game.data());
+    EXPECT_EQ(g_begins.load(), 1);
+}

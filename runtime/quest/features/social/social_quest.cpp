@@ -1,0 +1,240 @@
+// The runtime's sign-in on the Quest (social_quest.h): switch, settings files, token sources.
+#include "features/social/social_quest.h"
+
+#include <dlfcn.h>
+#include <sys/uio.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <mutex>
+
+#include "features/social/social_pins.h"
+#include "features/social/social_token.h"
+#include "log/log.h"
+#include "platform/platform.h"
+
+namespace evr::quest::social {
+namespace {
+
+using ull = unsigned long long;
+namespace P = evr::quest::social::pins;
+
+constexpr const char* kSwitchFile = "evr-on-social";
+constexpr const char* kAddressFile = "evr-social-service";
+constexpr const char* kTokenFile = "evr-social-token";
+constexpr const char* kLoginFile = "evr-social-login";
+constexpr const char* kAccountFile = "evr-social-account";
+constexpr const char* kGameTokenFile = "evr-social-gametoken";
+
+struct State {
+    std::mutex mutex;
+    bool stageB = false;
+    std::string base;
+    std::string fileToken;
+    std::string discordId;  // never logged
+    std::string password;   // never logged
+    std::uint64_t account = 0;
+    // game-held token (candidate)
+    std::uint64_t bias = 0;
+    void* getGlobal = nullptr;
+    void* getString = nullptr;
+    TokenCache cache;
+    TokenEvent lastEvent = TokenEvent::kNone;
+    bool saidNoSource = false;
+    int lastSource = -1;
+};
+State& S() {  // never destroyed: a detached worker may call Token() during process exit (friends_quest.cpp, MEASURED)
+    static State* s = new State;
+    return *s;
+}
+
+bool FileExists(const std::string& p) { return access(p.c_str(), F_OK) == 0; }
+
+bool SafeRead(std::uint64_t address, void* out, std::size_t n) {
+    if (address == 0) return false;
+    iovec l{out, n}, r{reinterpret_cast<void*>(address), n};
+    return process_vm_readv(getpid(), &l, 1, &r, 1, 0) == static_cast<ssize_t>(n);
+}
+
+std::uint64_t NowMs() {
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+HttpReply PostJson(const std::string& url, const std::string& body, std::size_t maxBytes) {
+    const evr::HttpReply r = evr::Http("POST", url, "", body, maxBytes);
+    HttpReply out;
+    out.ok = r.ok;
+    out.status = r.status;
+    out.body = r.body;
+    return out;
+}
+
+bool ResolveGamePins(std::uint64_t bias, void** getGlobal, void** getString) {
+    if (bias == 0) return false;
+    void* h = dlopen("libr15.so", RTLD_NOW | RTLD_NOLOAD);
+    if (!h) return false;
+    void* out[P::kSocialPinCount] = {};
+    for (int i = 0; i < P::kSocialPinCount; ++i) {
+        const auto& pin = P::kPins[i];
+        void* p = dlsym(h, pin.mangled);
+        if (!p || reinterpret_cast<std::uint64_t>(p) != bias + pin.vaddr) {
+            log::Log("social pin %s %s: game token not available", pin.label, p ? "at another address" : "NOT FOUND");
+            return false;
+        }
+        std::uint32_t w = 0;
+        if (pin.first != 0 && (!SafeRead(bias + pin.vaddr, &w, 4) || w != pin.first)) {
+            // GetGlobal carries game.cpp's observer patch when that hook is in: a near B. Accept a B (0x14000000 class)
+            // there, since the call goes through the detour to the original.
+            if ((w & 0xfc000000u) != 0x14000000u) {
+                log::Log("social pin %s first word differs: game token not available", pin.label);
+                return false;
+            }
+        }
+        out[i] = p;
+    }
+    *getGlobal = out[P::kGetGlobal];
+    *getString = out[P::kGetString];
+    return true;
+}
+
+// The game's own token: CEnvironment::GetGlobal(env, CNSLoggedInUserAccessToken, 0) -> object; [object+0x30] != 0 ->
+// CMemBlock::GetString(object). The shape of F1's MEASURED read of the queue's Join (FOUND-F1 section 6).
+std::string GameToken(State& s) {
+    if (!s.getGlobal || !s.getString) return "";
+    std::uint64_t env = 0;
+    if (!SafeRead(s.bias + P::kEnvironmentSlot, &env, sizeof(env)) || env == 0) return "";
+    std::uint64_t probe = 0;
+    if (!SafeRead(env, &probe, sizeof(probe))) return "";
+    using GetGlobalFn = std::uint64_t (*)(std::uint64_t, std::uint64_t, std::uint64_t);
+    using GetStringFn = const char* (*)(std::uint64_t);
+    const std::uint64_t obj = reinterpret_cast<GetGlobalFn>(s.getGlobal)(env, P::kTokenGlobalSymbol, 0);
+    std::uint64_t word = 0;
+    if (obj == 0 || !SafeRead(obj + P::kTokenObjectString, &word, sizeof(word)) || word == 0) return "";
+    const char* t = reinterpret_cast<GetStringFn>(s.getString)(obj);
+    if (t == nullptr) return "";
+    char buf[kMaxTokenBytes + 1] = {};
+    std::size_t n = 0;
+    while (n < kMaxTokenBytes && SafeRead(reinterpret_cast<std::uint64_t>(t) + n, &buf[n], 1) && buf[n] != 0) ++n;
+    return ParseTokenFile(std::string(buf, n));
+}
+
+}  // namespace
+
+InstallResult Install(const std::string& root, std::uint64_t libr15Bias) {
+    InstallResult out;
+    State& s = S();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    // A second Install (tests) starts from nothing.
+    s.stageB = false;
+    s.base.clear();
+    s.fileToken.clear();
+    s.discordId.clear();
+    s.password.clear();
+    s.account = 0;
+    s.bias = 0;
+    s.getGlobal = s.getString = nullptr;
+    s.cache.Clear();
+    s.lastEvent = TokenEvent::kNone;
+    s.saidNoSource = false;
+    s.lastSource = -1;
+    out.stageB = FileExists(root + "/" + kSwitchFile);
+    if (!out.stageB) {
+        log::Log("social stage B off (no %s): no token, no request", kSwitchFile);
+        return out;
+    }
+    s.stageB = true;
+    s.base = ParseServiceAddress(evr::ReadFile(root + "/" + kAddressFile));
+    s.fileToken = ParseTokenFile(evr::ReadFile(root + "/" + kTokenFile));
+    std::string id, pw;
+    if (ParseLoginFile(evr::ReadFile(root + "/" + kLoginFile), &id, &pw)) {
+        s.discordId = id;
+        s.password = pw;
+    }
+    s.account = ParseAccountId(evr::ReadFile(root + "/" + kAccountFile));
+    if (s.account == 0 && !s.discordId.empty()) s.account = ParseAccountId(s.discordId);
+    if (FileExists(root + "/" + kGameTokenFile) && ResolveGamePins(libr15Bias, &s.getGlobal, &s.getString))
+        s.bias = libr15Bias;
+    out.address = !s.base.empty();
+    out.tokenFile = !s.fileToken.empty();
+    out.loginFile = !s.discordId.empty();
+    out.gameToken = s.getGlobal != nullptr;
+    out.accountId = s.account != 0;
+    log::Log("social stage B on: address=%s token-file=%s login-file=%s game-token=%s account=%s", out.address ? "yes" : "no",
+             out.tokenFile ? "yes" : "no", out.loginFile ? "yes" : "no", out.gameToken ? "yes" : "no",
+             out.accountId ? "yes" : "no");
+    return out;
+}
+
+std::string Token() {
+    State& s = S();
+    std::string fileToken, base, id, pw;
+    bool game = false;
+    {
+        std::lock_guard<std::mutex> lock(s.mutex);
+        if (!s.stageB) return "";
+        fileToken = s.fileToken;
+        base = s.base;
+        id = s.discordId;
+        pw = s.password;
+        game = s.getGlobal != nullptr;
+    }
+    auto said = [&](int source, std::size_t len) {
+        std::lock_guard<std::mutex> lock(s.mutex);
+        if (s.lastSource != source) {
+            log::Log("social token from %s (%zu bytes)", source == 1 ? "token file" : source == 2 ? "login exchange" : "game",
+                     len);
+            s.lastSource = source;
+        }
+    };
+    if (!fileToken.empty()) {
+        said(1, fileToken.size());
+        return fileToken;
+    }
+    if (!id.empty()) {
+        TokenEvent ev;
+        long status = 0;
+        const std::string t = s.cache.Get(NowMs(), base, id, pw, PostJson, &ev, &status);
+        {
+            std::lock_guard<std::mutex> lock(s.mutex);
+            if (ev != TokenEvent::kCached && ev != TokenEvent::kRetryWait && ev != s.lastEvent)
+                log::Log("social token exchange %s status=%ld", TokenEventName(ev), status);
+            if (ev != TokenEvent::kCached && ev != TokenEvent::kRetryWait) s.lastEvent = ev;
+        }
+        if (!t.empty()) {
+            said(2, t.size());
+            return t;
+        }
+    }
+    if (game) {
+        std::string t;
+        {
+            std::lock_guard<std::mutex> lock(s.mutex);
+            t = GameToken(s);
+        }
+        if (!t.empty()) {
+            said(3, t.size());
+            return t;
+        }
+    }
+    std::lock_guard<std::mutex> lock(s.mutex);
+    if (!s.saidNoSource) {
+        log::Log("social: no token source gave a token (%s, %s, %s): no request", kTokenFile, kLoginFile, kGameTokenFile);
+        s.saidNoSource = true;
+    }
+    return "";
+}
+
+std::string ServiceBase() {
+    std::lock_guard<std::mutex> lock(S().mutex);
+    return S().stageB ? S().base : std::string();
+}
+
+std::uint64_t AccountId() {
+    std::lock_guard<std::mutex> lock(S().mutex);
+    return S().stageB ? S().account : 0;
+}
+
+}  // namespace evr::quest::social
