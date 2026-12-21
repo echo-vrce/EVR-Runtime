@@ -134,7 +134,7 @@ jobs:
           cp runtime/maploader/EvrMapLoader.dll rel/pc/
           # EchoCombat's content pack beside the DLL (content/echocombat/... and PowerBoost.ini, made with
           # runtime/tools/make_combat_pack.py --zip): without it src/combat stays off.
-          unzip -q runtime/combatpack/echocombat-pack.zip -d rel/pc
+          7z x -y -orel/pc runtime/combatpack/echocombat-pack.zip >/dev/null   # the runner has no unzip
           test -f rel/pc/content/echocombat/content.json && test -f rel/pc/PowerBoost.ini
           echo "EchoCombat: $(ls rel/pc/content/echocombat/scripts | wc -l) script(s)"
           printf '%s' "$EVR_SIGNING_KEY" > signing.key
