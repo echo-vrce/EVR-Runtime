@@ -1,10 +1,17 @@
 //! RESTART NOW: start the app's own launch intent, then the caller ends the process, so the staged version boots without
 //! the player having to find the app again. Framework classes only (this may run on a thread Java never saw).
+//!
+//! The new window must belong to the new process. Android makes it in the process that runs, once that one has paused the
+//! old window; up to 0.11.1 this happened within 20 ms, the process ended 300 ms later, and the headset kept the VR focus
+//! on the dead one: a black window at the side, and neither head nor hands tracked (2026-12-22). So the main thread is
+//! held first (it can neither pause nor make a window) and the caller ends the process at once: Android is left with a
+//! window that no process has, and starts a new one for it, as from the headset's menu.
 
 use jni_sys::*;
 use std::ffi::{c_void, CStr};
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use std::time::Duration;
 
 static VM: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 
@@ -81,7 +88,42 @@ unsafe fn launch() -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Asks Android to open the app again; the caller then ends the process.
+static HELD: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn hold(_: libc::c_int) {
+    HELD.store(true, Ordering::Release);
+    loop {
+        unsafe { libc::pause() };
+    }
+}
+
+/// Stops the process's main thread where it is, for good. False when it did not stop within 0.2 s, or is this one.
+unsafe fn hold_main_thread() -> bool {
+    let pid = libc::getpid();
+    if libc::gettid() == pid {
+        return false; // it is in here, so it can do nothing else either
+    }
+    let mut a: libc::sigaction = std::mem::zeroed();
+    a.sa_sigaction = hold as extern "C" fn(libc::c_int) as usize;
+    libc::sigemptyset(&mut a.sa_mask);
+    if libc::sigaction(libc::SIGUSR2, &a, null_mut()) != 0 || libc::syscall(libc::SYS_tgkill, pid, pid, libc::SIGUSR2) != 0 {
+        return false;
+    }
+    (0..100).any(|_| {
+        std::thread::sleep(Duration::from_millis(2));
+        HELD.load(Ordering::Acquire)
+    })
+}
+
+/// Asks Android to open the app again; the caller then ends the process at once.
 pub fn relaunch() -> Result<(), &'static str> {
-    unsafe { launch() }
+    // With the main thread held the collector could wait for it for ever: the process ends whatever happens.
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(3));
+        unsafe { libc::_exit(0) }
+    });
+    unsafe {
+        hold_main_thread();
+        launch()
+    }
 }

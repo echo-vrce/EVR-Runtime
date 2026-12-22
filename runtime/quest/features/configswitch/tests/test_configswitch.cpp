@@ -25,6 +25,7 @@ namespace {
 constexpr std::uint64_t kPopup = 0xd5a6defebc9d0340ULL, kInfo = 0x0fb32c3be4168307ULL, kAbout = 0xc5f04bccddcc74b6ULL,
                         kButton = 0x66257b519be74b46ULL, kClicked = 0xf111358b713670cbULL;
 const std::string kHome = R"({"configservice_host":"ws://10.0.0.1:4280/config","loginservice_host":"ws://10.0.0.1:4280/login?password=x"})";
+const std::string kAdded = R"({"configservice_host":"ws://a:1/config"})";
 const std::string kOther = R"({"configservice_host":"wss://echo.example.org/config"})";
 
 // A CUICanvasInstance as far as the feature reads one: resource -> asset id, elements, text table.
@@ -99,6 +100,9 @@ class ConfigSwitch : public ::testing::Test {
         evr::SetDataDir(g_dir + "/private");
         ASSERT_TRUE(evr::MakeDirs(g_dir + "/private"));
         ASSERT_TRUE(evr::WriteFileAtomic(g_dir + "/config.json", kHome));
+        // As the installer writes it
+        ASSERT_TRUE(evr::WriteFileAtomic(g_dir + "/evr-configs-added.json",
+            nlohmann::json{{"configs", {{{"name", "Added"}, {"server", "a:1"}, {"saved", "2026-12-21T00:00:00Z"}, {"config", kAdded}}}}}.dump()));
     }
     Canvas popup{kPopup, 57}, info{kInfo, 27}, about{kAbout, 29}, button{kButton, 5}, share{kButton, 5}, other{0x1234, 5};
     void SetUp() override {
@@ -133,9 +137,9 @@ TEST_F(ConfigSwitch, CThePopupListsTheConfigs) {
     Frames(300);
     EXPECT_EQ(popup.Text(2), "SELECT CONFIG");
     EXPECT_EQ(popup.Text(19), "HOME");
-    EXPECT_EQ(popup.Text(31), "FRIENDS");
-    EXPECT_EQ(popup.Text(41), "ADD ONE: /ECHO-CONFIG");
-    EXPECT_EQ(popup.Text(51), "");
+    EXPECT_EQ(popup.Text(31), "ADDED");
+    EXPECT_EQ(popup.Text(41), "FRIENDS");
+    EXPECT_EQ(popup.Text(51), "ADD ONE: /ECHO-CONFIG");
     EXPECT_EQ(popup.Text(56), "OK");
     popup.Show(54);  // OK on the running config: the game's own OK
     EXPECT_TRUE(Click());
@@ -145,9 +149,9 @@ TEST_F(ConfigSwitch, CThePopupListsTheConfigs) {
 TEST_F(ConfigSwitch, DInfoPages) {
     popup.Show(1);
     Frames(50);
-    popup.Show(28);  // the pointer on row 2's INFO
+    popup.Show(38);  // the pointer on row 3's INFO
     EXPECT_TRUE(Click());
-    popup.Show(28, false);
+    popup.Show(38, false);
     info.Show(1), about.Show(1);
     Frames(150);
     EXPECT_EQ(info.Text(2), "FRIENDS");
@@ -204,7 +208,7 @@ TEST_F(ConfigSwitch, FACanvasShutDownIsNeverWrittenAgain) {
 TEST_F(ConfigSwitch, GRestartOnAnotherConfig) {
     popup.Show(1);
     Frames(50);
-    popup.Show(25);  // row 2 picked
+    popup.Show(35);  // row 3 picked
     Frames(50);
     EXPECT_EQ(popup.Text(56), "RESTART");
     popup.Show(54, false);

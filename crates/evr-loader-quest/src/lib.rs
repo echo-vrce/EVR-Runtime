@@ -205,7 +205,8 @@ fn game_config() -> Option<PathBuf> {
 }
 
 /// Worker thread, before the feed check: asks Atlas whether this player is a beta tester, as the PC loader does.
-/// Anything going wrong means stable. Neither the config nor the login is ever logged.
+/// A server that cannot be asked leaves the last answer (`channel::settle`). Neither the config nor the login is ever
+/// logged.
 fn resolve_channel(lc: &LocalConfig) {
     if lc.feed.is_some() || lc.channel.is_some() {
         return log("channel: feed/channel set in config.json, Atlas not asked");
@@ -213,27 +214,24 @@ fn resolve_channel(lc: &LocalConfig) {
     // The runtime writes the config on a first start: read it only now. A player without a password there signed in by
     // code; the session of that is as good for this question.
     let config = game_config().and_then(|p| std::fs::read(p).ok()).unwrap_or_default();
+    let base = channel::api_base(&config);
     let answer = match channel::parse_game_config(&config) {
-        Some(login) => channel::ask_atlas(&login),
-        None => match (channel::api_base(&config), code_session()) {
-            (Some(base), Some(access)) => channel::ask_atlas_with_token(&base, &access),
-            _ => return log("channel: stable (nobody is signed in yet)"),
-        },
+        Some(login) => Some(channel::ask_atlas(&login)),
+        None => base.as_ref().and_then(|b| Some(channel::ask_atlas_with_token(b, &code_session(b)?))),
     };
-    match answer {
-        Ok(channel::Channel::Beta { feed }) => {
-            log("channel: beta (Atlas)");
-            let _ = RESOLVED.set((feed, "beta".into()));
-        }
-        Ok(channel::Channel::Stable) => log("channel: stable (Atlas)"),
-        Err(_) => log("channel: stable (could not ask Atlas)"),
+    let (channel, why) = channel::settle(&private().join("channel.json"), base.as_deref(), answer);
+    log(&format!("channel: {why}"));
+    if let channel::Channel::Beta { feed } = channel {
+        let _ = RESOLVED.set((feed, "beta".into()));
     }
 }
 
 /// The access token of a sign-in by code (features/login keeps it in the app's private folder). One that has run out is
 /// renewed by the runtime as the game starts, so it is waited for a little.
-fn code_session() -> Option<String> {
-    let path = private().join("data").join("session.json"); // evr::DataDir(), beside the runtime
+fn code_session(base: &str) -> Option<String> {
+    let data = private().join("data"); // evr::DataDir(), beside the runtime
+    let path = Some(data.join(channel::session_file(base))).filter(|p| p.exists());
+    let path = path.unwrap_or_else(|| data.join("session.json")); // up to 0.10.12; the runtime renames it
     for _ in 0..20 {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         match channel::parse_session(&std::fs::read(&path).unwrap_or_default(), now) {
@@ -333,6 +331,15 @@ fn go_on(baseline: Option<Version>, lib_dir: String, version: Option<Loose>) {
     let _ = BOOT.set(Boot { baseline, lib_dir, search });
     if let Some(b) = BOOT.get() {
         load_runtime(b);
+    }
+    // Test builds: the file `evr-test-restart` (used up) restarts Echo after 25 s, as CHANGE CONFIG does.
+    let test = root().join("evr-test-restart");
+    if option_env!("EVR_RELEASE_BUILD") != Some("1") && test.exists() && std::fs::remove_file(&test).is_ok() {
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(25));
+            log("test: restart");
+            EvrRestart()
+        });
     }
     if cfg!(feature = "net-update") {
         std::thread::spawn(|| {
@@ -708,7 +715,7 @@ fn end_and_reopen() -> i32 {
         Ok(Err(e)) => log(&format!("restart: {e}; open the app again by hand")),
         Err(_) => log("restart: panic (caught); open the app again by hand"),
     }
-    std::thread::sleep(std::time::Duration::from_millis(300)); // the request reaches the system server first
+    // At once: startActivity comes back with the request already in the system server (restart.rs says why not later).
     unsafe { libc::_exit(0) } // no destructors while the game's threads run
 }
 

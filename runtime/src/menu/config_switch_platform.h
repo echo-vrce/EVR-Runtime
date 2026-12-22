@@ -8,11 +8,13 @@
 
 namespace evr_config_switch::platform {
 
-/// The config.json the game reads, the one Echo last switched away from, and the copy of the saved list. All three
-/// can hold a login: their contents are never logged.
+/// The config.json the game reads, the one Echo last switched away from, the copy of the saved list, and the configs
+/// added on this device (beside config.json; the Quest installer writes it, Echo only reads it; the form of an
+/// echo/configs reply). All can hold a login: their contents are never logged.
 std::string ConfigPath();
 std::string PreviousPath();
 std::string CachePath();
+std::string AddedPath();
 
 /// The whole file, "" when there is none. WriteText never leaves half a file.
 std::string ReadText(const std::string& path);

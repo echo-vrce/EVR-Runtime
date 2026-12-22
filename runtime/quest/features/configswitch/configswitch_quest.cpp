@@ -211,6 +211,8 @@ std::string ConfigPath() { return cs::g_config; }
 // Both can hold a login: in the app's private folder, not beside config.json.
 std::string PreviousPath() { return evr::DataDir() + "/config.json.evr-prev"; }
 std::string CachePath() { return evr::DataDir() + "/evr-configs.json"; }
+// Beside config.json: the installer app writes both.
+std::string AddedPath() { return cs::g_config.substr(0, cs::g_config.rfind('/') + 1) + "evr-configs-added.json"; }
 
 std::string ReadText(const std::string& path) { return evr::ReadFile(path); }
 bool WriteText(const std::string& path, const std::string& text) { return evr::WriteFileAtomic(path, text); }

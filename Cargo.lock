@@ -180,7 +180,7 @@ dependencies = [
 
 [[package]]
 name = "evr-http-quest"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "sha2",
  "ureq",
@@ -188,7 +188,7 @@ dependencies = [
 
 [[package]]
 name = "evr-loader"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "base64",
  "evr-manifest",
@@ -200,7 +200,7 @@ dependencies = [
 
 [[package]]
 name = "evr-loader-quest"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "base64",
  "evr-manifest",
@@ -213,7 +213,7 @@ dependencies = [
 
 [[package]]
 name = "evr-manifest"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "base64",
  "ed25519-dalek",
@@ -226,7 +226,7 @@ dependencies = [
 
 [[package]]
 name = "evr-sign"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "base64",
  "ed25519-dalek",
@@ -238,7 +238,7 @@ dependencies = [
 
 [[package]]
 name = "evr-updater"
-version = "0.11.1"
+version = "0.11.2"
 dependencies = [
  "base64",
  "ed25519-dalek",

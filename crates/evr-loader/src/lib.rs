@@ -116,24 +116,24 @@ fn updater(lc: &LocalConfig) -> Updater {
 
 /// Worker thread, before the feed check: asks Atlas whether this player is a beta tester (`/beta` in Discord) and
 /// remembers the beta feed if so. Skipped when `plugins\config.json` sets `feed` or `channel` (dev override).
-/// Anything going wrong means stable.
+/// A server that cannot be asked leaves the last answer (`channel::settle`).
 fn resolve_channel(lc: &LocalConfig) {
     if lc.feed.is_some() || lc.channel.is_some() {
         log("channel: feed/channel set in config.json, Atlas not asked");
         return;
     }
     let path = game_dir().join("..").join("..").join("_local").join("config.json");
-    let Some(login) = std::fs::read(&path).ok().and_then(|b| channel::parse_game_config(&b)) else {
-        log("channel: stable (no Atlas login in _local\\config.json)");
-        return;
-    };
-    match channel::ask_atlas(&login) {
-        Ok(channel::Channel::Beta { feed }) => {
-            log(&format!("channel: beta (Atlas) feed {feed}"));
-            let _ = RESOLVED.set((feed, "beta".into()));
-        }
-        Ok(channel::Channel::Stable) => log("channel: stable (Atlas)"),
-        Err(e) => log(&format!("channel: stable (could not ask Atlas: {e})")),
+    let login = std::fs::read(&path).ok().and_then(|b| channel::parse_game_config(&b));
+    let answer = login.as_ref().map(channel::ask_atlas);
+    if let Some(Err(e)) = &answer {
+        log(&format!("channel: Atlas not asked: {e}"));
+    }
+    let base = login.as_ref().map(|l| l.base.as_str());
+    let (channel, why) = channel::settle(&root().join("channel.json"), base, answer);
+    log(&format!("channel: {why}"));
+    if let channel::Channel::Beta { feed } = channel {
+        log(&format!("channel: feed {feed}"));
+        let _ = RESOLVED.set((feed, "beta".into()));
     }
 }
 

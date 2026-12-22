@@ -157,6 +157,7 @@ def scenarios(good):
     SCENARIOS.update({
         "good": (all_good, {}),
         "less": ({"posters.zip": posters}, {}),              # an entry is gone from the manifest
+        "none": ({}, {}),                                    # the channel's folder is empty
         "drop": ({"posters.zip": big}, {"drop": 1}),         # the first GET stops half way
         "drop_norange": ({"posters.zip": big}, {"drop": 1, "norange": True}),
         "wronghash": ({"posters.zip": posters, "cosmetics.zip": good["cosmetics.zip"]}, {"lie": "posters.zip"}),

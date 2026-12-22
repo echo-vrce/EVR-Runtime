@@ -32,7 +32,14 @@ inline constexpr std::size_t kRows = 4;
 inline constexpr std::size_t kMaxShown = 22;  // the stock rows hold "CASUAL MATURE GAMERS" with room to spare
 inline constexpr const char* kAddHint = "ADD ONE: /ECHO-CONFIG";
 
-/// The configs of an echo/configs reply (or its cached copy); empty when unreadable. Rows without a config dropped.
+/// The text at `key`, "" when there is none or it is something else (json's value() throws on another type).
+inline std::string TextAt(const nlohmann::json& object, const char* key) {
+  const auto it = object.find(key);
+  return it != object.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+
+/// The configs of an echo/configs reply (or its cached copy, or the file of added ones, which has the same form);
+/// empty when unreadable. Rows without a config dropped.
 inline std::vector<Saved> ParseSaved(const std::string& body) {
   std::vector<Saved> out;
   const nlohmann::json doc = nlohmann::json::parse(body, nullptr, false);
@@ -40,10 +47,10 @@ inline std::vector<Saved> ParseSaved(const std::string& body) {
   for (const nlohmann::json& c : doc["configs"]) {
     if (!c.is_object()) continue;
     Saved s;
-    s.name = c.value("name", std::string());
-    s.server = c.value("server", std::string());
-    s.saved = c.value("saved", std::string());
-    s.config = c.value("config", std::string());
+    s.name = TextAt(c, "name");
+    s.server = TextAt(c, "server");
+    s.saved = TextAt(c, "saved");
+    s.config = TextAt(c, "config");
     if (!s.name.empty() && !s.config.empty()) out.push_back(std::move(s));
   }
   return out;
@@ -60,7 +67,7 @@ inline bool SameConfig(const std::string& a, const std::string& b) {
 inline std::string ServerOf(const std::string& config) {
   const nlohmann::json doc = nlohmann::json::parse(config, nullptr, false);
   if (!doc.is_object()) return {};
-  std::string url = doc.value("configservice_host", std::string());
+  std::string url = TextAt(doc, "configservice_host");
   const std::size_t scheme = url.find("://");
   if (scheme == std::string::npos) return {};
   url = url.substr(scheme + 3);
@@ -82,6 +89,36 @@ inline std::string Shown(const std::string& name) {
     out.resize(kMaxShown - 2);
     while (!out.empty() && out.back() == ' ') out.pop_back();
     out += "..";
+  }
+  return out;
+}
+
+/// Two names are the same config's: equal but for case, as /echo-config has it.
+inline bool SameName(const std::string& a, const std::string& b) {
+  if (a.size() != b.size()) return false;
+  for (std::size_t i = 0; i < a.size(); ++i)
+    if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i]))) return false;
+  return true;
+}
+
+/// The configs added on this device (platform::AddedPath, written by the Quest installer) before the ones saved on
+/// Atlas. A config in both is listed once (by its Atlas name when the added one only has its server for a name), and of
+/// two with one name the one saved last counts (RFC 3339 in UTC sorts as text).
+inline std::vector<Saved> WithAdded(const std::vector<Saved>& atlas, const std::vector<Saved>& added) {
+  const auto addedWins = [](const Saved& a, const Saved& onAtlas) {
+    return SameConfig(a.config, onAtlas.config) ? a.name != a.server : a.saved >= onAtlas.saved;
+  };
+  const auto oneRow = [](const Saved& a, const Saved& b) { return SameConfig(a.config, b.config) || SameName(a.name, b.name); };
+  std::vector<Saved> out;
+  for (const Saved& a : added) {
+    bool keep = true;
+    for (const Saved& b : atlas) keep = keep && (!oneRow(a, b) || addedWins(a, b));
+    if (keep) out.push_back(a);
+  }
+  for (const Saved& b : atlas) {
+    bool keep = true;
+    for (const Saved& a : added) keep = keep && !(oneRow(a, b) && addedWins(a, b));
+    if (keep) out.push_back(b);
   }
   return out;
 }

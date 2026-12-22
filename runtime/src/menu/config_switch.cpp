@@ -125,9 +125,10 @@ void Worker() {
       lastError = r.error;
     }
     const std::string previous = platform::ReadText(platform::PreviousPath());
+    const std::vector<Saved> added = ParseSaved(platform::ReadText(platform::AddedPath()));
     {
       std::lock_guard<std::mutex> lock(g_mutex);
-      std::vector<Saved> saved = WithPrevious(ParseSaved(body), previous, g_running);
+      std::vector<Saved> saved = WithPrevious(WithAdded(ParseSaved(body), added), previous, g_running);
       const auto rows = Layout(saved, g_running);
       bool changed = !g_listKnown;
       for (std::size_t i = 0; i < kRows; ++i)

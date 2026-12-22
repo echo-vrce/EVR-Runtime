@@ -520,6 +520,11 @@ void Work(const Settings& s, int passes) {
         return;
     }
     State st = LoadState(s.dir);
+    // quest/prod/ is empty until the first stable Quest release. A folder without files never takes packs away.
+    if (files.empty()) {
+        Log(LogLevel::Info, "[EVR.CDN] %s lists no files: the %zu packs here stay", folder.c_str(), st.wanted.size());
+        return;
+    }
     st.wanted.clear();
     for (const QuestFile& w : files) st.wanted[w.path] = w.sha256;
     Clean(s, st);

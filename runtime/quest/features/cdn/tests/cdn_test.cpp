@@ -135,6 +135,12 @@ void Good() {
     EXPECT(StartOf(s).size() == 4);
     EXPECT(StartOf(s).size() == 5);
 
+    // A channel without any files takes nothing away.
+    Settings none = s;
+    none.manifest = g_url + "/none/manifest.json";
+    Work(none, 1);
+    EXPECT(OnDisk(s) == 5 && LoadState(s.dir).inUse.size() == 3);
+
     // The CDN no longer lists all but one.
     Settings less = s;
     less.manifest = g_url + "/less/manifest.json";

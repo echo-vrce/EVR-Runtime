@@ -35,6 +35,7 @@ std::string LocalDir() {
 std::string ConfigPath() { return LocalDir() + "\\config.json"; }
 std::string PreviousPath() { return LocalDir() + "\\config.json.evr-prev"; }
 std::string CachePath() { return LocalDir() + "\\evr-configs.json"; }
+std::string AddedPath() { return LocalDir() + "\\evr-configs-added.json"; }
 
 std::string ReadText(const std::string& path) {
   std::string text;

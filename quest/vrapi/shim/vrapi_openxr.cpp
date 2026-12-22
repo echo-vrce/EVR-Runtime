@@ -43,6 +43,7 @@
 #include <sys/system_properties.h>
 #include <time.h>
 #include <ucontext.h>
+#include <pthread.h>
 #include <unistd.h>
 #include <vulkan/vulkan.h>
 #include <openxr/openxr.h>
@@ -3255,6 +3256,18 @@ EXPORT void vrapi_LeaveVrMode(void*) {
     LOG("LeaveVrMode");
 }
 
+// Closing Echo ends its main loop's thread but not its process, and Horizon then opens Echo again inside that old process:
+// it crashes, comes back, and gets neither the VR focus nor tracking. Combat's pack ends the process itself; this does it
+// for everyone else, once the thread is done (settings saved, logged out).
+void EndWithThisThread() {
+    static pthread_key_t key;
+    static const bool made = pthread_key_create(&key, [](void*) {
+        LOG("Echo's main loop ended: the process ends with it");
+        _exit(0);
+    }) == 0;
+    if (made && !pthread_getspecific(key)) pthread_setspecific(key, &g);
+}
+
 EXPORT int32_t vrapi_PollEvent(vr::EventHeader* event) {
     static bool guardChecked = false;   // Echo's first frame: table entries filled since CreateSystemVulkan
     if (!guardChecked) {
@@ -3263,6 +3276,7 @@ EXPORT int32_t vrapi_PollEvent(vr::EventHeader* event) {
         StartPipelineCache("pipeline cache, first frame");
         g_firstFrame.store(true);
     }
+    EndWithThisThread();
     g_echoTid.store((pid_t)syscall(SYS_gettid));
     g_lastPoll.store(Now());
     PumpEvents();
