@@ -8,7 +8,8 @@ namespace evr_gpu {
 /// Before the game makes its D3D12 device. `dev`: plugins\evr-gpu-lose.now removes the device on purpose, to test this.
 /// DRED breadcrumbs are turned on, and draws with no indices or no instances skipped and needless non-uniform
 /// lookups taken out of shaders (core/shader_uniform.h), and constant buffers the game does not pass read as zeros
-/// (core/root_args.h; without that they can hang a Radeon), for AMD
+/// (core/root_args.h; without that they can hang a Radeon), and two snowball shaders read lighting records of the
+/// game's size (core/shader_records.h), for AMD
 /// cards, and for every card with `breadcrumbsEverywhere`.
 void InstallGpuLost(bool dev, bool breadcrumbsEverywhere);
 

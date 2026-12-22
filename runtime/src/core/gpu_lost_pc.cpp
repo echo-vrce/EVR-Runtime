@@ -16,6 +16,7 @@
 
 #include "core/gpu_report.h"
 #include "core/root_args.h"
+#include "core/shader_records.h"
 #include "core/shader_uniform.h"
 #include "evr/core.h"
 #include "maps/lobby_ask.h"
@@ -73,7 +74,7 @@ DrawIndexedFn g_drawIndexed = nullptr;
 using CreatePipelineFn = HRESULT(STDMETHODCALLTYPE*)(void*, const D3D12_GRAPHICS_PIPELINE_STATE_DESC*, REFIID, void**);
 CreatePipelineFn g_createPipeline = nullptr;
 std::atomic<int> g_pipelinesChanged{0}, g_marksOff{0};
-std::atomic<bool> g_pipelineRefused{false};
+std::atomic<bool> g_pipelineRefused{false}, g_recordsSaid{false};
 using CreateRootSignatureFn = HRESULT(STDMETHODCALLTYPE*)(void*, UINT, const void*, SIZE_T, REFIID, void**);
 using ResetFn = HRESULT(STDMETHODCALLTYPE*)(void*, void*, void*);
 using SetRootSignatureFn = void(STDMETHODCALLTYPE*)(void*, void*);
@@ -272,24 +273,29 @@ int TakeMarksOff(D3D12_SHADER_BYTECODE& shader, std::vector<std::uint8_t>& copy)
 
 // The Christmas lobby's shaders mark about 91 lookups each as non-uniform, which an AMD driver turns into loops
 // (core/shader_uniform.h). They are created without the marks that say nothing; the game's own shaders have none.
+// Two of them also read lighting records of the wrong size (core/shader_records.h), which is put right first.
 // D3D12 copies the shaders, so the copies only live for the call. Loading threads, a few hundred calls a level.
 HRESULT STDMETHODCALLTYPE CreatePipelineDetour(void* device, const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc, REFIID riid, void** out) {
   if (desc != nullptr) {
     try {
       D3D12_GRAPHICS_PIPELINE_STATE_DESC changed = *desc;
       std::vector<std::uint8_t> vs, ps;
+      const std::vector<std::uint8_t> records = WithGameRecords(changed.PS.pShaderBytecode, changed.PS.BytecodeLength);
+      if (!records.empty()) changed.PS.pShaderBytecode = records.data();
       const int marks = TakeMarksOff(changed.VS, vs) + TakeMarksOff(changed.PS, ps);
-      if (marks > 0) {
+      if (marks > 0 || !records.empty()) {
         changed.CachedPSO = {};  // made from the shaders as they were
         const HRESULT hr = g_createPipeline(device, &changed, riid, out);
         if (SUCCEEDED(hr)) {
+          if (!records.empty() && !g_recordsSaid.exchange(true))
+            evr::Log(evr::LogLevel::Info, "[EVR.GPU] a snowball shader reads lighting records of the game's size");
           const int total = g_marksOff += marks, pipelines = ++g_pipelinesChanged;
           if (pipelines == 1 || pipelines % 100 == 0)
             evr::Log(evr::LogLevel::Info, "[EVR.GPU] needless non-uniform lookups taken out of shaders: %d in %d pipelines so far", total, pipelines);
           return hr;
         }
         if (!g_pipelineRefused.exchange(true))
-          evr::Log(evr::LogLevel::Warning, "[EVR.GPU] a shader without its non-uniform marks was refused (0x%08lx): used as it was",
+          evr::Log(evr::LogLevel::Warning, "[EVR.GPU] a changed shader was refused (0x%08lx): used as it was",
                    static_cast<unsigned long>(hr));
       }
     } catch (const std::exception&) {  // out of memory: the shaders as they are
@@ -342,7 +348,7 @@ HRESULT WINAPI CreateDeviceDetour(IUnknown* adapter, int level, REFIID riid, voi
       evr::Hook((*reinterpret_cast<void***>(device))[kCreateRootSignatureSlot], reinterpret_cast<void*>(&CreateRootSignatureDetour),
                 reinterpret_cast<void**>(&g_createRootSignature), "CreateRootSignature (constant buffers)");
       evr::Hook((*reinterpret_cast<void***>(device))[kCreateGraphicsPipelineSlot], reinterpret_cast<void*>(&CreatePipelineDetour),
-                reinterpret_cast<void**>(&g_createPipeline), "CreateGraphicsPipelineState (non-uniform lookups)");
+                reinterpret_cast<void**>(&g_createPipeline), "CreateGraphicsPipelineState (shaders)");
       evr::Hook((*reinterpret_cast<void***>(device))[kCreateCommandListSlot], reinterpret_cast<void*>(&CreateListDetour),
                 reinterpret_cast<void**>(&g_createList), "CreateCommandList (empty draws)");
     }
