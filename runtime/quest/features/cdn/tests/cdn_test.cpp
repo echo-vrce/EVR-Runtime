@@ -290,23 +290,30 @@ void RemoveCombat() {
     Work(s, 1);
     EXPECT(BeginStart(s) && StartOf(s).size() == 5);
     const std::string combat = LoadState(s.dir).wanted.at("quest/dev/content-combat.zip");
-    const auto listed = [&] {
+    const auto line = [&] {
         for (const Listed& l : LoadState(s.dir).inUse)
-            if (l.sha256 == combat) return true;
-        return false;
+            if (l.sha256 == combat) return l.effects ? 1 : 2;
+        return 0;
     };
+    const auto listed = [&] { return line() == 2; };
     EXPECT(listed());
     SetWanted("combat", false);
     StartIsGood(s);  // UseContent does these two
-    EXPECT(!listed() && LoadState(s.dir).inUse.size() == 2);  // the loader leaves its scripts and libraries out
+    EXPECT(line() == 1 && LoadState(s.dir).inUse.size() == 3);  // Christmas: its VrApi library alone, for the snow
+    EXPECT(evr::ReadFile(s.dir + "/cdn.json").find("\"libvrapi.so\"") != std::string::npos);
+    SetWanted("xmas", false);
+    StartIsGood(s);
+    EXPECT(line() == 0 && LoadState(s.dir).inUse.size() == 1);  // no Christmas lobby: nothing of it
+    SetWanted("xmas", true);
+    StartIsGood(s);
     EXPECT(BeginStart(s) && BeginStart(s));                   // the player's quit was no failed start
     StartIsGood(s);
     Work(s, 1);  // a download worker that started with other settings
     EXPECT(!listed());
     s.unwanted.insert("combat");  // the next start
     std::vector<Pack> packs = StartOf(s);
-    EXPECT(packs.size() == 4 && !listed() && IsDir(s.dir + "/packs/" + combat));
-    for (const Pack& p : packs) EXPECT(p.content != "combat");
+    EXPECT(packs.size() == 5 && line() == 1 && IsDir(s.dir + "/packs/" + combat));
+    for (const Pack& p : packs) EXPECT(p.effects == (p.content == "combat"));
     const int gets = Count(ServerLog("good"), "GET quest/dev/content-combat.zip");
     SetWanted("combat", true);
     StartIsGood(s);
@@ -506,6 +513,29 @@ void Content(const std::string& libs) {
     SetInUse(u);
     Refuse();
     EXPECT(text(set) == installed);
+    // The packs are ready but the runtime is not: the game's first look at a manifest waits for it, nothing else does.
+    const auto ms = [&](const std::string& p, const std::string& want) {
+        const auto from = std::chrono::steady_clock::now();
+        EXPECT(text(p) == want);
+        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - from).count();
+    };
+    ResetRedirectForTests();
+    SetInUse(u);
+    ExpectSetup();
+    EXPECT(ms("/nonexistent", "none") < 100);
+    std::thread setup([] {
+        ::usleep(300000);
+        SetupDone();
+    });
+    EXPECT(ms(set, merged) > 250);
+    setup.join();
+    EXPECT(ms(set, merged) < 100);
+    ResetRedirectForTests();
+    SetInUse(u);
+    SetWaitForTests(100);
+    ExpectSetup();
+    EXPECT(ms(set, merged) >= 100 && ms(set, merged) < 100);  // never done: it goes on, and only once
+    SetupDone();
 }
 
 void Serve(const Registered& r, const std::string& in, std::string* out) {

@@ -485,3 +485,25 @@ fn private_copies_are_written_once_repaired_and_pruned() {
     assert_eq!(loose::prune_private(d.path(), &[loose::sha256_hex(b"two")].into()), 1);
     assert!(!a.exists() && b.exists() && d.path().join("libs/other").exists());
 }
+
+#[test]
+fn a_pack_listed_with_only_gives_nothing_else() {
+    let d = tempfile::tempdir().unwrap();
+    let files: [(&str, &[u8]); 3] =
+        [("lib/arm64-v8a/libvrapi.so", b"vr"), ("lib/arm64-v8a/lib0123456789abcdef.so", b"script"), ("afk/a.on", b"")];
+    let (sha, j) = pack(d.path(), 'a', &files);
+    let search = |only: Option<serde_json::Value>| {
+        let mut one = serde_json::json!({"sha256": sha, "pack_json_sha256": j});
+        if let Some(o) = only {
+            one["only"] = o;
+        }
+        loose::Search { loose: None, packs: use_packs(d.path(), serde_json::json!([one])) }
+    };
+    let s = search(None);
+    assert!(s.library("libvrapi.so").is_some() && s.library("lib0123456789abcdef.so").is_some() && s.file("afk/a.on").is_some());
+    let s = search(Some(serde_json::json!(["libvrapi.so"])));
+    assert_eq!(s.library("libvrapi.so").unwrap().0, b"vr");
+    assert!(s.library("lib0123456789abcdef.so").is_none() && s.file("afk/a.on").is_none());
+    assert_eq!(s.library_hashes().len(), 1);
+    assert!(search(Some(serde_json::json!(7))).library("libvrapi.so").is_none());
+}

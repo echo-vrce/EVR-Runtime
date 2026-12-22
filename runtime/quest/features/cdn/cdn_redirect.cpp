@@ -33,6 +33,7 @@ std::condition_variable g_changed;
 std::atomic<int> g_state{kPending};
 InUse g_use;  // written once, before kReady; read without the lock after it
 std::atomic<unsigned> g_waitMs{8000};
+std::atomic<bool> g_settingUp{false};  // ExpectSetup .. SetupDone
 std::atomic<unsigned long long> g_served{0};
 std::atomic<bool> g_manifest{false};
 std::atomic<const char*> g_empty{nullptr};  // ServeEmpty
@@ -57,6 +58,20 @@ const InUse* Table() {
         }
     }
     return g_state.load(std::memory_order_acquire) == kReady ? &g_use : nullptr;
+}
+
+/// Holds the game's first look at its data until our setup is done (cdn_redirect.h ExpectSetup).
+void WaitForSetup(const char* path) {
+    if (!g_settingUp.load(std::memory_order_acquire) || path == nullptr || std::strstr(path, "rad15") == nullptr ||
+        std::strstr(path, "/manifests/") == nullptr)
+        return;
+    const auto from = std::chrono::steady_clock::now();
+    std::unique_lock<std::mutex> lock(g_mutex);
+    const bool done = g_changed.wait_for(lock, std::chrono::milliseconds(g_waitMs.load()), [] { return !g_settingUp.load(); });
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - from).count();
+    if (g_settingUp.exchange(false)) g_changed.notify_all();
+    Log(done ? LogLevel::Info : LogLevel::Warning, "[EVR.CDN] the game waited %lld ms for the runtime's setup%s",
+        static_cast<long long>(ms), done ? "" : ", which is not done: its menus may be the stock ones");
 }
 
 /// "manifests/48037dc70b0ecab2" of ".../_data/5932408047/rad15/android/manifests/48037dc70b0ecab2"; "" for any other.
@@ -105,6 +120,8 @@ Real g_real[3];
 template <int M>
 struct Hooks {
     static int Open(const char* path, int flags, mode_t mode) {
+        // The game's own thread only: VrApi's library may ask while the linker is locked, which our setup needs.
+        if constexpr (M == 0) WaitForSetup(path);
         const std::string to = (flags & O_ACCMODE) == O_RDONLY && (flags & (O_CREAT | O_TRUNC)) == 0 ? Resolve(path) : std::string();
         void* f = g_real[M].open.load();
         const char* p = to.empty() ? path : to.c_str();
@@ -213,6 +230,14 @@ bool ServeSpeed(const std::string& folder) {
 
 bool HookGameOpens() { return Hook<0>("libr15.so"); }
 
+void ExpectSetup() { g_settingUp.store(true, std::memory_order_release); }
+
+void SetupDone() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_settingUp.store(false, std::memory_order_release);
+    g_changed.notify_all();
+}
+
 int HookRuntimeOpens() {
     static std::mutex mutex;
     static std::vector<std::string> done;  // paths, at most 2: the slots before are kept per module
@@ -250,6 +275,7 @@ void ResetRedirectForTests() {
     g_served = 0;
     g_manifest = false;
     g_waitMs = 8000;
+    g_settingUp = false;
     g_empty = nullptr;
     g_speed = false;
     g_boost.clear();

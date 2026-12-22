@@ -48,7 +48,8 @@ Settings ReadSettings(const std::string& root, const std::string& dataDir);
 /// this runtime runs: the content packs whose files it may hand out, highest priority first.
 struct Listed {
     std::string sha256, packJson;  // the folder below packs/, and the sha256 of its pack.json
-    bool operator==(const Listed& o) const { return sha256 == o.sha256 && packJson == o.packJson; }
+    bool effects = false;          // Pack::effects: of its libraries only libvrapi.so ("only" in cdn.json)
+    bool operator==(const Listed& o) const { return sha256 == o.sha256 && packJson == o.packJson && effects == o.effects; }
 };
 
 struct State {
@@ -61,6 +62,10 @@ State LoadState(const std::string& dir);
 struct Pack {
     std::string path, sha256, dir;  // its CDN path, and its unpacked folder
     std::string content;            // the content pack's id; empty: a posters or cosmetics pack
+    // EchoCombat's pack while EchoCombat is removed, in the Christmas season: the lobby's snow. The Quest game draws no
+    // particles; EchoCombat's VrApi library does, with shaders of its pack. That library, its switches and what the pack
+    // adds stay; its scripts and all it changes of the game's own do not, and features/combat keeps it silent.
+    bool effects = false;
 };
 
 /// Counts this start; true: go on. False: the last two never reached the game's loop, so this one runs without packs (and

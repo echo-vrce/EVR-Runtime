@@ -157,5 +157,6 @@ extern "C" __attribute__((visibility("default"))) void EvrRuntimeVrapiReady() {
     cdn::HookVrapi();
     settingspage::HookVrapi();
     sharpmenu::HookVrapi();
+    game::LibraryReady();
     gameheap::LibraryReady();  // this comes once more after libr15.so, before the game's thread exists
 }

@@ -19,8 +19,11 @@ The Quest twin of `runtime/src/cdn/`, with the PC's own code for the manifest, t
 4. The Christmas pack is in the merged manifest but asleep: `features/maps` wakes it only for a server that hosts that lobby.
 5. `config.json` in the EVR folder: `"cdn": false`, `"cdn_channel"`, `"cdn_manifest"`, `"cdn_url"`, `"cdn_kbps"`.
 6. "Remove Combat" in the game's menu (`features/settingspage`) takes the combat pack out of "in_use" at once; it stays on disk.
+   While the Christmas pack is in use, its VrApi library, its switches and what it adds to the data stay (`Pack::effects`, "only" in
+   `cdn.json`): the Quest game draws no particles itself, so without them the Christmas lobby has no snow. None of the game's own
+   resources is replaced, no script is used, and `features/combat` stays silent. **Not seen on a headset yet.**
 
 ## Tests
 `tests/run_device.sh` runs `cdn_test.cpp` on a device or emulator against `standin_cdn.py`. The packs themselves are checked by
-`runtime/tools/quest_packs/verify.py`. Measured on an emulator 2026-12-22: 158 checks, 0 failed. **Not tested on a headset**: the
+`runtime/tools/quest_packs/verify.py`. Measured on an emulator 2026-12-22: 185 checks, 0 failed. **Not tested on a headset**: the
 real CDN, any pack in the running game, terminals, memory and frame rate.

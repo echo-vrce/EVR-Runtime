@@ -117,7 +117,8 @@ pub struct Pack {
 }
 
 impl Pack {
-    fn open(root: &Path, sha: &str, json_sha: Option<&str>) -> Result<Self, String> {
+    /// `only`: the libraries it may hand out, by name; nothing else of the pack then.
+    fn open(root: &Path, sha: &str, json_sha: Option<&str>, only: Option<&[&str]>) -> Result<Self, String> {
         if !is_sha256(sha) {
             return Err("bad pack name".into());
         }
@@ -133,7 +134,11 @@ impl Pack {
         if let Some(bad) = j.files.keys().find(|p| m::check_path(p).is_err()) {
             return Err(format!("unsafe path {bad:?}"));
         }
-        Ok(Self { sha256: sha.into(), dir, files: j.files })
+        let mut files = j.files;
+        if let Some(only) = only {
+            files.retain(|p, _| p.strip_prefix("lib/arm64-v8a/").is_some_and(|n| only.contains(&n)));
+        }
+        Ok(Self { sha256: sha.into(), dir, files })
     }
 
     fn read(&self, path: &str) -> Option<Vec<u8>> {
@@ -169,7 +174,9 @@ pub fn packs_in_use(root: &Path, notes: &mut Vec<String>) -> Vec<Pack> {
         if out.iter().any(|p| p.sha256 == sha) {
             continue;
         }
-        match Pack::open(root, sha, want) {
+        // Anything but a list there means none of its files.
+        let only = e.get("only").map(|o| o.as_array().into_iter().flatten().filter_map(|n| n.as_str()).collect::<Vec<_>>());
+        match Pack::open(root, sha, want, only.as_deref()) {
             Ok(p) => out.push(p),
             Err(e) => notes.push(format!("pack {:.12} not used: {e}", sha.escape_debug().to_string())),
         }

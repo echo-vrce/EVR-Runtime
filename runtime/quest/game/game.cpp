@@ -451,15 +451,36 @@ constexpr Fn kDetours[kPinCount] = {DAddPackage,
 
 bool FileExists(const std::string& p) { return access(p.c_str(), F_OK) == 0; }
 
-void Work(const std::string& root) {
+std::string g_root;  // written by Start, before the loader calls LibraryReady
+std::atomic<bool> g_opensTaken{false}, g_opensIn{false};
+bool g_setUp = false;  // Work's thread only
+
+/// libr15's file and script opens, once. The second caller waits a moment for the first, never for long: the loader's
+/// thread may hold the linker's lock.
+void HookOpens() {
+    if (g_opensTaken.exchange(true)) {
+        for (int k = 0; k < 250 && !g_opensIn.load(); ++k) usleep(2000);
+        return;
+    }
+    evr::quest::cdn::HookGame();  // first: the game opens its data at once (nothing without evr-on-cdn)
+    evr::quest::scriptpatches::Install(g_root);
+    evr::quest::scripts::HookGame();  // before the game loads its first script
+    g_opensIn.store(true);
+}
+
+/// The game may read its data: on every way out of Work.
+struct SetupEnds {
+    ~SetupEnds() { evr::quest::cdn::SetupDone(); }
+};
+
+void SetUp(const std::string& root) {
+    const SetupEnds ends;
     // M2: libr15 is not linked yet when the loader's constructor runs; poll every 2 ms (60 s at most).
     module::Module m;
     bool have = false;
     for (int k = 0; k < 30000 && !(have = module::Find("libr15.so", &m)); ++k) usleep(2000);
     if (!have) return log::Log("libr15.so did not load within 60 s; installing nothing");
-    evr::quest::scriptpatches::Install(root);
-    evr::quest::scripts::HookGame();  // before the game loads its first script
-    evr::quest::cdn::HookGame();  // first: the game opens its data at once (nothing without evr-on-cdn)
+    HookOpens();
     module::Identity id;
     std::string why;
     if (!module::Identify(m, &id, &why))
@@ -625,14 +646,26 @@ void Work(const std::string& root) {
     // one line and OnFrame returns at once.
     evr::quest::station::Install(root);
     if (crash::Installed()) crash::RefreshModules();  // libr15 is mapped now: a crash line names it (no log line)
-    SampleRates();
+    g_setUp = true;
+}
+
+void Work(const std::string& root) {
+    SetUp(root);
+    if (g_setUp) SampleRates();
 }
 
 }  // namespace
 
 void Start(const std::string& root) {
+    g_root = root;
+    evr::quest::cdn::ExpectSetup();
     evr::quest::cdn::Start(root);
     std::thread([root] { Work(root); }).detach();
+}
+
+void LibraryReady() {
+    module::Module m;
+    if (!g_opensIn.load() && module::Find("libr15.so", &m)) HookOpens();  // or waits for the thread that is at it
 }
 
 }  // namespace evr::quest::game

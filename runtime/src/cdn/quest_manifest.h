@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -169,6 +170,30 @@ inline bool LayOver(Layered* base, const Bytes& manifest, const std::map<std::ui
   }
   base->added += r.added;
   base->replaced += r.replaced;
+  return true;
+}
+
+/// Takes out of `pack` every resource that `base` (repacked) has already: laid over it, the pack then only adds. False:
+/// not a manifest.
+inline bool KeepOnlyNew(const Bytes& base, Bytes* pack) {
+  using namespace quest_manifest_detail;
+  evr_combat::RawManifest b, p;
+  if (!evr_combat::ReadRawManifest(base, &b) || !evr_combat::ReadRawManifest(*pack, &p)) return false;
+  std::set<std::pair<std::uint64_t, std::uint64_t>> has;
+  const auto key = [](const std::uint8_t* r) { return std::make_pair(Get<std::uint64_t>(r), Get<std::uint64_t>(r + 8)); };
+  for (std::size_t i = 0; i < b.resources; ++i) has.insert(key(b.res + 32 * i));
+  Bytes res, info;
+  for (std::size_t i = 0; i < p.resources; ++i) {
+    if (has.count(key(p.res + 32 * i)) != 0) continue;
+    res.insert(res.end(), p.res + 32 * i, p.res + 32 * i + 32);
+    info.insert(info.end(), p.info + 40 * i, p.info + 40 * i + 40);
+  }
+  Bytes out(pack->begin(), pack->begin() + 0xC0);
+  out.insert(out.end(), res.begin(), res.end());
+  out.insert(out.end(), info.begin(), info.end());
+  out.insert(out.end(), p.blk, p.blk + 16 * p.blocks);
+  PutCounts(&out, res.size() / 32, p.blocks);
+  *pack = std::move(out);
   return true;
 }
 

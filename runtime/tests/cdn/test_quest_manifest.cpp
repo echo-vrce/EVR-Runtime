@@ -116,6 +116,27 @@ TEST(QuestManifest, TwoSetsOverOneManifestAndTheSecondWins) {
   EXPECT_EQ(30u, size);
 }
 
+TEST(QuestManifest, KeepOnlyNewLeavesTheGamesOwnAlone) {
+  Layered base;
+  ASSERT_TRUE(StartFrom(Stock(), &base));
+  Bytes combat = Quest(2, {{1, 1, 0, 0xA1}, {1, 5, 3, 0xB1}, {2, 7, 1, 0xA3}, {3, 3, 4, 0xB2}},
+                       {{0, 0, 10, 100}, {0, 10, 11, 101}, {0, 21, 777, 0}, {1, 0, 20, 200}, {1, 20, 21, 201}, {1, 41, 0, 0}});
+  ASSERT_TRUE(KeepOnlyNew(base.repacked, &combat));
+  std::string why;
+  ASSERT_TRUE(LayOver(&base, combat, {{1, "combat_1"}}, &why)) << why;
+  EXPECT_EQ(1u, base.added);
+  EXPECT_EQ(0u, base.replaced);
+  Bytes m;
+  ASSERT_TRUE(ToQuest(base.repacked, base.ends, &m));
+  Seen seen = Read(m);
+  const Seen stock = Read(Stock());
+  for (const auto& [key, v] : stock) EXPECT_EQ(v, seen.at(key));
+  EXPECT_EQ(stock.size() + 1, seen.size());
+  EXPECT_EQ(1u, Get<std::uint32_t>(reinterpret_cast<const std::uint8_t*>(seen.at({3, 3}).data())));
+  Bytes junk(400, 7);
+  EXPECT_FALSE(KeepOnlyNew(base.repacked, &junk));
+}
+
 TEST(QuestManifest, RefusesWhatItCannotRead) {
   Layered base;
   std::string why;

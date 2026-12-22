@@ -31,6 +31,11 @@ bool ServeSpeed(const std::string& folder);
 
 /// Swaps the slots of libr15.so. False when its open is not swapped. Logs one line.
 bool HookGameOpens();
+/// Between these two, libr15's first open of a manifest waits (8 s at most). Everything that changes the menu, not only
+/// the packs, must be in place before the game loads a level: without EchoCombat's library, which spends 0.6 s of its
+/// own, the game was sometimes first and kept its stock menu for the whole run (2026-12-22, "Remove Combat").
+void ExpectSetup();
+void SetupDone();
 /// The same for every libvrapi.so in the process (the APK's may only pass calls on to another one). Those already
 /// done are left alone. How many are done.
 int HookRuntimeOpens();
