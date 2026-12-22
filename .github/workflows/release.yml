@@ -8,7 +8,7 @@ name: release
 # A beta manifest is signed for channel "beta", so a stable loader refuses it, and the other way round.
 # Every release is for PC and Quest together, with the one version number of Cargo.toml: also when only one of them
 # changed, both are built and get the new number. If either half is missing, fails or has another number, nothing is
-# published. Secrets, of the REPOSITORY (quest/README.md, Release): EVR_QUEST_HTTP_KEY, QUEST_BYTE_TABLE.
+# published. Secrets, of the REPOSITORY (quest/README.md, Release): QUEST_BYTE_TABLE, and optionally EVR_QUEST_HTTP_KEY.
 # Build from source, then wait on the channel's environment (`release` for Main, `beta` for DevTest; set required
 # reviewers on them in GitHub) before the signing key (secret EVR_SIGNING_KEY) is exposed.
 on:
@@ -75,9 +75,8 @@ jobs:
           QUEST_BYTE_TABLE: ${{ secrets.QUEST_BYTE_TABLE }}
         run: |
           ok=1
-          for n in EVR_QUEST_HTTP_KEY QUEST_BYTE_TABLE; do
-            [ -n "${!n}" ] || { echo "::error::repository secret $n is not set (quest/README.md, Release)"; ok=0; }
-          done
+          [ -n "$QUEST_BYTE_TABLE" ] || { echo "::error::repository secret QUEST_BYTE_TABLE is not set (quest/README.md, Release)"; ok=0; }
+          [ -n "$EVR_QUEST_HTTP_KEY" ] || echo "::warning::repository secret EVR_QUEST_HTTP_KEY is not set: this Quest build offers no website sign-in code, only Discord /link"
           python3 -I quest/kit/test_release.py
           [ $ok = 1 ]
       - name: Tools

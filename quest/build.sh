@@ -5,7 +5,7 @@
 # cargo-ndk, CMake, Ninja, Python 3, git. Works on Linux and in Git Bash.
 #   ANDROID_NDK_HOME=<ndk> quest/build.sh
 #   EVR_RELEASE_BUILD=1      release loader: no DEV key, no unsigned runtime drop
-#   EVR_QUEST_HTTP_KEY=...   the community server's HTTP key (never in git); a release build must have it
+#   EVR_QUEST_HTTP_KEY=...   the community server's HTTP key (never in git); optional: without it no website sign-in code
 #   OPENXR_SDK=<folder>      an OpenXR-SDK checkout; default: OPENXR_TAG from GitHub, once
 #   NINJA=<ninja>            when it is not on the PATH
 #   CARGO_TARGET_DIR, BUILD  where the compilers work (default target/, target/quest/build)
@@ -13,7 +13,7 @@ set -eu
 cd "$(dirname "$0")/.."
 : "${ANDROID_NDK_HOME:?set it to the Android NDK folder}"
 if [ "${EVR_RELEASE_BUILD:-}" = 1 ] && [ -z "${EVR_QUEST_HTTP_KEY:-}" ]; then
-    echo "::error::EVR_QUEST_HTTP_KEY is not set: new Quest players could not sign in by code"; exit 1
+    echo "EVR_QUEST_HTTP_KEY is not set: this build offers no website sign-in code, only the server's own (Discord /link)" >&2
 fi
 OPENXR_TAG=release-1.1.63
 OUT=${OUT:-target/quest/lib}

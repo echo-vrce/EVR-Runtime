@@ -335,7 +335,7 @@ std::string LinkPage(const std::string& serverText, const std::string& webCode, 
         return s + "\nthen restart Echo VR";
     }
     if (!discord.empty()) return "SIGN IN TO PLAY\nIn the EchoVRCE Discord use   /link " + discord + "\nthen restart Echo VR";
-    return "THIS ACCOUNT HAS A PASSWORD\nThe sign-in code could not be fetched\nCheck the internet connection, then restart Echo VR";
+    return "THIS ACCOUNT HAS A PASSWORD\nNo website sign-in code right now. Try again later, or put\nyour Discord ID and password in config.json,\nthen restart Echo VR";
 }
 
 bool IsLoginRequest(const std::string& r) {

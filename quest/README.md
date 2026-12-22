@@ -30,7 +30,7 @@ Needs Rust with the `aarch64-linux-android` target, cargo-ndk 4.1.2, NDK 30.0.16
     EVR_RELEASE_BUILD=1 EVR_QUEST_HTTP_KEY=... quest/build.sh   # as players get it
 
 A local build also loads an unsigned `<EVR folder>/evr-runtime.so` (adb push), a release build never does.
-`EVR_QUEST_HTTP_KEY` is the community server's HTTP key for the sign-in code. It is never in git.
+`EVR_QUEST_HTTP_KEY` is the community server's HTTP key for the website sign-in code. Optional; never in git.
 
 ## Kit
 
@@ -54,7 +54,7 @@ secrets: the Quest job runs outside the `release`/`beta` environments):
 
 | Setting | What |
 |---|---|
-| secret `EVR_QUEST_HTTP_KEY` | the community server's HTTP key: without it a new player could not sign in by code |
+| secret `EVR_QUEST_HTTP_KEY` | optional: the community server's HTTP key. Without it a new player gets no website code, only the server's own (Discord `/link`); an account with a password then needs its login in `config.json`; the release says so in a warning |
 | secret `QUEST_BYTE_TABLE` | the text of `table.json` made from the original store APK (about 17 KB, the limit is 48) |
 | secret `EVR_SIGNING_KEY` | as before, on the two environments; must be the key pinned as `RELEASE` in `keys/pinned.txt` |
 

@@ -244,6 +244,7 @@ TEST(LoginPage, TellsThePlayerWhatToDo) {
     EXPECT_NE(both.find("echovrce.com/device and enter   ACDE"), std::string::npos);
     EXPECT_NE(both.find("/link WXYZ"), std::string::npos);
     EXPECT_NE(LinkPage(kNotLinked, "", false).find("/link WXYZ"), std::string::npos);
+    EXPECT_EQ(LinkPage(kNotLinked, "", false).find("echovrce.com/device"), std::string::npos);  // a build without the server key
     EXPECT_NE(LinkPage(kNotLinked, "", true).find("Restart"), std::string::npos);
     const std::string pw = "name/OVR-ORG-1\n session authentication failed:\naccount requires password\nauthentication";
     EXPECT_TRUE(NeedsWebSignIn(pw));
