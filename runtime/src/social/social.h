@@ -4,11 +4,12 @@
 // sends (the loginservice_host of the game's _local\config.json). The REST base is that file's apiservice_host. The
 // password is read, sent to that endpoint and nothing else; it is never logged.
 //
-// The roster is fetched by a worker (GET /v2/friend, mutual friends only) and adopted on the game-loop thread, so the
-// pointers a Roster hands out stay valid until the next Adopt on that thread.
+// The roster is fetched by a worker (GET /v2/friend, mutual friends only) and put in use on the game-loop thread
+// (roster_cell.h). Clicks and the party calls read it from other threads too, so Friends() hands out a list to hold.
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -39,11 +40,12 @@ class Roster {
 /// Starts the roster worker (fetches now, then every 20 s and when RefreshSoon is called).
 void Start();
 
-/// Game-loop thread: takes the newest fetched roster. Call once per frame before reading Friends().
+/// Game-loop thread: takes the newest fetched roster. Call once per frame.
 void Adopt();
 
-/// The roster the game-loop thread reads.
-const Roster& Friends();
+/// Any thread: the roster in use, never null. It does not change and lives as long as it is held: keep the pointer in a
+/// variable while using a name or a Friend from it, and take what belongs together from one Friends().
+std::shared_ptr<const Roster> Friends();
 
 /// Any thread: drops a friend at the next Adopt (after an unfriend) and fetches again.
 void Remove(std::uint64_t id);

@@ -69,12 +69,12 @@ constexpr std::uint64_t kHomePage = 0x05ce113632359ce3;
 constexpr std::uint64_t kCardClicked = evr::Symbol64("evt_card_clicked");
 constexpr std::uint64_t kPlayElement = 0x35ec861316abbb34;
 constexpr std::uint64_t kSendLocalVA = 0x14050FB60;
-std::uint64_t g_menuSpace = 0;              // game-loop thread
+std::atomic<std::uint64_t> g_menuSpace{0};  // from the event listener (any thread)
 std::uint8_t g_stagedGuid[16] = {};         // game-loop thread
 int g_stageCheckFrames = 0;                 // game-loop thread: frames until the fallback begin
 
 bool SendPlay() {
-  const std::uint64_t space = g_menuSpace;
+  const std::uint64_t space = g_menuSpace.load();
   const int index = space ? evr::ActorIndex(space, kHomePage) : -1;
   void* send = evr::ResolveVA(kSendLocalVA);
   if (index < 0 || send == nullptr || !evr::IsReadable(reinterpret_cast<void*>(space + 0x58), 8)) return false;
@@ -249,7 +249,7 @@ void ShowCode() {
 
 // After CLOSE on the share page the summary page comes back and writes <notset> again: write the code for a while.
 void OnEvent(std::uint64_t space, std::uint64_t event) {
-  if (evr::EventSender(space, event) == kHomePage) g_menuSpace = space;
+  if (evr::EventSender(space, event) == kHomePage) g_menuSpace.store(space);
   std::uint64_t symbol = 0;
   std::memcpy(&symbol, reinterpret_cast<const void*>(event + evr::event_layout::kSymbolOffset), 8);
   if (symbol == kCloseLink) g_repostFrames.store(90);

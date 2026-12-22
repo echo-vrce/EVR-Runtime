@@ -24,6 +24,7 @@
 #include "log/log.h"
 #include "game/switches.h"
 #include "platform/platform.h"
+#include "social/roster_cell.h"
 #include "social/social.h"
 
 namespace evr::quest::friends {
@@ -150,8 +151,7 @@ struct State {
     std::condition_variable wake;
     bool wakeSoon = false;
     std::atomic<bool> started{false};
-    std::shared_ptr<evr_social::Roster> fetched;
-    std::vector<uint64_t> removals;
+    evr_social::RosterCell roster;  // has its own lock
     std::string base;  // "" = no address: no request
     std::function<std::string()> token;
     std::function<std::string()> baseSource;  // features/social ServiceBase (lane B14), used when kAddressFile is absent
@@ -161,10 +161,6 @@ struct State {
 State& S() {
     static State* s = new State;
     return *s;
-}
-evr_social::Roster& Current() {  // game-loop thread only
-    static evr_social::Roster* r = new evr_social::Roster;
-    return *r;
 }
 
 evr::HttpReply QuestHttp(const char* method, const std::string& url, const std::string& bearer,
@@ -189,7 +185,7 @@ void Worker() {
         }
         State& s = S();
         std::unique_lock<std::mutex> lock(s.mutex);
-        if (r.status == FetchStatus::kOk) s.fetched = std::move(roster);
+        if (r.status == FetchStatus::kOk) s.roster.Fetched(std::move(roster));
         s.wake.wait_for(lock, std::chrono::milliseconds(kRosterEveryMs), [&] { return s.wakeSoon; });
         s.wakeSoon = false;
     }
@@ -260,32 +256,12 @@ void Start() {
     std::thread(evr::quest::friends::Worker).detach();
 }
 
-void Adopt() {
-    auto& s = S();
-    std::shared_ptr<Roster> next;
-    std::vector<std::uint64_t> removals;
-    {
-        std::lock_guard<std::mutex> lock(s.mutex);
-        next = std::move(s.fetched);
-        removals.swap(s.removals);
-    }
-    Roster& cur = evr::quest::friends::Current();
-    if (next) cur.friends_ = std::move(next->friends_);
-    for (const std::uint64_t id : removals) {
-        std::vector<Friend> kept;
-        for (Friend& f : cur.friends_)
-            if (f.id != id) kept.push_back(std::move(f));
-        cur.friends_ = std::move(kept);
-    }
-}
+void Adopt() { S().roster.Adopt(); }
 
-const Roster& Friends() { return evr::quest::friends::Current(); }
+std::shared_ptr<const Roster> Friends() { return S().roster.Get(); }
 
 void Remove(std::uint64_t id) {
-    {
-        std::lock_guard<std::mutex> lock(S().mutex);
-        S().removals.push_back(id);
-    }
+    S().roster.Remove(id);
     RefreshSoon();
 }
 

@@ -111,7 +111,7 @@ namespace evr::quest::uitext {
 CanvasRef FindCanvas(std::uint64_t actor) { return actor == kPanelActor ? CanvasRef{g_shownCanvas, 7} : CanvasRef{}; }
 }  // namespace evr::quest::uitext
 namespace evr_social {
-const Roster& Friends() { return g_roster; }
+std::shared_ptr<const Roster> Friends() { return std::make_shared<Roster>(g_roster); }
 std::string ServiceBase() { return ""; }
 std::string Token() { return ""; }
 void Remove(std::uint64_t) {}

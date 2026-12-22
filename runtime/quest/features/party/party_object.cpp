@@ -311,7 +311,8 @@ void S_SetJoinableInternal(void*, std::uint32_t joinable) {
 
 // `target`: a friend's id from the FriendId slot, or the account number of a player in the lobby who is no friend.
 void InviteFriend(std::uint64_t target) {
-    const evr_social::Friend* f = evr_social::Friends().Find(target);
+    const auto friends = evr_social::Friends();
+    const evr_social::Friend* f = friends->Find(target);
     std::lock_guard<std::mutex> lock(g_mutex);
     EnsureSelf();
     if (g_party.Self() == 0) {
@@ -461,22 +462,32 @@ void S_OpenFriendRequestUI(void*, std::uint32_t, std::uint64_t) {}
 void S_OpenInviteUITarget(void*, std::uint32_t, std::uint64_t target) { InviteFriend(target); }
 
 void S_RefreshFriends(void*) { evr_social::RefreshSoon(); }
-std::uint32_t S_FriendCount(void*) { return evr_social::Friends().Count(); }
-std::uint32_t S_FriendOnline(void*) { return evr_social::Friends().Online(); }
-std::uint32_t S_FriendOffline(void*) { return evr_social::Friends().Count() - evr_social::Friends().Online(); }
+std::uint32_t S_FriendCount(void*) { return evr_social::Friends()->Count(); }
+std::uint32_t S_FriendOnline(void*) { return evr_social::Friends()->Online(); }
+std::uint32_t S_FriendOffline(void*) {
+    const auto friends = evr_social::Friends();
+    return friends->Count() - friends->Online();
+}
 std::uint64_t S_FriendId(void*, std::uint32_t index) {  // Quest: in x0 (CNSISocial::FriendId is `mov x0, xzr`)
     std::uint64_t id = 0;
-    evr_social::Friends().IdAt(index, &id);
+    evr_social::Friends()->IdAt(index, &id);
     return id;
 }
-const char* S_FriendName(void*, std::uint32_t index) { return evr_social::Friends().NameAt(index); }
-std::uint32_t S_FriendStatus(void*, std::uint32_t index) { return evr_social::Friends().OnlineAt(index) ? 2U : 0U; }
+// The game may keep the pointer after the friend is gone.
+const char* S_FriendName(void*, std::uint32_t index) {
+    const auto friends = evr_social::Friends();
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return Intern(friends->NameAt(index));
+}
+std::uint32_t S_FriendStatus(void*, std::uint32_t index) { return evr_social::Friends()->OnlineAt(index) ? 2U : 0U; }
 const char* S_FriendStatusText(void*, std::uint32_t index) {
-    const evr_social::Roster& r = evr_social::Friends();
+    const auto friends = evr_social::Friends();
+    const evr_social::Roster& r = *friends;
     return index < r.Count() ? FriendStatusText(r.OnlineAt(index)) : "";
 }
 std::uint32_t S_FriendIsInvitable(void* self, std::uint32_t index) {
-    const evr_social::Roster& r = evr_social::Friends();
+    const auto friends = evr_social::Friends();
+    const evr_social::Roster& r = *friends;
     if (!r.OnlineAt(index) || index >= r.Count()) return 0;
     std::lock_guard<std::mutex> lock(g_mutex);
     return g_party.CanInvite(HostWantsJoinable(self)) ? 1U : 0U;

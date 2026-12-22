@@ -15,15 +15,15 @@ void Install();
 void Start();
 /// Game-loop thread, once per frame.
 void Frame();
-/// Game-loop thread: a component event the game has not handled yet; its symbol may be cleared.
+/// Any thread: a component event the game has not handled yet; its symbol may be cleared.
 void OnEvent(std::uint64_t space, std::uint64_t event);
 
-/// Game-loop thread: the game showed or hid element `id` of `canvas` (`asset`: its resource's asset id). From the
+/// Any thread: the game showed or hid element `id` of `canvas` (`asset`: its resource's asset id). From the
 /// canvas visibility hook (menu/regions_pc.cpp).
 void OnElementVisible(void* canvas, std::uint64_t asset, std::uint32_t id, int on);
 
-/// Where the platform can tell (Quest), also game-loop thread: the game made a canvas, so the button has its text before
-/// the pointer first touches it; and it freed one. Any thread: whether this feature cares about canvases of `asset`.
+/// Any thread, where the platform can tell (Quest): the game made a canvas, so the button has its text before
+/// the pointer first touches it; and it freed one. Whether this feature cares about canvases of `asset`.
 void OnCanvasCreated(void* canvas, std::uint64_t asset);
 void OnCanvasGone(void* canvas);
 bool Wants(std::uint64_t asset);

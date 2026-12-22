@@ -24,7 +24,8 @@ struct GpuGuard {
 /// 2: needless non-uniform lookups taken out of its shaders (core/shader_uniform.h).
 /// 3: constant buffers the game does not pass read as zeros (core/root_args.h).
 /// 4: two snowball shaders read lighting records of the game's size (core/shader_records.h).
-constexpr int kGpuFix = 4;
+/// 5: memory after the upload heaps, for a light without a shadow (core/gpu_memory.h).
+constexpr int kGpuFix = 5;
 
 /// What the installed lobby map is: changes whenever a new one is put in, and with kGpuFix.
 inline std::string LobbyMapKey(std::uint64_t size, std::uint64_t writeTime) {

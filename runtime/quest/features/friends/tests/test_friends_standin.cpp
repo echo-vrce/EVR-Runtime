@@ -196,12 +196,12 @@ TEST(FriendsStandIn, InstallGateEndToEnd) {
     EXPECT_EQ(s.Requests().size(), 0u) << "no token: no request";
     SetTokenSource([] { return std::string("test-token-2"); });
     evr_social::RefreshSoon();
-    for (int i = 0; i < 50 && evr_social::Friends().Count() == 0; ++i) {
+    for (int i = 0; i < 50 && evr_social::Friends()->Count() == 0; ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         OnFrame();
     }
-    ASSERT_EQ(evr_social::Friends().Count(), 2u);
-    EXPECT_STREQ(evr_social::Friends().NameAt(0), "Test Alpha");
+    ASSERT_EQ(evr_social::Friends()->Count(), 2u);
+    EXPECT_STREQ(evr_social::Friends()->NameAt(0), "Test Alpha");
     const auto seen = s.Requests();
     ASSERT_GE(seen.size(), 1u);
     EXPECT_EQ(seen[0].auth, "Bearer test-token-2");

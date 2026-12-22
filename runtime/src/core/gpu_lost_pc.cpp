@@ -11,9 +11,11 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <exception>
 #include <string>
 #include <vector>
 
+#include "core/gpu_memory.h"
 #include "core/gpu_report.h"
 #include "core/root_args.h"
 #include "core/shader_records.h"
@@ -55,7 +57,8 @@ constexpr int kSetAutoBreadcrumbsSlot = 3, kSetPageFaultSlot = 4;  // ID3D12Devi
 constexpr int kDredForcedOn = 2;                                   // D3D12_DRED_ENABLEMENT_FORCED_ON
 constexpr UINT kVendorAmd = 0x1002;
 constexpr int kCreateGraphicsPipelineSlot = 10, kCreateCommandListSlot = 12, kGetDeviceRemovedReasonSlot = 37;  // ID3D12Device
-constexpr int kCreateRootSignatureSlot = 16, kCreateCommittedResourceSlot = 27;                  // ID3D12Device
+constexpr int kCreateRootSignatureSlot = 16, kCreateCommittedResourceSlot = 27, kCreateHeapSlot = 28,
+              kCreatePlacedResourceSlot = 29;                                                   // ID3D12Device
 constexpr int kGetGpuAddressSlot = 11;                                                          // ID3D12Resource
 constexpr int kResetSlot = 10, kDrawIndexedInstancedSlot = 13, kSetGraphicsRootSignatureSlot = 30,
               kSetGraphicsRootConstantBufferSlot = 38;                                          // ID3D12GraphicsCommandList
@@ -83,6 +86,15 @@ CreateRootSignatureFn g_createRootSignature = nullptr;
 ResetFn g_reset = nullptr;
 SetRootSignatureFn g_setRootSignature = nullptr;
 RootSignatures g_signatures;
+using CreateHeapFn = HRESULT(STDMETHODCALLTYPE*)(void*, const D3D12_HEAP_DESC*, REFIID, void**);
+using CreateCommittedFn = HRESULT(STDMETHODCALLTYPE*)(void*, const D3D12_HEAP_PROPERTIES*, int, const D3D12_RESOURCE_DESC*, int,
+                                                      const void*, REFIID, void**);
+using CreatePlacedFn = HRESULT(STDMETHODCALLTYPE*)(void*, void*, UINT64, const D3D12_RESOURCE_DESC*, int, const void*, REFIID, void**);
+CreateHeapFn g_createHeap = nullptr;
+CreateCommittedFn g_createCommitted = nullptr;
+CreatePlacedFn g_createPlaced = nullptr;
+GpuMemory g_memory;
+std::atomic<bool> g_heapSaid{false}, g_heapEndSaid{false};
 std::atomic<UINT64> g_zeros{0};  // the GPU address of a buffer of zeros
 std::atomic<bool> g_zerosUsed{false};
 std::atomic<bool> g_drawHooked{false};
@@ -146,6 +158,7 @@ void ReportDred(void* device) {
   if (SUCCEEDED(Slot<HRESULT(STDMETHODCALLTYPE*)(void*, PageFaultOutput*)>(dred, kGetPageFaultSlot)(dred, &fault)) &&
       fault.va != 0) {
     evr::Log(evr::LogLevel::Warning, "[EVR.GPU] DRED: page fault at GPU address 0x%llx", static_cast<unsigned long long>(fault.va));
+    evr::Log(evr::LogLevel::Warning, "[EVR.GPU]   that is %s", g_memory.Around(fault.va).c_str());
     int shown = 0;
     for (const AllocationNode* a = fault.existing; a != nullptr && shown < 16; a = a->next, ++shown)
       evr::Log(evr::LogLevel::Warning, "[EVR.GPU]   there: %s (type %u)", Narrow(a->nameA, a->nameW).c_str(), a->type);
@@ -247,6 +260,53 @@ UINT64 MakeZeros(void* device) {
   return Slot<UINT64(STDMETHODCALLTYPE*)(void*)>(buffer, kGetGpuAddressSlot)(buffer);
 }
 
+// Upload heaps get spare memory at their end (core/gpu_memory.h). The game does not know it is there.
+HRESULT STDMETHODCALLTYPE CreateHeapDetour(void* device, const D3D12_HEAP_DESC* desc, REFIID riid, void** out) {
+  if (desc == nullptr) return g_createHeap(device, desc, riid, out);
+  D3D12_HEAP_DESC larger = *desc;
+  larger.SizeInBytes = HeapSize(static_cast<int>(desc->Properties.Type), desc->SizeInBytes);
+  HRESULT hr = g_createHeap(device, &larger, riid, out);
+  if (FAILED(hr) && larger.SizeInBytes != desc->SizeInBytes) {
+    evr::Log(evr::LogLevel::Warning, "[EVR.GPU] no spare memory after an upload heap (0x%08lx)", static_cast<unsigned long>(hr));
+    larger.SizeInBytes = desc->SizeInBytes;
+    hr = g_createHeap(device, &larger, riid, out);
+  }
+  if (FAILED(hr) || out == nullptr || *out == nullptr) return hr;
+  try {
+    g_memory.Heap(*out, static_cast<int>(desc->Properties.Type), desc->SizeInBytes);
+  } catch (const std::exception&) {  // out of memory: only the report of a page fault knows less
+  }
+  if (larger.SizeInBytes != desc->SizeInBytes && !g_heapSaid.exchange(true))
+    evr::Log(evr::LogLevel::Info, "[EVR.GPU] upload heaps get %llu MB of spare memory at their end",
+             static_cast<unsigned long long>(kUploadRoom / kMegabyte));
+  return hr;
+}
+
+/// A buffer the game made, for the report of a page fault.
+void Remember(const D3D12_RESOURCE_DESC* desc, void* resource, const void* heap, UINT64 offset) {
+  if (desc == nullptr || desc->Dimension != D3D12_RESOURCE_DIMENSION_BUFFER) return;
+  const UINT64 address = Slot<UINT64(STDMETHODCALLTYPE*)(void*)>(resource, kGetGpuAddressSlot)(resource);
+  try {
+    if (g_memory.Buffer(address, desc->Width, heap, offset) && !g_heapEndSaid.exchange(true))
+      evr::Log(evr::LogLevel::Info, "[EVR.GPU] constants near the end of an upload heap: the spare memory is needed from now on");
+  } catch (const std::exception&) {  // as above
+  }
+}
+
+HRESULT STDMETHODCALLTYPE CreateCommittedDetour(void* device, const D3D12_HEAP_PROPERTIES* heap, int flags, const D3D12_RESOURCE_DESC* desc,
+                                                int state, const void* clear, REFIID riid, void** out) {
+  const HRESULT hr = g_createCommitted(device, heap, flags, desc, state, clear, riid, out);
+  if (SUCCEEDED(hr) && out != nullptr && *out != nullptr) Remember(desc, *out, nullptr, 0);
+  return hr;
+}
+
+HRESULT STDMETHODCALLTYPE CreatePlacedDetour(void* device, void* heap, UINT64 offset, const D3D12_RESOURCE_DESC* desc, int state,
+                                             const void* clear, REFIID riid, void** out) {
+  const HRESULT hr = g_createPlaced(device, heap, offset, desc, state, clear, riid, out);
+  if (SUCCEEDED(hr) && out != nullptr && *out != nullptr) Remember(desc, *out, heap, offset);
+  return hr;
+}
+
 // The list calls are hooked where the game's first direct command list has them.
 HRESULT STDMETHODCALLTYPE CreateListDetour(void* device, UINT node, int type, void* allocator, void* state, REFIID riid, void** out) {
   const HRESULT hr = g_createList(device, node, type, allocator, state, riid, out);
@@ -345,6 +405,12 @@ HRESULT WINAPI CreateDeviceDetour(IUnknown* adapter, int level, REFIID riid, voi
               "graphics device lost report");
     if (OnThisCard(AdapterVendor(adapter))) {
       g_zeros = MakeZeros(device);
+      evr::Hook((*reinterpret_cast<void***>(device))[kCreateHeapSlot], reinterpret_cast<void*>(&CreateHeapDetour),
+                reinterpret_cast<void**>(&g_createHeap), "CreateHeap (spare memory)");
+      evr::Hook((*reinterpret_cast<void***>(device))[kCreateCommittedResourceSlot], reinterpret_cast<void*>(&CreateCommittedDetour),
+                reinterpret_cast<void**>(&g_createCommitted), "CreateCommittedResource (page fault report)");
+      evr::Hook((*reinterpret_cast<void***>(device))[kCreatePlacedResourceSlot], reinterpret_cast<void*>(&CreatePlacedDetour),
+                reinterpret_cast<void**>(&g_createPlaced), "CreatePlacedResource (page fault report)");
       evr::Hook((*reinterpret_cast<void***>(device))[kCreateRootSignatureSlot], reinterpret_cast<void*>(&CreateRootSignatureDetour),
                 reinterpret_cast<void**>(&g_createRootSignature), "CreateRootSignature (constant buffers)");
       evr::Hook((*reinterpret_cast<void***>(device))[kCreateGraphicsPipelineSlot], reinterpret_cast<void*>(&CreatePipelineDetour),

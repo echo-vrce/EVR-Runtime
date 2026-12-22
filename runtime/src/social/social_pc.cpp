@@ -20,6 +20,7 @@
 
 #include "evr/core.h"
 #include "evr/symbol.h"
+#include "social/roster_cell.h"
 
 namespace evr_social {
 namespace {
@@ -122,19 +123,13 @@ struct RosterState {
   std::mutex mutex;
   std::condition_variable wake;
   bool wakeSoon = false;
-  std::shared_ptr<Roster> fetched;      // newest from the worker, not adopted yet
-  std::vector<std::uint64_t> removals;  // applied at Adopt
+  RosterCell roster;  // has its own lock
   std::atomic<bool> started{false};
 };
 
 RosterState& R() {
   static RosterState r;
   return r;
-}
-
-Roster& Current() {  // game-loop thread only
-  static Roster roster;
-  return roster;
 }
 
 std::string Lower(std::string s) {
@@ -188,8 +183,7 @@ void Worker() {
         Log(LogLevel::Info, "[EVR.SOCIAL] friends=%zu online=%u", roster->friends_.size(), roster->Online());
         lastCount = roster->friends_.size();
       }
-      std::lock_guard<std::mutex> lock(r.mutex);
-      r.fetched = std::move(roster);
+      r.roster.Fetched(std::move(roster));
     }
     std::unique_lock<std::mutex> lock(r.mutex);
     r.wake.wait_for(lock, std::chrono::milliseconds(kRosterEveryMs), [&] { return r.wakeSoon; });
@@ -247,30 +241,12 @@ void Start() {
   std::thread(Worker).detach();
 }
 
-void Adopt() {
-  RosterState& r = R();
-  std::shared_ptr<Roster> next;
-  std::vector<std::uint64_t> removals;
-  {
-    std::lock_guard<std::mutex> lock(r.mutex);
-    next = std::move(r.fetched);
-    removals.swap(r.removals);
-  }
-  Roster& cur = Current();
-  if (next) cur.friends_ = std::move(next->friends_);
-  for (const std::uint64_t id : removals) {
-    cur.friends_.erase(std::remove_if(cur.friends_.begin(), cur.friends_.end(), [id](const Friend& f) { return f.id == id; }),
-                       cur.friends_.end());
-  }
-}
+void Adopt() { R().roster.Adopt(); }
 
-const Roster& Friends() { return Current(); }
+std::shared_ptr<const Roster> Friends() { return R().roster.Get(); }
 
 void Remove(std::uint64_t id) {
-  {
-    std::lock_guard<std::mutex> lock(R().mutex);
-    R().removals.push_back(id);
-  }
+  R().roster.Remove(id);
   RefreshSoon();
 }
 

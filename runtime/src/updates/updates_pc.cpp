@@ -162,51 +162,63 @@ const Item kItems[] = {
 constexpr std::size_t kItemCount = sizeof(kItems) / sizeof(kItems[0]);
 
 // Game-loop thread only.
+std::string g_shown[kItemCount];
+bool g_autoOpened = false;
+
+// Shared with the event listener and the text filter, which the game calls from its worker threads too. Under g_mutex;
+// never held while the game or the loader is called: the events we send come back to the listener on the same thread.
+std::mutex g_mutex;
 up::Status g_status;
 bool g_haveStatus = false;
-std::string g_shown[kItemCount];
-up::Texts g_texts;          // what we show now (the text filter hands out its strings)
+up::Texts g_texts;          // what we show now
 std::uint64_t g_space = 0;  // the menu's space, from the card's own events
 int g_cardShown = -1;       // what we last told the game: -1 nothing yet
 int g_rewrite = 0;
 int g_poll = 0;
 int g_menuFrames = -1;      // frames since the menu first showed; -1 not yet
-bool g_autoOpened = false;
 bool g_bootOkSent = false;
 bool g_panelOpen = false;   // between the open event and a click that closes it
 
-void Act(up::Action a) {
+// g_mutex not held.
+void Act(up::Action a, const std::string& version) {
   if (a == up::Action::kNone) return;
   const char* what = a == up::Action::kStart ? "start" : a == up::Action::kSkip ? "skip" : "relaunch";
-  evr::Log(evr::LogLevel::Info, "[EVR.UPDATES] %s %s", what, g_status.version.c_str());
+  evr::Log(evr::LogLevel::Info, "[EVR.UPDATES] %s %s", what, version.c_str());
   // The loader's calls do file and network work; keep them off the game loop.
   std::thread([a] {
     const int r = a == up::Action::kStart ? g_loader.start() : a == up::Action::kSkip ? g_loader.skip()
                                                                                          : g_loader.relaunch();
     evr::Log(r == 0 ? evr::LogLevel::Info : evr::LogLevel::Warning, "[EVR.UPDATES] loader answered %d", r);
   }).detach();
+  std::lock_guard<std::mutex> lock(g_mutex);
   g_poll = 0;
 }
 
 // The relay's index in the menu space, for the open event's sender word.
-bool OpenPanel() {
-  const int relay = evr::ActorIndex(g_space, kOpenRelay);
-  if (relay < 0 || !evr::IsReadable(reinterpret_cast<const void*>(g_space + 0x58), 8)) return false;
+bool OpenPanel(std::uint64_t space) {
+  const int relay = evr::ActorIndex(space, kOpenRelay);
+  if (relay < 0 || !evr::IsReadable(reinterpret_cast<const void*>(space + 0x58), 8)) return false;
   std::uint64_t ev[5];
   ev[0] = kOpenPanel;
-  ev[1] = *reinterpret_cast<const std::uint64_t*>(g_space + 0x58);
+  ev[1] = *reinterpret_cast<const std::uint64_t*>(space + 0x58);
   ev[2] = evr::SenderWord(static_cast<std::uint16_t>(relay));
   ev[3] = kOpenKey;
   ev[4] = ~0ULL;
-  return evr::SendComponentEvent(g_space, ev);
+  return evr::SendComponentEvent(space, ev);
 }
 
 void Frame() {
   if (g_loader.status == nullptr) return;
-  if (--g_poll <= 0) {
-    g_poll = kPollFrames;
+  bool poll;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    poll = --g_poll <= 0;
+    if (poll) g_poll = kPollFrames;
+  }
+  if (poll) {
     up::Status s;
     if (ReadStatus(&s)) {
+      std::lock_guard<std::mutex> lock(g_mutex);
       if (!g_haveStatus || s.state != g_status.state)
         evr::Log(evr::LogLevel::Info, "[EVR.UPDATES] status %d version=%s skipped=%d relaunch=%d error=%s",
                  static_cast<int>(s.state), s.version.c_str(), s.skipped ? 1 : 0, s.relaunch ? 1 : 0, s.error.c_str());
@@ -214,40 +226,59 @@ void Frame() {
       g_haveStatus = true;
     }
   }
-  if (!g_haveStatus) return;
-  g_texts = up::Compose(g_status);
-  const up::Texts& t = g_texts;
-  const bool force = g_rewrite > 0;
-  if (force) --g_rewrite;
+  up::Status status;
+  up::Texts t;
+  std::uint64_t space = 0;
+  int cardShown = -1;
+  bool force = false, menuSettled = false;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_haveStatus) return;
+    g_texts = up::Compose(g_status);
+    status = g_status;
+    t = g_texts;
+    space = g_space;
+    cardShown = g_cardShown;
+    force = g_rewrite > 0;
+    if (force) --g_rewrite;
+    if (space != 0 && g_menuFrames >= 0 && g_menuFrames < kAutoOpenFrames) ++g_menuFrames;
+    menuSettled = g_menuFrames >= kAutoOpenFrames;
+  }
   for (std::size_t i = 0; i < kItemCount; ++i) {
     const std::string& text = t.*(kItems[i].field);
     if (!force && g_shown[i] == text) continue;
     if (evr::PostUiText(kItems[i].actor, kItems[i].id, text) == evr::UiTextResult::Queued) g_shown[i] = text;
   }
-  if (g_space == 0) return;
-  const int visible = up::CardVisible(g_status) ? 1 : 0;
-  if (visible != g_cardShown && evr::SetActorEnabled(g_space, kCard, visible != 0)) {
-    g_cardShown = visible;
+  if (space == 0) return;
+  const int visible = up::CardVisible(status) ? 1 : 0;
+  if (visible != cardShown && evr::SetActorEnabled(space, kCard, visible != 0)) {
+    {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      if (g_space == space) g_cardShown = visible;  // else a new menu: its card is still to be set
+    }
     evr::Log(evr::LogLevel::Info, "[EVR.UPDATES] card %s", visible ? "shown" : "hidden");
   }
-  if (g_menuFrames >= 0 && g_menuFrames < kAutoOpenFrames) ++g_menuFrames;
-  if (!g_autoOpened && g_menuFrames >= kAutoOpenFrames && g_status.state != up::State::kChecking) {
+  if (!g_autoOpened && menuSettled && status.state != up::State::kChecking) {
     g_autoOpened = true;
-    if (up::OpensByItself(g_status))
-      evr::Log(OpenPanel() ? evr::LogLevel::Info : evr::LogLevel::Warning, "[EVR.UPDATES] panel opened by itself");
+    if (up::OpensByItself(status))
+      evr::Log(OpenPanel(space) ? evr::LogLevel::Info : evr::LogLevel::Warning, "[EVR.UPDATES] panel opened by itself");
   }
 }
 
 // The game's own texts as it writes them: the pop-up's stock header, news and button labels become ours, and its
 // LEARN MORE tooltip ("Open the hyperlink") is blanked while our panel is open.
 const char* Filter(std::uint64_t item, const char* text) {
-  if (text == nullptr || !g_haveStatus || !up::CardVisible(g_status)) return nullptr;
-  if (g_panelOpen && std::strcmp(text, "Open the hyperlink") == 0) return "";
-  for (const Item& it : kItems) {
-    if (it.id != item || (it.whileOpen && !g_panelOpen)) continue;
-    if (std::strncmp(text, it.stock, std::strlen(it.stock)) == 0) return (g_texts.*(it.field)).c_str();
-  }
-  return nullptr;
+  if (text == nullptr) return nullptr;
+  const bool tooltip = std::strcmp(text, "Open the hyperlink") == 0;
+  const Item* found = nullptr;
+  for (const Item& it : kItems)
+    if (found == nullptr && it.id == item && std::strncmp(text, it.stock, std::strlen(it.stock)) == 0) found = &it;
+  if (!tooltip && found == nullptr) return nullptr;  // most texts: no lock
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!g_haveStatus || !up::CardVisible(g_status)) return nullptr;
+  if (tooltip && g_panelOpen) return "";
+  if (found == nullptr || (found->whileOpen && !g_panelOpen)) return nullptr;
+  return evr::KeepText(g_texts.*(found->field));
 }
 
 void Event(std::uint64_t space, std::uint64_t event) {
@@ -258,6 +289,7 @@ void Event(std::uint64_t space, std::uint64_t event) {
     evr::Log(evr::LogLevel::Info, "[EVR.UPDATES] panel opening words=%016llx %016llx %016llx %016llx %016llx",
              (unsigned long long)w[0], (unsigned long long)w[1], (unsigned long long)w[2], (unsigned long long)w[3],
              (unsigned long long)w[4]);
+    std::lock_guard<std::mutex> lock(g_mutex);
     g_rewrite = kRewriteFrames;
     g_poll = 0;
     g_panelOpen = true;
@@ -265,31 +297,43 @@ void Event(std::uint64_t space, std::uint64_t event) {
   }
   const std::uint64_t sender = evr::EventSender(space, event);
   if (sender == kCard) {
-    if (g_space != space) {
-      g_space = space;
-      g_cardShown = -1;
-      if (g_menuFrames < 0) g_menuFrames = 0;
+    bool booted = false;
+    {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      if (g_space != space) {
+        g_space = space;
+        g_cardShown = -1;
+        if (g_menuFrames < 0) g_menuFrames = 0;
+      }
+      booted = !g_bootOkSent && g_loader.bootOk != nullptr;
+      if (booted) g_bootOkSent = true;
     }
-    if (!g_bootOkSent && g_loader.bootOk != nullptr) {
-      g_bootOkSent = true;  // the main menu is up: this runtime version boots
+    if (booted) {  // the main menu is up: this runtime version boots
       evr::Log(evr::LogLevel::Info, "[EVR.UPDATES] main menu reached: boot ok -> %d", g_loader.bootOk());
     }
     return;
   }
-  if (sender != kPopup || !g_haveStatus) return;
   const std::uint64_t s = *symbol;
-  if (s == kLeftClicked) {
-    *symbol = kRightClicked;  // the stock LEARN MORE link never opens; the panel closes as on CONTINUE
-    g_panelOpen = false;
-    Act(up::OnLeft(g_status));
-  } else if (s == kRightClicked) {
-    if (!up::RightKeepsOpen(g_status)) {  // nothing to do: the game closes the panel
+  if (sender != kPopup || (s != kLeftClicked && s != kRightClicked)) return;
+  up::Action action = up::Action::kNone;
+  std::string version;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_haveStatus) return;
+    version = g_status.version;
+    if (s == kLeftClicked) {
+      *symbol = kRightClicked;  // the stock LEARN MORE link never opens; the panel closes as on CONTINUE
+      g_panelOpen = false;
+      action = up::OnLeft(g_status);
+    } else if (!up::RightKeepsOpen(g_status)) {  // nothing to do: the game closes the panel
       g_panelOpen = false;
       return;
+    } else {
+      *symbol = kSwallowed;
+      action = up::OnRight(g_status);
     }
-    *symbol = kSwallowed;
-    Act(up::OnRight(g_status));
   }
+  Act(action, version);
 }
 
 }  // namespace

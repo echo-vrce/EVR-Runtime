@@ -345,7 +345,8 @@ void Rewrite(std::uint64_t event, std::uint64_t symbol, const std::uint64_t* com
 }  // namespace
 
 bool OpenFromRowClick(std::uint32_t row, std::uint64_t event) {
-  const evr_social::Roster& roster = evr_social::Friends();
+  const auto friends = evr_social::Friends();
+  const evr_social::Roster& roster = *friends;
   std::uint64_t id = 0;
   if (!roster.IdAt(row, &id)) return false;
   const std::string name = roster.NameAt(row) != nullptr ? roster.NameAt(row) : "";
@@ -411,7 +412,8 @@ void OnPopupEvent(std::uint64_t event, std::uint64_t symbol) noexcept {
             static_cast<unsigned long long>(G().state.rosterId));
         return;
       }
-      const evr_social::Friend* f = evr_social::Friends().Find(G().state.rosterId);
+      const auto friends = evr_social::Friends();
+      const evr_social::Friend* f = friends->Find(G().state.rosterId);
       if (f == nullptr) return;
       G().state.leftLabel = "INVITING...";
       Compose();

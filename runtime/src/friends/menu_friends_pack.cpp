@@ -63,8 +63,8 @@ constexpr std::size_t kMaxLoggedKinds = 32;
 
 // Everything the panel keeps between frames. Select mode: INVITE FRIENDS turns the list into a checklist; a row click
 // ticks or unticks that friend (by account id, so a reordered roster keeps the ticks), and the button sends one invite to
-// each ticked friend. Written by the click handler, read by OnFrame; both run on the game-loop thread, the mutex keeps
-// that an assumption checked by nothing. A function-local static: the Quest sentinel may carry no dynamic initializer.
+// each ticked friend. Written by the click handler (any thread: events.h), read by OnFrame, under selectMutex; the shown
+// texts are the frame's alone. A function-local static: the Quest sentinel may carry no dynamic initializer.
 struct State {
   std::atomic<bool> added{false};
   std::array<std::string, kRows> shownNames;
@@ -130,7 +130,8 @@ std::uint64_t SenderOf(std::uint64_t space, std::uint64_t sender) {
 
 // Hands one party invite to a worker (it makes the party first; evr_social::InviteToParty logs the outcome); false when the friend is gone.
 bool InviteId(std::uint64_t id) {
-  const evr_social::Friend* f = evr_social::Friends().Find(id);
+  const auto friends = evr_social::Friends();
+  const evr_social::Friend* f = friends->Find(id);
   if (f == nullptr) return false;
   std::thread([userId = f->userId] { evr_party::InviteFriendToParty(userId); }).detach();
   return true;
@@ -162,7 +163,7 @@ void OnInviteClicked() {
 void OnRowClicked(std::uint32_t row, std::uint64_t event) {
   State& s = S();
   std::uint64_t id = 0;
-  if (!evr_social::Friends().IdAt(row, &id)) {
+  if (!evr_social::Friends()->IdAt(row, &id)) {
     Log(Level::Info, "[NEVR.MENU] friends panel click row=%u: no friend in that row", row);
     return;
   }
@@ -254,7 +255,8 @@ void OnFrame() {
   const bool dirty = s.textsDirty.exchange(false);
   if (!dirty && now - s.lastCheckMs < kCheckIntervalMs) return;
   s.lastCheckMs = now;
-  const evr_social::Roster& roster = evr_social::Friends();
+  const auto friends = evr_social::Friends();
+  const evr_social::Roster& roster = *friends;
   const std::uint32_t count = roster.Count();
   for (std::uint32_t row = 0; row < kRows; ++row) {
     const bool used = row < count;

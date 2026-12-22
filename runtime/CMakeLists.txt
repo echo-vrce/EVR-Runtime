@@ -57,7 +57,9 @@ add_executable(evr_tests
   tests/menu/test_region_labels.cpp
   tests/menu/test_guild_row.cpp
   tests/menu/test_config_list.cpp
+  tests/menu/test_config_switch.cpp src/menu/config_switch.cpp
   tests/menu/test_evr_settings.cpp
+  tests/social/test_roster_cell.cpp
   tests/party/test_party_rules.cpp
   tests/party/test_party_invite.cpp
   tests/content/test_content_sets.cpp
@@ -69,9 +71,17 @@ add_executable(evr_tests
   tests/core/test_shader_uniform.cpp
   tests/core/test_root_args.cpp
   tests/core/test_shader_records.cpp
+  tests/core/test_gpu_memory.cpp
+  tests/core/test_listener_threads.cpp src/cdn/cdn_terminal_pc.cpp src/updates/updates_pc.cpp
   tests/core/test_seh.cpp src/core/seh_pc.cpp)
 target_link_libraries(evr_tests PRIVATE evr_friends_logic GTest::gtest_main nlohmann_json::nlohmann_json zlibstatic)
 target_include_directories(evr_tests PRIVATE ${zlib_SOURCE_DIR} ${zlib_BINARY_DIR})
+# A stand-in for the loader, in a folder of its own: it has the name of a Windows DLL.
+add_library(evr_fake_loader SHARED tests/updates/fake_loader.cpp)
+set_target_properties(evr_fake_loader PROPERTIES PREFIX "" OUTPUT_NAME hid
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/fake_loader/$<0:>)
+add_dependencies(evr_tests evr_fake_loader)
+target_compile_definitions(evr_tests PRIVATE FAKE_LOADER_DIR="${CMAKE_BINARY_DIR}/fake_loader")
 add_test(NAME evr_tests COMMAND evr_tests)
 # The combat Detours shim runs on MinHook (built below); its test joins evr_tests once MinHook exists.
 

@@ -14,8 +14,10 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <cstring>
 #include <iterator>
+#include <mutex>
 #include <set>
 #include <string>
 #include <utility>
@@ -36,21 +38,29 @@ constexpr ULONGLONG kPollMs = 250;     // how often the frame looks at the worke
 
 using Target = std::pair<std::uint64_t, std::uint64_t>;  // (game space, actor)
 
-// Game-loop thread only (frame callback, text watch and text filter all run there).
+// Game-loop thread only.
 Progress g_shown;
-std::string g_header;        // what the header shows now; empty: stock
-std::set<Target> g_headers;  // header actors seen, with their spaces
 ULONGLONG g_nextPoll = 0;
-int g_dropped = 0;  // presses dropped this pass (the first few are logged)
+
+// The gate, the text watch and filter and the status run on the game's worker threads too, several at once. g_mutex is
+// never held while a text is posted or an event is sent: the event comes back to the gate on the same thread.
+std::mutex g_mutex;
+std::string g_header;        // what the header shows now; empty: stock; g_mutex
+std::set<Target> g_headers;  // header actors seen, with their spaces; g_mutex
+std::atomic<bool> g_showing{false};  // g_header is not empty: most calls end here, with no lock
+std::atomic<int> g_dropped{0};       // presses dropped this pass (the first few are logged)
 
 /// While a pass runs: drop every button press sent into a terminal's space.
 bool PressGate(std::uint64_t space, std::uint64_t event) {
-  if (g_header.empty()) return true;
+  if (!g_showing.load()) return true;
   const std::uint64_t symbol = *reinterpret_cast<const std::uint64_t*>(event);
   const std::uint64_t key = *reinterpret_cast<const std::uint64_t*>(event + evr::event_layout::kComponentOffset);
   if (!IsButtonPress(symbol) && key != kModeButtonKey) return true;
   bool terminal = false;
-  for (const Target& t : g_headers) terminal = terminal || t.first == space;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    for (const Target& t : g_headers) terminal = terminal || t.first == space;
+  }
   if (!terminal) return true;
   if (++g_dropped <= 20)
     Log(LogLevel::Info, "[EVR.CDN] terminal press dropped while content downloads (sender %016llx)",
@@ -81,35 +91,47 @@ void OnFrame() {
   }
   const bool holdChanged = HoldsMatchmaking(p) != HoldsMatchmaking(g_shown);
   g_shown = p;
-  g_header = TerminalHeader(p);
-  for (const Target& t : g_headers) evr::PostUiText(t.second, kTerminalHeaderItem, g_header.empty() ? kStockHeader : g_header);
+  const std::string header = TerminalHeader(p);
+  std::set<Target> headers;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_header = header;
+    g_showing.store(!header.empty());
+    headers = g_headers;
+  }
+  for (const Target& t : headers) evr::PostUiText(t.second, kTerminalHeaderItem, header.empty() ? kStockHeader : header);
   if (holdChanged) {
-    if (!HoldsMatchmaking(p) && g_dropped > 0) Log(LogLevel::Info, "[EVR.CDN] terminal presses dropped this pass: %d", g_dropped);
-    g_dropped = 0;
+    const int dropped = g_dropped.exchange(0);
+    if (!HoldsMatchmaking(p) && dropped > 0) Log(LogLevel::Info, "[EVR.CDN] terminal presses dropped this pass: %d", dropped);
     if (!HoldsMatchmaking(p)) {
       std::set<std::uint64_t> spaces;
-      for (const Target& t : g_headers) spaces.insert(t.first);
+      for (const Target& t : headers) spaces.insert(t.first);
       int sent = 0;
       for (std::uint64_t space : spaces) sent += (Send(space, kCanceled) && Send(space, kRedraw)) ? 1 : 0;
       Log(LogLevel::Info, "[EVR.CDN] terminals told the find is over: %d of %zu", sent, spaces.size());
     }
     Log(LogLevel::Info, "[EVR.CDN] terminals: %s (%zu known)", HoldsMatchmaking(p) ? "held while content downloads" : "back to normal",
-        g_headers.size());
+        headers.size());
   }
 }
 
 /// The game set a terminal header: learn its actor and space. Our own writes do not come here.
 void OnTerminalText(std::uint64_t space, std::uint64_t actor, std::uint64_t item, const char* text) {
   if (item != kTerminalHeaderItem || std::strcmp(text, kStockHeader) != 0) return;
-  if (g_headers.insert({space, actor}).second) Log(LogLevel::Info, "[EVR.CDN] terminal found: actor %016llx", (unsigned long long)actor);
+  bool added;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    added = g_headers.insert({space, actor}).second;
+  }
+  if (added) Log(LogLevel::Info, "[EVR.CDN] terminal found: actor %016llx", (unsigned long long)actor);
 }
 
 /// While a pass runs, the game's own sets of the header and of a lock reason show the progress.
 const char* TerminalFilter(std::uint64_t item, const char* text) {
-  if (g_header.empty() || text == nullptr) return nullptr;
-  if (item == kTerminalHeaderItem && std::strcmp(text, kStockHeader) == 0) return g_header.c_str();
-  if (IsLockReason(text)) return g_header.c_str();
-  return nullptr;
+  if (!g_showing.load() || text == nullptr) return nullptr;
+  if (!(item == kTerminalHeaderItem && std::strcmp(text, kStockHeader) == 0) && !IsLockReason(text)) return nullptr;
+  std::lock_guard<std::mutex> lock(g_mutex);
+  return g_header.empty() ? nullptr : evr::KeepText(g_header);
 }
 
 }  // namespace
@@ -123,7 +145,7 @@ constexpr std::uint8_t kStatusPrologue[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 
 
 void StatusDetour(void* node, std::uint8_t* out, void* ctx, void* binder) {
   g_status(node, out, ctx, binder);
-  if (out == nullptr || g_header.empty()) return;
+  if (out == nullptr || !g_showing.load()) return;
   const StatusFlags grey = DecodeStatus(kGreyStatus);
   std::memcpy(out, grey.b, 8);
 }

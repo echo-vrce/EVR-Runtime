@@ -23,13 +23,14 @@ inline constexpr std::size_t kTableNamesOffset = 0x80;
 inline constexpr std::size_t kTableCountOffset = 0xA8;
 }  // namespace event_layout
 
-/// `space` is the game space (CncaGameSpace*), `event` the SComponentEvent's address. Game-loop thread.
+/// `space` is the game space (CncaGameSpace*), `event` the SComponentEvent's address. Any thread: the game sends events,
+/// clicks too, from its worker threads as well as the game loop (PC; logged 2026-12-22).
 using EventListener = void (*)(std::uint64_t space, std::uint64_t event);
 
 /// Adds a listener; register before InstallEventHook. Never removed.
 void OnComponentEvent(EventListener fn);
 
-/// A gate: false drops `event` (the game never sends it, listeners never see it). Game-loop thread, top-level sends
+/// A gate: false drops `event` (the game never sends it, listeners never see it). Any thread, top-level sends
 /// only (an event sent while another is being handled always passes).
 using EventGate = bool (*)(std::uint64_t space, std::uint64_t event);
 

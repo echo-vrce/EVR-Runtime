@@ -338,7 +338,8 @@ void OnFrame() {
       nevr_friends_platform::ApplyTexture(picture.behaviour, texture);
     }
   }
-  const evr_social::Roster& roster = evr_social::Friends();
+  const std::shared_ptr<const evr_social::Roster> friends = evr_social::Friends();
+  const evr_social::Roster& roster = *friends;
   const std::uint32_t count = std::min(roster.Count(), kRows);
   std::vector<Wanted> wanted;
   std::string key;

@@ -9,7 +9,7 @@ namespace evr_gpu {
 /// DRED breadcrumbs are turned on, and draws with no indices or no instances skipped and needless non-uniform
 /// lookups taken out of shaders (core/shader_uniform.h), and constant buffers the game does not pass read as zeros
 /// (core/root_args.h; without that they can hang a Radeon), and two snowball shaders read lighting records of the
-/// game's size (core/shader_records.h), for AMD
+/// game's size (core/shader_records.h), and upload heaps get spare memory at their end (core/gpu_memory.h), for AMD
 /// cards, and for every card with `breadcrumbsEverywhere`.
 void InstallGpuLost(bool dev, bool breadcrumbsEverywhere);
 

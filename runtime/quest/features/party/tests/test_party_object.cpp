@@ -35,7 +35,7 @@ const Friend* Roster::Find(std::uint64_t id) const {
         if (f.id == id) return &f;
     return nullptr;
 }
-const Roster& Friends() { return g_roster; }
+std::shared_ptr<const Roster> Friends() { return std::make_shared<Roster>(g_roster); }
 static int g_refreshes = 0;
 void RefreshSoon() { ++g_refreshes; }
 RpcReply InviteToParty(const std::string&) { return {}; }
