@@ -22,7 +22,8 @@ struct Targets {
     void* partyInt = nullptr;           // CR15NetPartyIntExpression::operator()(out, thread)
     std::uint32_t* stateTests[2] = {};  // the `b.ne` after `cmp w8, #3` in the estimate and the position getter
     const char* url = nullptr;
+    void* switchTo = nullptr;  // CR15NetMatchmakerQueues::SwitchToQueueForMatchType(CSymbol64)
 };
-int InstallAt(const Targets& t, const std::string& apiHost);  // tests; how many of the 5 parts are on
+int InstallAt(const Targets& t, const std::string& apiHost);  // tests; how many of the 6 parts are on
 
 }  // namespace evr::quest::queue

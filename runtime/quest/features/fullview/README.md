@@ -37,6 +37,22 @@ of what Echo draws for nothing.
    which are in the same table with every draw as one block. A draw is known by mesh name, first index and number of indices; anything
    else is drawn as before. The log says every 900 frames how many triangles were left out.
 
+   `CGMesh::Render` draws nothing: it hands its draws (`CGDrawDataSet::RenderCommon`) to a collector, and `CGDrawData::Render` runs later,
+   without a word of the mesh. Until 0.11.6 the mesh was only known during the first, so no block was ever left out on a headset (no
+   "triangles of large models" line in any log). Now a draw nobody sees is not collected, and the others keep their mesh by address
+   until they run. Shadows go through functions of their own and stay whole.
+
+6. **The ordinary lobby** has combat's hologram too. `afk/evr_sight_plain_movers.bin` and `_plain_blocks.bin` in the combat pack hold it
+   alone, cast against that lobby's walls. They count while the lobby is not the Christmas one and the hologram stands in its place.
+
+7. **The hologram was drawn twice** (`draw_once.cpp`). Echo on Quest runs with `EnablePrepass` on (1, and 0 for the full one): every solid
+   draw first writes its depth in a draw of its own, then the main one draws where the depth is EQUAL. For the hologram that was 96,446
+   of its 107,664 triangles a second time. Leaving out the depth draw alone would make it vanish: nothing would be equal. So while its
+   draws are made (`CGMesh::Initialize`), their main one gets a copy of Echo's depth state with LESS_OR_EQUAL and depth writing, the
+   stencil part as it was, and the set loses the two bits by which `RenderCommon` collects depth draws. The picture is the same: the
+   nearest wins, and among equals the last one, as before. Only materials of type 0 and 1; type 10 cuts its holes in the depth draw.
+   Nothing runs per frame. The gain has not been measured on a headset.
+
 Tests: `tests/test_fullview.cpp`. On a Quest 3 (2026-12-22): both views reach 54.0 and 55.0 degrees, so 1 changes nothing there, and
 pieces still vanished with 1 and 2 on. That was the pieces' own drawing distance (`features/maps/README.md`). Part 3 did
 nothing in the lobby until it also ran while Echo's test is off; that has not run in the game yet.

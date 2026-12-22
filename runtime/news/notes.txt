@@ -1,3 +1,3 @@
-0.11.6
-- Party fixes: staging area, queue on tablet
-- Update notes show here
+0.11.7
+- Quest: lighter Combat minimap table
+- Queue popup shows on every search

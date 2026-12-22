@@ -9,9 +9,11 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "features/fullview/blocks.h"
+#include "features/fullview/draw_once.h"
 #include "features/fullview/movers.h"
 #include "features/fullview/sight.h"
 #include "features/fullview/view_math.h"
@@ -57,6 +59,11 @@ constexpr u64 kSceneResource = 0x20, kSceneMeshes = 0x30, kSceneMeshCount = 0x60
 constexpr u64 kResourceName = 0x38, kMeshSize = 0x268;
 constexpr const char* kMeshCopies = "_ZNK10NRadEngine6CGMesh15RenderInstancedERNS_19SGMeshRenderContextEttRKNS_8C3VectorE";
 constexpr const char* kDraw = "_ZNK10NRadEngine10CGDrawData6RenderERNS_15SGThreadContextEjj";
+// CGMesh::Render draws nothing: it hands each CGDrawDataSet to the frame's collector, and CGDrawData::Render runs later.
+constexpr const char* kCollect = "_ZNK10NRadEngine13CGDrawDataSet12RenderCommonERNS_17CGRenderCollectorEttijj";
+// CGDrawDataSet: its main CGDrawData at 0; more of them (depth, outline, shadows) at kExtras, of which kPrepass is one's number.
+constexpr u64 kExtras = 0x708, kExtraCount = 0x710, kPrepass = 0x721, kSetFlags = 0x72c, kDrawDataSize = 0x700;
+constexpr u8 kHasPrepass = 0x10;
 // CGDrawData::RenderPS (0x1837198) ends in vkCmdDrawIndexed with these, through the engine's table of Vulkan functions.
 constexpr u64 kIndexedFlag = 0x301, kIndices = 0x544, kFirstIndex = 0x548, kVkTable = 0x370f360, kVkDevice = 0xb50, kVkDrawIndexed = 0x3b0;
 
@@ -100,26 +107,37 @@ u64 Now() {
 }
 
 // Models drawn whole or not at all (movers.h). The game thread writes the looks, the threads that draw read them.
-std::string (*g_moversSource)() = nullptr;
+// Two lobbies have tables: the Christmas one, known by the wall table (g_levelAt), and the ordinary one with combat's part,
+// known by the hologram standing in its place while the lobby is not the Christmas one.
+enum Lobby { kNoLobby = -1, kChristmas, kPlain, kLobbies };
+std::string (*g_moversSource[kLobbies])() = {};
 void *g_actorMeshes = nullptr, *g_meshRender = nullptr;
-std::atomic<const Movers*> g_movers{nullptr};  // made once, never freed
+std::atomic<const Movers*> g_movers[kLobbies];  // made once, never freed
 std::mutex g_looksMutex;
-std::vector<Look> g_looks;                  // of the last kFresh
+std::vector<Look> g_looks;                  // of the last kFresh, all of them made with g_looksLobby's tables
+int g_looksLobby = kNoLobby;                // under g_looksMutex
 std::atomic<u64> g_levelAt{0};              // when the wall table last fitted the level
 constexpr u64 kFresh = 60000000;            // ns: this frame's views and the last ones', whichever is being drawn
 constexpr u64 kLevelFresh = 500000000;
+std::atomic<u64> g_plainAt{0};              // when the hologram was last about to be drawn in the ordinary lobby
+bool (*g_isChristmas)() = nullptr;
 std::atomic<u32> g_partsAsked{0}, g_partsHidden{0};
 
 // Lobby-wide models, block by block (blocks.h). The game thread says what the last views saw, the threads that draw ask.
 using DrawIndexed = void (*)(void* commands, u32 indices, u32 copies, u32 first, std::int32_t vertex, u32 copy);
-std::string (*g_blocksSource)() = nullptr;
-std::atomic<const Blocks*> g_blocks{nullptr};  // made once, never freed
-void *g_meshCopies = nullptr, *g_draw = nullptr;
+std::string (*g_blocksSource[kLobbies])() = {};
+std::atomic<const Blocks*> g_blocks[kLobbies];  // made once, never freed
+void *g_meshCopies = nullptr, *g_draw = nullptr, *g_collect = nullptr;
 std::atomic<DrawIndexed> g_drawIndexed{nullptr};
 std::vector<std::uint8_t> g_blocksSeen;  // under g_looksMutex; by any look of the last kFresh
 std::atomic<u64> g_looksAt{0};
 std::atomic<u64> g_trisAsked{0}, g_trisLeft{0};
-thread_local u64 t_mesh = 0;  // the mesh being drawn, if the table has it
+thread_local u64 t_mesh = 0;  // the mesh being collected, if the table has it
+struct Collected {
+    u64 mesh = 0, at = 0;
+};
+std::mutex g_collectedMutex;
+std::unordered_map<u64, Collected> g_collected;  // CGDrawData -> its mesh, for the draw later in the frame
 struct Plan {
     u32 first = 0, count = 0;
     std::size_t n = 0;  // 0: draw as it is
@@ -128,6 +146,14 @@ struct Plan {
 thread_local Plan t_plan;
 
 thread_local const std::vector<u64>* t_hidden = nullptr;  // the meshes to leave out of the model being drawn
+
+bool MayBePlain() { return g_isChristmas != nullptr && !g_isChristmas(); }
+
+/// Whose tables count now.
+int LobbyNow(u64 now) {
+    if (now - g_levelAt.load(std::memory_order_relaxed) <= kLevelFresh) return kChristmas;
+    return MayBePlain() && now - g_plainAt.load(std::memory_order_relaxed) <= kLevelFresh ? kPlain : kNoLobby;
+}
 
 void DropOld(std::vector<Look>* looks, u64 now) {
     looks->erase(std::remove_if(looks->begin(), looks->end(), [now](const Look& l) { return now > l.at && now - l.at > kFresh; }), looks->end());
@@ -142,14 +168,17 @@ void JoinBlocks() {  // under g_looksMutex
 }
 
 void NoteLook(const Matrix& culling, const Point& eye, bool known) {
-    const Movers* movers = g_movers.load(std::memory_order_acquire);
-    const Blocks* blocks = g_blocks.load(std::memory_order_acquire);
-    if ((movers == nullptr && blocks == nullptr) || Now() - g_levelAt.load(std::memory_order_relaxed) > kLevelFresh) return;
+    const int lobby = LobbyNow(Now());
+    if (lobby == kNoLobby) return;
+    const Movers* movers = g_movers[lobby].load(std::memory_order_acquire);
+    const Blocks* blocks = g_blocks[lobby].load(std::memory_order_acquire);
+    if (movers == nullptr && blocks == nullptr) return;
     Look l;
     l.at = Now(), l.view = culling;
     if (known && movers != nullptr) movers->From(eye, &l);
     if (blocks != nullptr) blocks->See(culling, eye, known, &l.blocks);
     std::lock_guard<std::mutex> hold(g_looksMutex);
+    if (g_looksLobby != lobby) g_looks.clear(), g_looksLobby = lobby;
     DropOld(&g_looks, l.at);
     if (g_looks.size() >= 32) g_looks.erase(g_looks.begin());  // the oldest one
     g_looksAt.store(l.at, std::memory_order_relaxed);
@@ -157,16 +186,19 @@ void NoteLook(const Matrix& culling, const Point& eye, bool known) {
     JoinBlocks();
 }
 
-void LoadMovers() {
-    static u32 asked = 0;  // the packs may be in use later than the first frame
-    if (g_moversSource == nullptr || g_meshRender == nullptr || g_movers.load() != nullptr || asked >= 40 * 90 || asked++ % 90 != 0) return;
-    std::string bytes = g_moversSource();
+constexpr const char* kLobbyName[kLobbies] = {"Christmas", "ordinary"};
+
+void LoadMovers(int lobby) {
+    static u32 asks[kLobbies] = {};  // the packs may be in use later than the first frame
+    u32& asked = asks[lobby];
+    if (g_moversSource[lobby] == nullptr || g_meshRender == nullptr || g_movers[lobby].load() != nullptr || asked >= 40 * 90 || asked++ % 90 != 0) return;
+    std::string bytes = g_moversSource[lobby]();
     if (bytes.empty()) return;
     auto made = std::make_unique<Movers>();
     const bool ok = made->Read(std::move(bytes));
-    log::Log("fullview: parts of the lobby's lights and hologram that cannot be seen: %s", ok ? "known, and not drawn" : "the table is damaged");
-    if (ok) g_movers.store(made.release(), std::memory_order_release);
-    else g_moversSource = nullptr;
+    log::Log("fullview: parts of the %s lobby's lights and hologram that cannot be seen: %s", kLobbyName[lobby], ok ? "known, and not drawn" : "the table is damaged");
+    if (ok) g_movers[lobby].store(made.release(), std::memory_order_release);
+    else g_moversSource[lobby] = nullptr;
 }
 
 void DDrawIndexed(void* commands, u32 indices, u32 copies, u32 first, std::int32_t vertex, u32 copy) {
@@ -179,7 +211,7 @@ void DDrawIndexed(void* commands, u32 indices, u32 copies, u32 first, std::int32
 /// The engine fills its table when it makes the device, long after Install.
 void HookDrawIndexed() {
     static u32 asked = 0;
-    if (g_blocks.load() == nullptr || g_drawIndexed.load() != nullptr || asked++ != 0) return;
+    if ((g_blocks[kChristmas].load() == nullptr && g_blocks[kPlain].load() == nullptr) || g_drawIndexed.load() != nullptr || asked++ != 0) return;
     void *table = nullptr, *device = nullptr, *have = nullptr;
     void* vk = dlopen("libvulkan.so", RTLD_NOW);
     const auto get = reinterpret_cast<void* (*)(void*, const char*)>(vk == nullptr ? nullptr : dlsym(vk, "vkGetDeviceProcAddr"));
@@ -193,20 +225,22 @@ void HookDrawIndexed() {
     log::Log("fullview: large models: only the blocks in sight are drawn");
 }
 
-void LoadBlocks() {
-    static u32 asked = 0;
-    if (g_blocksSource == nullptr || g_draw == nullptr || g_blocks.load() != nullptr || asked >= 40 * 90 || asked++ % 90 != 0) return;
-    std::string bytes = g_blocksSource();
+void LoadBlocks(int lobby) {
+    static u32 asks[kLobbies] = {};
+    u32& asked = asks[lobby];
+    if (g_blocksSource[lobby] == nullptr || g_draw == nullptr || g_blocks[lobby].load() != nullptr || asked >= 40 * 90 || asked++ % 90 != 0) return;
+    std::string bytes = g_blocksSource[lobby]();
     if (bytes.empty()) return;
     auto made = std::make_unique<Blocks>();
     const bool ok = made->Read(std::move(bytes));
-    log::Log("fullview: large models: %zu draws in %zu blocks%s", made->Draws(), made->Count(), ok ? "" : ": the table is damaged");
-    if (ok) g_blocks.store(made.release(), std::memory_order_release);
-    else g_blocksSource = nullptr;
+    log::Log("fullview: large models of the %s lobby: %zu draws in %zu blocks%s", kLobbyName[lobby], made->Draws(), made->Count(), ok ? "" : ": the table is damaged");
+    if (ok) g_blocks[lobby].store(made.release(), std::memory_order_release);
+    else g_blocksSource[lobby] = nullptr;
 }
 
 u64 KnownMesh(void* mesh) {
-    const Blocks* blocks = g_blocks.load(std::memory_order_acquire);
+    const int lobby = LobbyNow(Now());
+    const Blocks* blocks = lobby == kNoLobby ? nullptr : g_blocks[lobby].load(std::memory_order_acquire);
     if (blocks == nullptr || g_drawIndexed.load(std::memory_order_relaxed) == nullptr) return 0;
     u64 data = 0, name = 0;
     std::memcpy(&data, mesh, 8);
@@ -224,11 +258,17 @@ void DMeshCopies(void* mesh, void* context, u32 mask, u32 mask2, void* at) {
 
 void DDraw(void* data, void* context, u32 a, u32 b) {
     const auto draw = reinterpret_cast<void (*)(void*, void*, u32, u32)>(g_draw);
-    if (t_mesh == 0) return draw(data, context, a, b);
+    const u64 mesh = MeshOf(data);
+    if (mesh == 0) return draw(data, context, a, b);
     bool hidden = false;
-    t_plan.n = PlanDraw(t_mesh, data, &t_plan.first, &t_plan.count, t_plan.runs, &hidden);
+    t_plan.n = PlanDraw(mesh, data, &t_plan.first, &t_plan.count, t_plan.runs, &hidden);
     if (!hidden) draw(data, context, a, b);
     t_plan.n = 0;
+}
+
+void DCollect(void* set, void* collector, u32 mask, u32 mask2, int sort, u32 a, u32 b) {
+    if (t_mesh != 0 && !Collect(t_mesh, set)) return;
+    reinterpret_cast<void (*)(void*, void*, u32, u32, int, u32, u32)>(g_collect)(set, collector, mask, mask2, sort, a, b);
 }
 
 void DMeshRender(void* mesh, void* context, u32 mask) {
@@ -274,6 +314,14 @@ void NoteEye(const Matrix& vp) {
     Point p;
     if (EyeOf(vp, &p) && g_eyes.size() < 8) g_eyes.push_back(p);
     else g_blind = true;
+}
+
+void LogParts() {  // every 900 frames
+    const u32 asked = g_partsAsked.exchange(0), left = g_partsHidden.exchange(0);
+    if (asked != 0) log::Log("fullview: %u of %u parts of lights and hologram a frame were out of sight and not drawn", left / 900, asked / 900);
+    const u64 tris = g_trisAsked.exchange(0) / 3 / 900, less = g_trisLeft.exchange(0) / 3 / 900;
+    if (tris != 0) log::Log("fullview: %llu of %llu triangles of large models a frame were out of sight and not drawn",
+                            static_cast<unsigned long long>(less), static_cast<unsigned long long>(tris));
 }
 
 /// Echo's own test for what stands behind walls does nothing on Quest. This is one for the pieces the table knows.
@@ -328,11 +376,7 @@ bool HideUnseen(void* system) {
         }
     }
     if (g_count.frames == 900) {
-        const u32 asked = g_partsAsked.exchange(0), left = g_partsHidden.exchange(0);
-        if (asked != 0) log::Log("fullview: %u of %u parts of lights and hologram a frame were out of sight and not drawn", left / 900, asked / 900);
-        const u64 tris = g_trisAsked.exchange(0) / 3 / 900, less = g_trisLeft.exchange(0) / 3 / 900;
-        if (tris != 0) log::Log("fullview: %llu of %llu triangles of large models a frame were out of sight and not drawn",
-                                static_cast<unsigned long long>(less), static_cast<unsigned long long>(tris));
+        LogParts();
         if (g_count.matched != 0)
             log::Log("fullview: %u of %u pieces behind walls were not drawn (average; the place was known in %u of %u frames)",
                      g_count.hidden / g_count.known, g_count.matched / g_count.known, g_count.known, g_count.frames);
@@ -368,8 +412,8 @@ void DCameras(u8* canvas, void* nodes) {
     reinterpret_cast<void (*)(u8*, void*)>(g_cameras)(canvas, nodes);
     if (g_vr() == 0) return;
     if (g_frame++ % 90 == 0) Measure();
-    LoadMovers();
-    LoadBlocks();
+    for (int lobby = 0; lobby < kLobbies; ++lobby) LoadMovers(lobby), LoadBlocks(lobby);
+    if (g_frame % 900 == 0 && LobbyNow(Now()) == kPlain) LogParts();
     HookDrawIndexed();
     u8* context = nullptr;
     std::memcpy(&context, canvas + kContexts, 8);
@@ -469,10 +513,11 @@ u32 HidePieces(void* system, const Sight& sight, const std::vector<std::uint8_t>
 }
 
 std::size_t PlanDraw(u64 mesh, const void* data, u32* first, u32* count, Run* runs, bool* hidden) {
-    const Blocks* blocks = g_blocks.load(std::memory_order_acquire);
     const u64 now = Now();
+    const int lobby = LobbyNow(now);
+    const Blocks* blocks = lobby == kNoLobby ? nullptr : g_blocks[lobby].load(std::memory_order_acquire);
     *hidden = false;
-    if (blocks == nullptr || now - g_levelAt.load(std::memory_order_relaxed) > kLevelFresh || now - g_looksAt.load(std::memory_order_relaxed) > kFresh)
+    if (blocks == nullptr || now - g_looksAt.load(std::memory_order_relaxed) > kFresh)
         return 0;
     const u8* d = static_cast<const u8*>(data);
     if ((d[kIndexedFlag] & 2) == 0) return 0;
@@ -482,21 +527,50 @@ std::size_t PlanDraw(u64 mesh, const void* data, u32* first, u32* count, Run* ru
     static thread_local std::vector<std::uint8_t> seen;
     {
         std::lock_guard<std::mutex> hold(g_looksMutex);
+        if (g_looksLobby != lobby) return 0;
         seen = g_blocksSeen;
     }
     const std::size_t n = blocks->Runs(*known, seen, runs);
-    u32 drawn = 0;
-    for (std::size_t i = 0; i < n; ++i) drawn += runs[i].count;
-    g_trisAsked.fetch_add(*count, std::memory_order_relaxed), g_trisLeft.fetch_add(*count - drawn, std::memory_order_relaxed);
     *hidden = n == 0;
     return n;
 }
 
+bool Collect(u64 mesh, const void* set) {
+    u32 first = 0, count = 0;
+    Run runs[kMostRuns];
+    bool hidden = false;
+    const std::size_t n = PlanDraw(mesh, set, &first, &count, runs, &hidden);
+    if (n == 0 && !hidden) return true;
+    u32 drawn = 0;
+    for (std::size_t i = 0; i < n; ++i) drawn += runs[i].count;
+    g_trisAsked.fetch_add(count, std::memory_order_relaxed), g_trisLeft.fetch_add(count - drawn, std::memory_order_relaxed);
+    if (hidden) return false;
+    const u8* s = static_cast<const u8*>(set);
+    u64 extras = 0, many = 0;
+    std::memcpy(&extras, s + kExtras, 8), std::memcpy(&many, s + kExtraCount, 8);
+    const u64 now = Now();
+    std::lock_guard<std::mutex> hold(g_collectedMutex);
+    if (g_collected.size() > 1024)
+        for (auto it = g_collected.begin(); it != g_collected.end();) it = now - it->second.at > kFresh ? g_collected.erase(it) : std::next(it);
+    g_collected[reinterpret_cast<u64>(set)] = {mesh, now};
+    // The depth drawn first must be of the same triangles. Shadows have draws of their own, and stay whole.
+    if ((s[kSetFlags] & kHasPrepass) != 0 && extras != 0 && s[kPrepass] < many) g_collected[extras + s[kPrepass] * kDrawDataSize] = {mesh, now};
+    return true;
+}
+
+u64 MeshOf(const void* drawData) {
+    std::lock_guard<std::mutex> hold(g_collectedMutex);
+    const auto it = g_collected.find(reinterpret_cast<u64>(drawData));
+    return it != g_collected.end() && Now() - it->second.at <= kFresh ? it->second.mesh : 0;
+}
+
 Unseen UnseenMeshes(const void* scene, std::vector<u64>* hidden) {
     hidden->clear();
-    const Movers* movers = g_movers.load(std::memory_order_acquire);
     const u64 now = Now(), self = reinterpret_cast<u64>(scene);
-    if (movers == nullptr || now - g_levelAt.load(std::memory_order_relaxed) > kLevelFresh) return Unseen::kNone;
+    int lobby = LobbyNow(now);
+    if (lobby == kNoLobby && MayBePlain()) lobby = kPlain;  // its hologram, if this is it, says so below
+    const Movers* movers = lobby == kNoLobby ? nullptr : g_movers[lobby].load(std::memory_order_acquire);
+    if (movers == nullptr) return Unseen::kNone;
     u64 resource = 0, name = 0, meshes = 0, count = 0;
     float place[3];
     // The scene itself is being drawn, so it is there. A guarded read is a system call: only for what stands where a part does.
@@ -506,11 +580,13 @@ Unseen UnseenMeshes(const void* scene, std::vector<u64>* hidden) {
     if (resource == 0 || !guard::TryRead(resource + kResourceName, &name, 8)) return Unseen::kNone;
     const auto [a, b] = movers->Rows(name, place);
     if (a == b) return Unseen::kNone;
+    if (lobby == kPlain) g_plainAt.store(now, std::memory_order_relaxed);
     std::memcpy(&meshes, reinterpret_cast<const void*>(self + kSceneMeshes), 8);
     std::memcpy(&count, reinterpret_cast<const void*>(self + kSceneMeshCount), 8);
     static thread_local std::vector<Look> looks;
     {
         std::lock_guard<std::mutex> hold(g_looksMutex);
+        if (g_looksLobby != lobby) return Unseen::kNone;
         looks = g_looks;
     }
     DropOld(&looks, now);
@@ -532,12 +608,21 @@ int View(float* eye) {
 }
 
 void SetSightSource(std::string (*source)()) { g_source = source; }
-void SetMoversSource(std::string (*source)()) { g_moversSource = source; }
+void SetMoversSource(std::string (*source)()) { g_moversSource[kChristmas] = source; }
+void SetBlocksSource(std::string (*source)()) { g_blocksSource[kChristmas] = source; }
+void SetPlainSources(std::string (*movers)(), std::string (*blocks)(), bool (*isChristmas)()) {
+    g_moversSource[kPlain] = movers, g_blocksSource[kPlain] = blocks, g_isChristmas = isChristmas;
+}
 
-void SetBlocksSource(std::string (*source)()) { g_blocksSource = source; }
+void SetPlainForTest(const Movers* movers, const Blocks* blocks, bool (*isChristmas)()) {
+    g_movers[kPlain].store(movers), g_blocks[kPlain].store(blocks);
+    g_isChristmas = isChristmas;
+    g_levelAt.store(0), g_plainAt.store(0), g_looks.clear(), g_looksLobby = kNoLobby;
+}
+void LookForTest(const Matrix& view, float x, float y, float z) { NoteLook(view, {x, y, z}, true); }
 
 void SetBlocksForTest(const Blocks* blocks, std::vector<Look> looks, bool level) {
-    g_blocks.store(blocks);
+    g_blocks[kChristmas].store(blocks), g_looksLobby = kChristmas;
     g_looks = std::move(looks);
     JoinBlocks();
     g_looksAt.store(g_looks.empty() ? 0 : Now());
@@ -545,7 +630,7 @@ void SetBlocksForTest(const Blocks* blocks, std::vector<Look> looks, bool level)
 }
 
 void SetForTest(const Movers* movers, std::vector<Look> looks, bool level) {
-    g_movers.store(movers);
+    g_movers[kChristmas].store(movers), g_looksLobby = kChristmas;
     for (Look& l : looks) l.at = Now();
     g_looks = std::move(looks);
     g_levelAt.store(level ? Now() : 0);
@@ -554,13 +639,14 @@ void SetForTest(const Movers* movers, std::vector<Look> looks, bool level) {
 void Install(void* lib, std::uint64_t bias, const std::string& root) {
     if (!switches::Decide(root, "fullview").stageB) return log::Log("fullview: off (evr-off-fullview or evr-look-fullview)");
     g_bias = bias;
+    InstallDrawOnce(lib, bias);
     if (g_source != nullptr && Take(lib, kBox, g_box)) Take(lib, kSphere, g_sphere);
     if (Take(lib, kOcclusionOn, g_occlusionOn)) Hook(lib, kOcclusion, reinterpret_cast<void*>(&DOcclusion), &g_occlusion, "no occlusion test");
     if (Take(lib, kPrepare, g_prepare) && Take(lib, kProjection, g_projection) && Take(lib, kViewports, g_viewports) && Take(lib, kVr, g_vr))
         Hook(lib, kCameras, reinterpret_cast<void*>(&DCameras), &g_cameras, "the culling view holds both eyes");
     else
         log::Log("fullview: the culling view stays: the game's code differs");
-    if (g_cameras == nullptr || g_occlusion == nullptr || g_moversSource == nullptr) return;
+    if (g_cameras == nullptr || g_occlusion == nullptr || g_moversSource[kChristmas] == nullptr) return;
     if (Resolve(lib, kActorMeshes) == nullptr) return log::Log("fullview: lights and hologram are drawn whole: the game's code differs");
     // Both are called through the game's import table. The mesh first: without the other it changes nothing.
     g_actorMeshes = Resolve(lib, kActorMeshes);
@@ -571,16 +657,19 @@ void Install(void* lib, std::uint64_t bias, const std::string& root) {
     if (r.ok) g_meshRender = before, r = hook::HookImport("libr15.so", kActorMeshes.name, reinterpret_cast<void*>(&DActorMeshes), &before);
     if (r.ok) g_actorMeshes = before;
     log::Log("fullview: parts of lights and hologram: %s", r.ok ? "on" : r.reason.c_str());
-    if (!r.ok || g_blocksSource == nullptr) return;
-    void *copies = dlsym(lib, kMeshCopies), *draw = dlsym(lib, kDraw);
-    if (copies == nullptr || draw == nullptr) return log::Log("fullview: large models are drawn whole: a function is missing");
+    if (!r.ok || g_blocksSource[kChristmas] == nullptr) return;
+    void *copies = dlsym(lib, kMeshCopies), *draw = dlsym(lib, kDraw), *collect = dlsym(lib, kCollect);
+    if (copies == nullptr || draw == nullptr || collect == nullptr) return log::Log("fullview: large models are drawn whole: a function is missing");
     g_meshCopies = copies;
     r = hook::HookImport("libr15.so", kMeshCopies, reinterpret_cast<void*>(&DMeshCopies), &before);
     if (!r.ok) return log::Log("fullview: large models are drawn whole: %s", r.reason.c_str());
-    g_meshCopies = before, g_draw = draw;  // g_draw is what turns the blocks on
+    g_meshCopies = before, g_collect = collect;
+    r = hook::HookImport("libr15.so", kCollect, reinterpret_cast<void*>(&DCollect), &before);
+    if (!r.ok) return log::Log("fullview: large models are drawn whole: %s", r.reason.c_str());
+    g_collect = before, g_draw = draw;  // g_draw is what turns the blocks on
     r = hook::HookImport("libr15.so", kDraw, reinterpret_cast<void*>(&DDraw), &before);
     if (r.ok) g_draw = before;
-    else g_blocksSource = nullptr, log::Log("fullview: large models are drawn whole: %s", r.reason.c_str());
+    else g_blocksSource[kChristmas] = g_blocksSource[kPlain] = nullptr, log::Log("fullview: large models are drawn whole: %s", r.reason.c_str());
 }
 
 }  // namespace evr::quest::fullview

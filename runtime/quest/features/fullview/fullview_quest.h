@@ -25,13 +25,22 @@ enum class Unseen { kNone, kSome, kAll };
 Unseen UnseenMeshes(const void* scene, std::vector<std::uint64_t>* hidden);
 /// Before Install: the table of lobby-wide models (blocks.h).
 void SetBlocksSource(std::string (*source)());
+/// Before Install: the same two tables for the ordinary lobby with combat's part, and whether the lobby is the Christmas one.
+void SetPlainSources(std::string (*movers)(), std::string (*blocks)(), bool (*isChristmas)());
 struct Run;
 /// The stretches of its index list to draw for this CGDrawData; 0: as it is, or not at all when *hidden.
 std::size_t PlanDraw(std::uint64_t mesh, const void* drawData, std::uint32_t* first, std::uint32_t* count, Run* runs, bool* hidden);
+/// A CGDrawDataSet of this mesh is about to be collected for the frame. False: none of it can be seen, leave it out.
+/// Otherwise its draws are known to MeshOf when they run, later and with no word of their mesh.
+bool Collect(std::uint64_t mesh, const void* set);
+std::uint64_t MeshOf(const void* drawData);  // 0: not one of the table's, or not of this frame
 struct Look;
 class Movers;
 class Blocks;
 void SetBlocksForTest(const Blocks* blocks, std::vector<Look> looks, bool level);
+void SetPlainForTest(const Movers* movers, const Blocks* blocks, bool (*isChristmas)());
+struct Matrix;
+void LookForTest(const Matrix& view, float x, float y, float z);
 void SetForTest(const Movers* movers, std::vector<Look> looks, bool level);
 
 /// Tests: the occlusion system's update, on a stand-in object.

@@ -11,5 +11,6 @@ On by default; off with `evr-off-queue`. PC: `runtime/src/menu/queue_pc.cpp`. Al
 | Estimate and position also outside the menu's lobby | the `b.ne` after `cmp w8, #3` in both getters is a `nop` |
 | "Estimated" shows the queue's estimate when the average is 0 | hook on `MatchmakerAverageElapsedTime` |
 | The timer counts from the game's own start without a party | hook on `CR15NetPartyIntExpression`, key `mm\|starttime` |
+| "1ST IN LINE" opens in every search, not only the first (`queue_again.h`) | the same, hook on `CR15NetMatchmakerQueues::SwitchToQueueForMatchType` |
 
 Without the switch the queue still runs when the server turns it on, but it asks the address in the library: Oculus' in the original.

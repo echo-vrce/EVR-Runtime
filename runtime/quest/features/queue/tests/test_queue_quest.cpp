@@ -30,6 +30,10 @@ extern "C" __attribute__((noinline, optnone)) void StandInPartyInt(const char* k
     for (int i = 0; i < 4; ++i) g_sink = g_sink + key[0];
     std::memcpy(static_cast<char*>(out) + 4, &g_party, 4);
 }
+extern "C" __attribute__((noinline, optnone)) void* StandInSwitch(void* queues, std::uint64_t type) {
+    for (int i = 0; i < 4; ++i) g_sink = g_sink + static_cast<int>(type);
+    return queues;
+}
 static int StandInEstimate(void*) { return g_seconds; }
 
 TEST(Queue, OffWithoutTheSwitchOrAServer) {
@@ -57,7 +61,8 @@ TEST(Queue, TheBarsTimesAndTheAddress) {
     t.stateTests[0] = code + 1;
     t.stateTests[1] = code + 3;
     t.url = url;
-    EXPECT_EQ(q::InstallAt(t, "https://atlas.example"), 4);
+    t.switchTo = reinterpret_cast<void*>(&StandInSwitch);
+    EXPECT_EQ(q::InstallAt(t, "https://atlas.example"), 5);
     EXPECT_EQ(code[1], 0xd503201fu);
     EXPECT_EQ(code[3], 0x54000001u);
 
@@ -91,4 +96,13 @@ TEST(Queue, TheBarsTimesAndTheAddress) {
     partyInt(start, out, nullptr);
     EXPECT_EQ(out[1], 5);  // the party's own value wins
     EXPECT_EQ(out[0], 1);
+
+    std::uint64_t queue[0x100 / 8] = {}, queues[0x100 / 8] = {}, types[1] = {77}, list[1] = {reinterpret_cast<std::uint64_t>(queue)};
+    queues[0x50 / 8] = reinterpret_cast<std::uint64_t>(types), queues[0x58 / 8] = 1, queues[0x68 / 8] = reinterpret_cast<std::uint64_t>(list);
+    queues[0x80 / 8] = list[0];
+    const std::int32_t was[2] = {1, 1}, unknown = -1;
+    std::memcpy(reinterpret_cast<char*>(queue) + 0x58, was, 8);
+    void* (*volatile switchTo)(void*, std::uint64_t) = &StandInSwitch;
+    EXPECT_EQ(switchTo(queues, 77), queues);
+    EXPECT_EQ(std::memcmp(reinterpret_cast<char*>(queue) + 0x5c, &unknown, 4), 0);
 }

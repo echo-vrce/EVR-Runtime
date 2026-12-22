@@ -170,6 +170,12 @@ def scenarios(good):
         "unlisted": ({"content-combat.zip": unlisted}, {}),
         "misnamed": ({"content-xmas.zip": good["content-combat.zip"]}, {}),
         "big": ({"posters.zip": big}, {}),
+        "dead": (all_good, {"busy": 1000}),                  # says how large its files are, never gives one
+        "drop_main": ({"posters.zip": big}, {"drop": 1000}), # always stops half way
+        "drop_backup": ({"posters.zip": big}, {}),
+        "backup": (all_good, {}),
+        "backup2": (all_good, {}),
+        "unused": (all_good, {}),
         "noindex": ({}, {"noindex": True}),
     })
 

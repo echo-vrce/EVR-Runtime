@@ -117,6 +117,44 @@ static bool Sees(V eye, int piece, std::vector<int>* memory) {
     return false;
 }
 
+/// A place inside or behind a wall, from where walls are seen through: most of what surrounds it shows its back. No player looks from there.
+static bool Outside(V eye) {
+    constexpr int kWays = 96;
+    int front = 0, back = 0;
+    for (int i = 0; i < kWays; ++i) {
+        const float y = 1 - (2 * float(i) + 1) / kWays, r = std::sqrt(1 - y * y), a = 2.39996323f * float(i);
+        const V d{{r * std::cos(a) + 1e-6f, y, r * std::sin(a) + 1e-6f}};
+        float far = 1e6f;
+        bool isBack = false;
+        int stack[96] = {0}, n = 1;
+        while (n != 0) {
+            const Node& node = g_nodes[stack[--n]];
+            float t0 = 0, t1 = far;
+            for (int k = 0; k < 3; ++k) {
+                float p = (node.lo[k] - eye[k]) / d[k], q = (node.hi[k] - eye[k]) / d[k];
+                if (p > q) std::swap(p, q);
+                t0 = std::max(t0, p), t1 = std::min(t1, q);
+            }
+            if (!(t0 <= t1)) continue;
+            if (node.count == 0) {
+                stack[n++] = node.first, stack[n++] = node.first + 1;
+                continue;
+            }
+            for (int j = node.first; j < node.first + node.count; ++j) {
+                const Triangle& t = g_tris[j];
+                const V p = Cross(d, t.e2);
+                const float det = Dot(t.e1, p);
+                if (std::fabs(det) < 1e-12f) continue;
+                const V o = eye - t.a, q = Cross(o, t.e1);
+                const float u = Dot(o, p) / det, v = Dot(d, q) / det, h = Dot(t.e2, q) / det;
+                if (u >= 0 && v >= 0 && u + v <= 1 && h > 1e-3f && h < far) far = h, isBack = Dot(t.n, d) >= 0;
+            }
+        }
+        if (far < 1e6f) ++(isBack ? back : front);
+    }
+    return back > front;
+}
+
 static bool InARoom(V p, float grow) {
     for (std::size_t i = 0; i + 10 <= g_rooms.size(); i += 10) {
         const float* r = &g_rooms[i];
@@ -183,6 +221,7 @@ int main(int argc, char** argv) {
         std::vector<int> todo;
         for (int i = 0; i < nx * ny * nz; ++i)
             if (InARoom(corner(i) + V{{cell / 2, cell / 2, cell / 2}}, cell / 2 + 0.5f)) todo.push_back(i), done[i] = 1;
+        std::atomic<int> none{0};
         std::printf("%d x %d x %d cells, %zu to look from, %d pieces, %zu wall triangles\n", nx, ny, nz, todo.size(), pieces, g_tris.size());
         std::atomic<std::size_t> next{0};
         OnThreads([&] {
@@ -191,14 +230,19 @@ int main(int argc, char** argv) {
             for (std::size_t j; (j = next++) < todo.size();) {
                 if (j % (todo.size() / 20 + 1) == 0) std::printf("%zu\n", j), std::fflush(stdout);
                 std::fill(seen.begin(), seen.end(), 0);
+                bool any = false;
                 for (int e = 0; e < per * per * per; ++e) {
                     const float s = cell / float(std::max(1, per - 1));
                     const V eye = corner(todo[j]) + V{{e % per * s, e / per % per * s, e / per / per * s}};
+                    if (Outside(eye)) continue;
+                    any = true;
                     for (int p = 0; p < pieces; ++p)
                         if (!seen[p] && Sees(eye, p, &memory)) seen[p] = 1, rows[std::size_t(todo[j]) * stride + p / 8] |= 1 << p % 8;
                 }
+                if (!any) done[todo[j]] = 0, ++none;  // not known: all of it is drawn
             }
         });
+        std::printf("%d cells have no place to look from\n", none.load());
     } else {
         std::vector<int> cells;
         for (int i = 0; i < nx * ny * nz; ++i)
@@ -213,8 +257,12 @@ int main(int argc, char** argv) {
             for (std::size_t j; (j = next++) < found.size();) {
                 std::mt19937 random(unsigned(j) * 7919u + unsigned(std::atoi(argv[4])) * 104729u);
                 std::uniform_real_distribution<float> in(0, cell);
-                const int at = cells[random() % cells.size()];
-                const V eye = corner(at) + V{{in(random), in(random), in(random)}};
+                int at = 0;
+                V eye{};
+                do {
+                    at = cells[random() % cells.size()];
+                    eye = corner(at) + V{{in(random), in(random), in(random)}};
+                } while (Outside(eye));
                 std::fill(known.begin(), known.end(), 0);  // as the game reads the table: every cell within 0.35 m
                 for (int k = 0; k < 8; ++k) {
                     int c[3];

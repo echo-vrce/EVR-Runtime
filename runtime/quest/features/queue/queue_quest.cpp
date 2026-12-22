@@ -11,6 +11,7 @@
 #include "game/switches.h"
 #include "hook/hook.h"
 #include "log/log.h"
+#include "menu/queue_again.h"
 
 namespace evr::quest::queue {
 namespace {
@@ -23,6 +24,7 @@ constexpr Pin kPosition = {"_ZNK10NRadEngine8NRadGame11CR15NetGame23MatchmakerQu
 constexpr Pin kEstimate = {"_ZNK10NRadEngine8NRadGame11CR15NetGame32MatchmakerQueueEstimatedWaitTimeEv", 0x128fc54, 0xf940200a};
 constexpr Pin kAverage = {"_ZNK10NRadEngine8NRadGame11CR15NetGame28MatchmakerAverageElapsedTimeEv", 0x128fcc4, 0xf9402008};
 constexpr Pin kPartyInt = {"_ZNK10NRadEngine8NRadGame25CR15NetPartyIntExpressionclERNS1_7SOutputERNS_13SScriptThreadE", 0x232b940, 0xa9be53f5};
+constexpr Pin kSwitch = {"_ZN10NRadEngine8NRadGame23CR15NetMatchmakerQueues25SwitchToQueueForMatchTypeENS_9CSymbol64E", 0x123e04c, 0xf81d0ff6};
 constexpr std::uint32_t kStateTestAt = 0x1c;       // b.ne, after the word below
 constexpr std::uint32_t kStateCompare = 0x71000d1f;  // cmp w8, #3: only in the menu's lobby
 constexpr std::uint32_t kStateBranch = 0x54000261, kNop = 0xd503201f;
@@ -36,6 +38,7 @@ const char* g_url = nullptr;
 int (*g_estimate)(void*) = nullptr;
 void* volatile g_average = nullptr;
 void* volatile g_partyInt = nullptr;
+void* volatile g_switch = nullptr;
 std::atomic<void*> g_netGame{nullptr};
 std::atomic<bool> g_saidEstimate{false}, g_saidStart{false};
 alignas(16) std::uint8_t g_noToken[0x100] = {};
@@ -73,6 +76,16 @@ void DPartyInt(const char* key, void* out, void* thread) {
     if (!g_saidStart.exchange(true)) log::Log("queue: the bar's timer counts from the game's own start time");
 }
 
+// A new search: the pop-up with the place in line opens again when the queue is still the last search's (queue_again.h).
+void* DSwitch(void* queues, std::uint64_t type) {
+    static guard::Site site("SwitchToQueueForMatchType");
+    const auto read = [](std::uint64_t at, void* out, std::size_t n) { return guard::Read(site, at, out, n); };
+    const evr_queue::Again a = evr_queue::SearchAgain(reinterpret_cast<std::uint64_t>(queues), type, read);
+    if (a != evr_queue::Again::No)
+        log::Log("queue: the same queue as the last search: %s", a == evr_queue::Again::JoinsAnew ? "joined again" : "its place is said again");
+    return reinterpret_cast<void* (*)(void*, std::uint64_t)>(g_switch)(queues, type);
+}
+
 bool Hook(void* at, void* detour, void* volatile* original, const char* what) {
     if (at == nullptr) return false;
     const hook::Result r = hook::Install(at, detour, const_cast<void**>(original));
@@ -103,8 +116,9 @@ int InstallAt(const Targets& t, const std::string& apiHost) {
     }
     on += Hook(t.average, reinterpret_cast<void*>(&DAverage), &g_average, "MatchmakerAverageElapsedTime");
     on += Hook(t.partyInt, reinterpret_cast<void*>(&DPartyInt), &g_partyInt, "PartyIntExpression");
+    on += Hook(t.switchTo, reinterpret_cast<void*>(&DSwitch), &g_switch, "SwitchToQueueForMatchType");
     g_on = true;
-    log::Log("queue: %d of 5 parts on; it asks the config's server", on);
+    log::Log("queue: %d of 6 parts on; it asks the config's server", on);
     return on;
 }
 
@@ -115,6 +129,7 @@ void Install(void* libr15, std::uint64_t bias, const std::string& root, const st
     Targets t;
     t.average = Resolve(libr15, bias, kAverage);
     t.partyInt = Resolve(libr15, bias, kPartyInt);
+    t.switchTo = Resolve(libr15, bias, kSwitch);
     const auto word = [&](const Pin& p) {
         auto* at = static_cast<std::uint8_t*>(Resolve(libr15, bias, p));
         return at ? reinterpret_cast<std::uint32_t*>(at + kStateTestAt) : nullptr;

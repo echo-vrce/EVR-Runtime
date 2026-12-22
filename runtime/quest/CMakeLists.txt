@@ -119,7 +119,7 @@ target_sources(evr-runtime PRIVATE features/combat/combat_quest.cpp features/map
 target_sources(evr-runtime PRIVATE features/profiler/profiler_quest.cpp features/profiler/draw_census.cpp features/pipelines/pipelines_quest.cpp
     features/sharpmenu/sharpmenu_quest.cpp features/nullbuffers/nullbuffers_quest.cpp
     features/gameheap/gameheap_quest.cpp
-    features/fullview/fullview_quest.cpp features/settingspage/settingspage_quest.cpp)
+    features/fullview/fullview_quest.cpp features/fullview/draw_once.cpp features/settingspage/settingspage_quest.cpp)
 target_link_libraries(evr-runtime PRIVATE evr_quest_updates evr_quest_createjoin evr_quest_social evr_quest_party)
 # Sign-in (features/login). EVR_QUEST_HTTP_KEY: the community server's RPC key, given at release, never in git.
 target_sources(evr-runtime PRIVATE features/login/login_core.cpp features/login/login_quest.cpp)

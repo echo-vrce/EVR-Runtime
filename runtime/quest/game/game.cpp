@@ -592,6 +592,8 @@ void SetUp(const std::string& root) {
     evr::quest::fullview::SetSightSource([] { return evr::quest::cdn::SideBytes("evr_sight.bin"); });
     evr::quest::fullview::SetMoversSource([] { return evr::quest::cdn::SideBytes("evr_sight_movers.bin"); });
     evr::quest::fullview::SetBlocksSource([] { return evr::quest::cdn::SideBytes("evr_sight_blocks.bin"); });
+    evr::quest::fullview::SetPlainSources([] { return evr::quest::cdn::SideBytes("evr_sight_plain_movers.bin"); },
+                                          [] { return evr::quest::cdn::SideBytes("evr_sight_plain_blocks.bin"); }, &evr::quest::maps::ChristmasLobby);
     evr::quest::fullview::Install(h, m.bias, root);
     evr::quest::settingspage::Install(h, m.bias);     // before VR starts and the menu loads (evr-on-settingspage)
     evr::quest::profiler::SetViewSource(&evr::quest::fullview::View);

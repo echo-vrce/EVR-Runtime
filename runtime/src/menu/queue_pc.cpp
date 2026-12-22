@@ -23,6 +23,7 @@
 #include "earlyquit/lockout.h"
 #include "evr/core.h"
 #include "evr/frame.h"
+#include "menu/queue_again.h"
 
 namespace evr_queue {
 namespace {
@@ -202,6 +203,25 @@ float MatchTimeHook(void* netGame) {
   return seconds > 0 ? static_cast<float>(seconds) : stored;
 }
 
+// CR15NetMatchmakerQueues::SwitchToQueueForMatchType, called by every search: the pop-up with the place in line opened only
+// in the first one (queue_again.h).
+constexpr std::uint64_t kSwitchVA = 0x1401B9300;
+constexpr std::uint8_t kSwitchBytes[] = {0x48, 0x89, 0x5C, 0x24, 0x18, 0x56, 0x48, 0x83, 0xEC, 0x20};
+using SwitchFn = void* (*)(void*, std::uint64_t);
+SwitchFn g_switch = nullptr;
+
+void* SwitchHook(void* queues, std::uint64_t type) {
+  const Again a = SearchAgain(reinterpret_cast<std::uint64_t>(queues), type, [](std::uint64_t at, void* out, std::size_t n) {
+    if (!evr::IsReadable(reinterpret_cast<const void*>(at), n)) return false;
+    std::memcpy(out, reinterpret_cast<const void*>(at), n);
+    return true;
+  });
+  if (a != Again::No)
+    evr::Log(evr::LogLevel::Info, "[EVR.QUEUE] the same queue as the last search: %s",
+             a == Again::JoinsAnew ? "joined again" : "its place is said again");
+  return g_switch(queues, type);
+}
+
 bool WriteCode(std::uint8_t* at, const void* bytes, std::size_t n) {
   DWORD old = 0;
   if (!VirtualProtect(at, n, PAGE_EXECUTE_READWRITE, &old)) return false;
@@ -318,6 +338,8 @@ void Install(int estimateScale) {
            "[EVR.QUEUE] estimate and position outside the menu lobby: %d of 2 on", stateOpen);
   evr::HookVA(kEstimateGetterVA, kEstimateGetterBytes, reinterpret_cast<void*>(&EstimateGetterHook),
               reinterpret_cast<void**>(&g_estimateGetter), "Queue estimate getter");
+  evr::HookVA(kSwitchVA, kSwitchBytes, reinterpret_cast<void*>(&SwitchHook), reinterpret_cast<void**>(&g_switch),
+              "Queue of a new search");
   evr::HookVA(kMatchTimeVA, kMatchTimeBytes, reinterpret_cast<void*>(&MatchTimeHook),
               reinterpret_cast<void**>(&g_matchTime), "Matchmaking estimated time");
 }

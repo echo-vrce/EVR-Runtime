@@ -1,9 +1,11 @@
 #include <gtest/gtest.h>
 
 #include <cstring>
+#include <random>
 #include <vector>
 
 #include "features/fullview/blocks.h"
+#include "features/fullview/draw_once.h"
 #include "features/fullview/fullview_quest.h"
 #include "features/fullview/movers.h"
 #include "features/fullview/sight.h"
@@ -407,6 +409,61 @@ TEST(Blocks, ADrawIsPlannedOnlyWhenEverythingIsKnown) {
     SetBlocksForTest(nullptr, {}, false);
 }
 
+TEST(Blocks, ADrawKeepsItsMeshUntilItRuns) {
+    static Blocks b;
+    ASSERT_TRUE(b.Read(BlocksTable()));
+    auto set = DrawData(30, 2100);
+    set.resize(0x778);
+    std::vector<unsigned char> extras(2 * 0x700);
+    const void* at = extras.data();
+    const std::uint64_t two = 2;
+    std::memcpy(&set[0x708], &at, 8), std::memcpy(&set[0x710], &two, 8);
+    set[0x721] = 1, set[0x72c] = 0x10;  // the second one draws the depth first
+    Matrix away{};
+    away.m[0] = away.m[5] = 1, away.m[8] = 9, away.m[11] = 1, away.m[15] = 0.01f;
+    SetBlocksForTest(&b, {Watch(b, {-5, -5, -5}, true, away)}, true);
+    EXPECT_FALSE(Collect(9, set.data()));  // nothing in view: not even collected
+    EXPECT_EQ(MeshOf(set.data()), 0u);
+    SetBlocksForTest(&b, {Watch(b, {-5, -5, -5})}, true);
+    EXPECT_TRUE(Collect(8, set.data()));  // not the table's
+    EXPECT_EQ(MeshOf(set.data()), 0u);
+    EXPECT_TRUE(Collect(9, set.data()));
+    EXPECT_EQ(MeshOf(set.data()), 9u);
+    EXPECT_EQ(MeshOf(extras.data() + 0x700), 9u);
+    EXPECT_EQ(MeshOf(extras.data()), 0u);  // a shadow's, say: whole
+    SetBlocksForTest(nullptr, {}, false);
+}
+
+TEST(Movers, TheOrdinaryLobbyIsKnownByItsHologram) {
+    static Movers m;
+    static Blocks b;
+    static bool christmas;
+    ASSERT_TRUE(m.Read(MoversTable()) && b.Read(BlocksTable()));
+    christmas = false;
+    SetPlainForTest(&m, &b, [] { return christmas; });
+    const Scene hologram(8, 5), other(9, 5);
+    const auto d = DrawData(30, 2100);
+    const auto plan = [&] {
+        std::uint32_t first = 0, count = 0;
+        struct Run r[kMostRuns];
+        bool hidden = false;
+        return PlanDraw(9, d.data(), &first, &count, r, &hidden);
+    };
+    std::vector<std::uint64_t> hidden;
+    LookForTest(Ahead(-1), -5, -5, -5);
+    EXPECT_EQ(UnseenMeshes(other.self.data(), &hidden), Unseen::kNone);
+    LookForTest(Ahead(-1), -5, -5, -5);  // nothing has said yet which lobby this is: no look is kept
+    EXPECT_EQ(UnseenMeshes(hologram.self.data(), &hidden), Unseen::kNone);
+    EXPECT_EQ(plan(), 0u);
+    LookForTest(Ahead(-1), -5, -5, -5);
+    EXPECT_EQ(UnseenMeshes(hologram.self.data(), &hidden), Unseen::kAll);  // it stands behind the player
+    EXPECT_EQ(plan(), 1u);
+    christmas = true;  // other walls: none of it counts
+    EXPECT_EQ(UnseenMeshes(hologram.self.data(), &hidden), Unseen::kNone);
+    EXPECT_EQ(plan(), 0u);
+    SetPlainForTest(nullptr, nullptr, nullptr);
+}
+
 TEST(Blocks, AFewPixelsAreLeftOut) {
     // 10 pixels of 0.75 mm at 1 m: 5.6 mm2 there; block 0 is 10 m from the eye, block 2 12 m, block 3 13 m.
     const auto n = [](float area) {
@@ -417,4 +474,106 @@ TEST(Blocks, AFewPixelsAreLeftOut) {
     };
     EXPECT_EQ(n(5.625e-6f * 200), 2u);
     EXPECT_EQ(n(5.625e-6f * 20), 0u);
+}
+
+namespace once {
+// Stand-ins for the game: a pool of depth states, a mesh with its name, a set with one depth draw.
+DepthState states[8];
+std::uint32_t used;
+alignas(8) unsigned char pool[0x100];
+const void* poolAt = pool;
+std::uint32_t mainState, depthState;  // what the two draws were made with
+unsigned char *setNow, *initNow;
+int result;
+
+const DepthState* State(std::uint32_t i) { return &states[i]; }
+std::uint32_t Add(const DepthState& s) { return states[used] = s, used++; }
+int InitDraw(void* draw, const void* init) {
+    std::uint32_t s;
+    std::memcpy(&s, static_cast<const unsigned char*>(init) + 0x3cc, 4);
+    (draw == setNow ? mainState : depthState) = s;
+    return 0;
+}
+int InitSet(void* set, const void* init, const void*) {
+    static unsigned char extra[0x700];
+    auto* s = static_cast<unsigned char*>(set);
+    s[0x72c] = 0x31, s[0x72d] = 0x18;
+    OnInitDraw(extra, init);
+    OnInitDraw(set, init);
+    return result;
+}
+int InitMesh(void*, const void*) { return OnInitSet(setNow, initNow, nullptr); }
+
+struct Game {
+    std::vector<unsigned char> set = std::vector<unsigned char>(0x778), init = std::vector<unsigned char>(0x3d8);
+    std::uint64_t name;
+    const void* mesh[1] = {&name};
+    alignas(8) unsigned char shaders[16] = {}, material[0x78] = {}, data[0x20] = {};
+    explicit Game(std::uint64_t model = 0x2a164eab3ceec39f, std::uint16_t type = 1, std::uint32_t state = 6) : name(model) {
+        const void *a = shaders, *b = material, *c = data;
+        std::memcpy(&init[0x388], &a, 8), std::memcpy(shaders + 8, &b, 8), std::memcpy(material + 0x70, &c, 8);
+        std::memcpy(data + 0x1a, &type, 2), std::memcpy(&init[0x3cc], &state, 4);
+        setNow = set.data(), initNow = init.data(), result = 0;
+        used = 7;
+        states[6] = {1, 0, 2, 1, {0, 0, 0, 2, 0, 0, 0, 2}, 0xffff}, states[2] = {1, 1, 1, 0, {}, 0};
+        const std::uint32_t size = 8;
+        const std::uint64_t free = 1;
+        std::memcpy(pool + 0x84, &size, 4), std::memcpy(pool + 0x30, &free, 8);
+        SetDrawOnceForTest({State, Add, &poolAt, InitMesh, InitSet, InitDraw});
+    }
+    void Make() { OnInitMesh(mesh, nullptr); }
+    int Flags() const { return set[0x72c] | set[0x72d] << 8; }
+    bool Untouched() const { return Flags() == 0x1831 && mainState == depthState && used == 7; }
+};
+}  // namespace once
+
+TEST(DrawOnce, TheHologramWritesItsOwnDepth) {
+    once::Game g;
+    g.Make();
+    EXPECT_EQ(g.Flags(), 0x1801);  // only the two bits of the depth draws
+    EXPECT_EQ(once::depthState, 6u);
+    ASSERT_EQ(once::mainState, 7u);
+    DepthState want = once::states[6];
+    want.write = 1, want.compare = 3;
+    EXPECT_EQ(std::memcmp(&once::states[7], &want, sizeof want), 0);  // the stencil part stays
+    g.Make();
+    EXPECT_EQ(once::used, 8u);  // one state for all of its draws
+    std::uint32_t left;
+    std::memcpy(&left, &g.init[0x3cc], 4);
+    EXPECT_EQ(left, 6u);  // the game's own is not written to
+}
+
+TEST(DrawOnce, EverythingElseKeepsItsDepthDraw) {
+    { once::Game g(5); g.Make(); EXPECT_TRUE(g.Untouched()); }                            // another model
+    { once::Game g(0x2a164eab3ceec39f, 10); g.Make(); EXPECT_TRUE(g.Untouched()); }       // holes
+    { once::Game g(0x2a164eab3ceec39f, 1, 2); g.Make(); EXPECT_TRUE(g.Untouched()); }     // writes its depth already
+    { once::Game g(0x2a164eab3ceec39f, 1, ~0u); g.Make(); EXPECT_TRUE(g.Untouched()); }   // no state
+    {
+        once::Game g;  // no room for a state
+        std::memset(once::pool + 0x30, 0, 8);
+        g.Make();
+        EXPECT_TRUE(g.Untouched());
+    }
+    {
+        once::Game g;  // the game could not make the set
+        once::result = 1;
+        g.Make();
+        EXPECT_EQ(g.Flags(), 0x1831);
+    }
+}
+
+// A pixel under many draws, with equal depths among them: the same one is seen either way.
+TEST(DrawOnce, ThePictureIsTheSame) {
+    std::mt19937 r(1);
+    for (int round = 0; round < 20000; ++round) {
+        int depth[8], behind = int(r() % 6);  // what else stands there already
+        for (int& d : depth) d = int(r() % 5);
+        int first = behind, before = -1, now = behind, after = -1;
+        for (int d : depth) first = d < first ? d : first;  // the depth draws
+        for (int i = 0; i < 8; ++i) if (depth[i] == first) before = i;
+        for (int i = 0; i < 8; ++i) if (depth[i] <= now) now = depth[i], after = i;
+        ASSERT_EQ(before, after);
+        ASSERT_EQ(first, now);
+    }
+    SetDrawOnceForTest({});
 }

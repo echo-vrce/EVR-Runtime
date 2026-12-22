@@ -2,10 +2,11 @@
 mips the Quest's own texture has, so its descriptor stays as it is and only the picture is replaced.
 
     python -I build_textures.py --work <work> --pc <folder with posters.zip, posters-xmas.zip> --cosmetics cosmetics.zip
-                                --astcenc astcenc.exe --out <folder>
+                                --astcenc astcenc.exe --frost frost.png --out <folder>
 
 A layer the PC shows as the Quest already does keeps the Quest's own bytes. A texture of ours that the game never had (the
-lobby poster, evr_lobby_poster) gets a record of its own; other entries without a Quest resource are listed.
+lobby poster, evr_lobby_poster) gets a record of its own. Its copy for the Christmas lobby is made here, with --frost: on PC
+the lobby itself lays the frost over the main board, on the Quest it has to be in the picture. Other entries without a Quest resource are listed.
 Made from the game's files: never commit or upload the output from here.
 """
 import argparse
@@ -88,6 +89,14 @@ def rms(a, b):
     return float(np.sqrt(np.mean((x - y) ** 2)))
 
 
+def frosted(image, frost):
+    """`frost` screened over the picture, as dev/xmtools/xmasfrost.py does for the PC's posters"""
+    p, f = (np.asarray(i.convert("RGB"), np.float32) / 255 for i in (image, frost.convert("RGB").resize(image.size, Image.LANCZOS)))
+    out = Image.fromarray((255 * (1 - (1 - p) * (1 - f)) + 0.5).astype(np.uint8)).convert("RGBA")
+    out.putalpha(image.getchannel("A"))
+    return out
+
+
 class Cooker:
     def __init__(self, exe, tmp):
         self.exe, self.tmp, self.n = exe, tmp, 0
@@ -106,12 +115,14 @@ class Cooker:
             return out
         return self.pool.submit(run)
 
-    def new_texture(self, dds):
+    def new_texture(self, dds, frost=None):
         """(record, picture data) of a texture the Quest does not have: one layer, all mips"""
         pc, block = pc_layers(dds), 8
         if len(pc) != 1:
             raise ValueError("a new texture has one layer")
         first = pc[0][0]()
+        if frost is not None:
+            first = frosted(first, frost)
         w, h = first.size
         mips = max(w, h).bit_length()
         done = [self.encode(lambda m=m: first.resize((max(1, w >> m), max(1, h >> m)), Image.BOX), block, "-cs")
@@ -162,6 +173,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     for n in ("work", "pc", "cosmetics", "astcenc", "out"):
         ap.add_argument("--" + n, type=Path, required=True)
+    ap.add_argument("--frost", type=Path, required=True, help="the Christmas screen's overlay, texture 78e6a545b690b943, as a picture")
+    ap.add_argument("--only", help="make this zip alone")
     a = ap.parse_args()
     base = Store.open(a.work / "base" / ANDROID)
     tmp = a.work / "textures"
@@ -171,10 +184,21 @@ def main():
     for zname, src, what in (("posters.zip", a.pc / "posters.zip", "posters"),
                              ("posters-xmas.zip", a.pc / "posters-xmas.zip", "posters"),
                              ("cosmetics.zip", a.cosmetics, "cosmetics")):
+        if a.only not in (None, zname):
+            continue
         print(zname)
         pack = tmp / zname[:-4]
         (pack / "files").mkdir(parents=True)
         entries, missing = [], []
+
+        def put(e, kind, new, suffix):
+            sha = hashlib.sha256(new).hexdigest()
+            (pack / "files" / sha).write_bytes(new)
+            entries.append({"id": e["id"].replace("-pc/", "-quest/") + suffix, "kind": e["kind"], "platform": "quest",
+                            "type": f"{kind:016x}", "name": e["name"], "sha256": sha, "size": len(new),
+                            **({"when": e["when"]} if e.get("when") else {}),
+                            "asset": e["asset"].replace("-pc", "-quest"), "title": e["title"].replace("(pc)", "(Quest)")})
+
         with zipfile.ZipFile(src) as z:
             for e in json.loads(z.read("evr_cdn.json"))["entries"]:
                 name = int(e["name"], 16)
@@ -197,12 +221,21 @@ def main():
                         continue
                     parts = [(GPU, new, "")]
                 for kind, new, suffix in parts:
-                    sha = hashlib.sha256(new).hexdigest()
-                    (pack / "files" / sha).write_bytes(new)
-                    entries.append({"id": e["id"].replace("-pc/", "-quest/") + suffix, "kind": e["kind"], "platform": "quest",
-                                    "type": f"{kind:016x}", "name": e["name"], "sha256": sha, "size": len(new),
-                                    **({"when": e["when"]} if e.get("when") else {}),
-                                    "asset": e["asset"].replace("-pc", "-quest"), "title": e["title"].replace("(pc)", "(Quest)")})
+                    put(e, kind, new, suffix)
+        if zname == "posters-xmas.zip":
+            with zipfile.ZipFile(a.pc / "posters.zip") as z:
+                plain = [e for e in json.loads(z.read("evr_cdn.json"))["entries"]
+                         if e["type"] == PC_GPU and int(e["name"], 16) == LOBBY_POSTER and not e.get("when")]
+                if len(plain) != 1:
+                    sys.exit("posters.zip has no lobby poster to put the frost on")
+                data = z.read("files/" + plain[0]["sha256"])
+            if hashlib.sha256(data).hexdigest() != plain[0]["sha256"]:
+                sys.exit("the lobby poster does not match its hash")
+            record, new = cook.new_texture(data, Image.open(a.frost))
+            e = dict(plain[0], id="xmas-frost/lobby-poster", when="christmas_lobby", asset="xmas-frost-posters",
+                     title="Lobby poster with the Christmas frost (Christmas lobby only)")
+            put(e, TEX, record, "/record")
+            put(e, GPU, new, "")
         if missing:
             print("  no such texture on the Quest:", "; ".join(missing))
         (pack / "evr_cdn.json").write_text(json.dumps({"schema": 1, "entries": entries}), encoding="utf-8")

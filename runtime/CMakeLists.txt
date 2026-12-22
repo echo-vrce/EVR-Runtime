@@ -56,6 +56,7 @@ add_executable(evr_tests
   tests/menu/test_wording.cpp
   tests/menu/test_region_labels.cpp
   tests/menu/test_guild_row.cpp
+  tests/menu/test_queue_again.cpp
   tests/menu/test_config_list.cpp
   tests/menu/test_config_switch.cpp src/menu/config_switch.cpp
   tests/menu/test_evr_settings.cpp

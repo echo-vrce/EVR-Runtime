@@ -221,6 +221,43 @@ void Bad() {
     EXPECT(StartOf(n).empty());
 }
 
+/// The second file server.
+void Backup() {
+    Settings s = Headset("dead", "dead");  // the main one fails: asked once, the other gives everything
+    s.backup = g_url + "/backup/";
+    StartOf(s);
+    Work(s, 1);
+    EXPECT(OnDisk(s) == 5 && Parts(s) == 0);
+    EXPECT(Count(ServerLog("dead"), "GET quest/dev/") == 1 && Count(ServerLog("backup"), "GET quest/dev/") == 5);
+
+    Settings n = Headset("noanswer", "good");  // nothing listens there
+    n.url = "http://127.0.0.1:1/";
+    n.backup = g_url + "/backup2/";
+    StartOf(n);
+    Work(n, 1);
+    EXPECT(OnDisk(n) == 5 && Count(ServerLog("backup2"), "GET quest/dev/") == 5);
+
+    Settings d = Headset("dropmain", "drop_main");  // broken off: goes on at the other one where it stopped
+    d.backup = g_url + "/drop_backup/";
+    StartOf(d);
+    Work(d, 1);
+    EXPECT(OnDisk(d) == 1);
+    const std::string log = ServerLog("drop_backup");
+    EXPECT(Count(log, "GET ") == 1 && Count(log, "bytes=") == 1 && Count(log, "bytes=0-") == 0);
+
+    Settings g = Headset("mainworks", "good");  // the main one works: the other hears nothing
+    g.backup = g_url + "/unused/";
+    StartOf(g);
+    Work(g, 1);
+    EXPECT(OnDisk(g) == 5 && ServerLog("unused").empty());
+
+    Settings b = Headset("bothdead", "good");
+    b.url = b.backup = "http://127.0.0.1:1/";
+    StartOf(b);
+    Work(b, 2);
+    EXPECT(OnDisk(b) == 0 && CurrentProgress().phase == evr_cdn::Phase::Idle);
+}
+
 void Disk(const char* small) {
     Settings s = Headset("full", "big");
     s.freeBytes = [](std::uint64_t* n) { return *n = 1000000, true; };
@@ -744,6 +781,7 @@ int main(int argc, char** argv) {
     Good();
     Dropped();
     Bad();
+    Backup();
     Disk(argc > 5 ? argv[5] : nullptr);
     SpeedAndOwner(argv[0]);
     Starts();

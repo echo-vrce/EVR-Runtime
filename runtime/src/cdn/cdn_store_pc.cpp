@@ -176,7 +176,7 @@ void SaveState(const State& s) {
 
 struct Settings {
   bool on = true;
-  std::string channel, manifest = kManifestUrl, url = kCdnUrl;
+  std::string channel, manifest = kManifestUrl, url = kCdnUrl, backup = kBackupCdnUrl;
   std::uint64_t bytesPerSecond = kBytesPerSecond;
 };
 
@@ -187,7 +187,7 @@ Settings ReadSettings() {
   if (j.contains("cdn") && j["cdn"].is_boolean()) s.on = j["cdn"].get<bool>();
   s.channel = Text(j, "cdn_channel");
   if (const std::string m = Text(j, "cdn_manifest"); !m.empty()) s.manifest = m;
-  if (const std::string u = Text(j, "cdn_url"); !u.empty()) s.url = u.back() == '/' ? u : u + "/";
+  if (const std::string u = Text(j, "cdn_url"); !u.empty()) s.url = u.back() == '/' ? u : u + "/", s.backup.clear();
   if (j.contains("cdn_kbps") && j["cdn_kbps"].is_number_unsigned() && j["cdn_kbps"].get<std::uint64_t>() > 0)
     s.bytesPerSecond = j["cdn_kbps"].get<std::uint64_t>() << 10;
   return s;
@@ -520,11 +520,16 @@ bool Have(State* s, const WantedFile& w) {
   return false;
 }
 
-Got Fetch(State* s, const Settings& settings, const WantedFile& w) {
+Got Fetch(State* s, const Settings& settings, Servers* servers, const WantedFile& w) {
   const std::string file = StorePath(w.sha256), part = file + ".part";
   Log(LogLevel::Info, "[EVR.CDN] %s: downloading", w.path.c_str());
   MoveFileExA(file.c_str(), part.c_str(), MOVEFILE_REPLACE_EXISTING);  // whole, but its unpacked copy is gone
-  if (const Got g = Download(settings.url + w.path, part, settings.bytesPerSecond); g != Got::Yes) return g;
+  Got g = Download(servers->Url(w.path), part, settings.bytesPerSecond);
+  if (g == Got::Later && servers->Failed()) {
+    Log(LogLevel::Warning, "[EVR.CDN] %s: the backup server is asked", w.path.c_str());
+    g = Download(servers->Url(w.path), part, settings.bytesPerSecond);
+  }
+  if (g != Got::Yes) return g;
   SetPhase(Phase::Installing);  // the hash and the unpacking: the bar stays full meanwhile
   if (const std::string sha = HashFile(part); sha != w.sha256) {
     Log(LogLevel::Warning, "[EVR.CDN] %s refused: its sha256 is %s, the manifest says %s", w.path.c_str(), sha.c_str(), w.sha256.c_str());
@@ -607,15 +612,17 @@ void Work(const Settings& settings) {
   SaveState(s);
   Log(LogLevel::Info, "[EVR.CDN] %s: %zu files, %zu to download", folder.c_str(), files.size(), missing.size());
   for (; !missing.empty(); Sleep(missing.empty() ? 0 : kRetryMs)) {
+    Servers servers{settings.url, settings.backup};  // each pass asks the main one first
     std::vector<std::uint64_t> sizes;
-    for (const WantedFile& w : missing) sizes.push_back(RemoteSize(settings.url + w.path));
+    for (const WantedFile& w : missing) sizes.push_back(servers.SizeOf(w.path, RemoteSize));
+    if (servers.onBackup) Log(LogLevel::Warning, "[EVR.CDN] the main server does not answer: this pass uses the backup");
     StartPass(sizes);  // matchmaking waits from here (cdn_progress.h)
     const ULONGLONG start = GetTickCount64();
     std::vector<WantedFile> later;
     int got = 0, refused = 0;
     for (std::size_t i = 0; i < missing.size(); ++i) {
       StartFile(i);
-      const Got g = Fetch(&s, settings, missing[i]);
+      const Got g = Fetch(&s, settings, &servers, missing[i]);
       if (g == Got::Later) later.push_back(missing[i]);
       if (g == Got::Yes) ++got;
       if (g == Got::Never) ++refused;

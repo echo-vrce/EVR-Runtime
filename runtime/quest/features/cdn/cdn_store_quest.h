@@ -10,7 +10,7 @@
 //   <data>/cdn/lock                     held by the one process that works on the folder (shared storage has no lock)
 //
 // config.json in the EVR folder (dev, the PC's keys): "cdn": false turns it off; "cdn_channel" picks "stable" or "beta"
-// whatever the loader says; "cdn_manifest" and "cdn_url" point it at another manifest and file server; "cdn_kbps" sets
+// whatever the loader says; "cdn_manifest" and "cdn_url" point it at another manifest and file server (then without the backup server); "cdn_kbps" sets
 // another speed cap in KB/s. Nothing read from that file is ever logged.
 #pragma once
 
@@ -33,6 +33,7 @@ struct Settings {
     std::set<std::string> unwanted;  // content ids the player turned off (config.json): never in use, scripts included
     std::string channel;  // "cdn_channel"; empty: ask `loaderChannel`
     std::string manifest, url;
+    std::string backup;   // the same files on another server, for when `url` does not answer; empty: none
     std::uint64_t bytesPerSecond = 6ull << 20;  // a download must not starve the match being played
     std::uint64_t spare = 512ull << 20;         // disk space left alone
     std::function<std::string()> loaderChannel;  // "stable" or "beta"; "" while not known

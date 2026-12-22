@@ -9,6 +9,14 @@ does not draw what stands behind a wall (runtime/quest/features/fullview, sight.
     add --table movers: afk/evr_sight_movers.bin, the same for the parts of MOVERS, models the game draws whole or not at all. And with
     `blocks` for `movers` in all of them: afk/evr_sight_blocks.bin, for the blocks of blocks.py
 
+    The ordinary lobby has only the hologram. All of the steps for `movers` and `blocks` again with --plain and content-combat.zip:
+    afk/evr_sight_plain_movers.bin and _plain_blocks.bin, cast against that lobby's own walls.
+
+The small tables (`movers`, and both with --plain): `sight <folder> 1 2`, then audits of 300000 eyes with new seeds until they find
+next to nothing; each puts what it finds into the table. For the Christmas lobby's `movers`, `sight.py grow --but-last --dir <folder>`
+goes between. Its `blocks` are too many for all that: 2 3, `sight.py grow --dir <folder>`, then audits of 12000 eyes. The caster passes over places inside walls, from where all walls are seen
+through; a cell with no other place stays unknown.
+
 A piece counts as hidden from a cell only when no straight line from any of its eye points (at most 1 m apart) to any point
 of the piece misses the lobby's plain walls. Glass, screens, cages, holograms, grips and other pieces never hide anything.
 Made from the game's files: never commit or upload what it writes.
@@ -29,6 +37,7 @@ from build_content import DATA, write_zip  # noqa: E402
 from radstore import ANDROID, MAIN, XMAS, Store, symbol  # noqa: E402
 
 NAME, NAME_MOVERS, NAME_BLOCKS = "afk/evr_sight.bin", "afk/evr_sight_movers.bin", "afk/evr_sight_blocks.bin"
+PLAIN_MOVERS, PLAIN_BLOCKS = "afk/evr_sight_plain_movers.bin", "afk/evr_sight_plain_blocks.bin"
 # Models of the lobbies that the game tests as one box, or not at all: (their level, model, mesh by mesh?). The string of lights
 # spans the whole lobby; the hologram of the arena stands in combat's part of it.
 COMBAT_LOBBY = 0xC4E45D08ACBBF6E1
@@ -140,10 +149,11 @@ def movers(a):
     base, addon = Store.open(a.work / "base" / ANDROID), Store.open(a.work / "addon" / ANDROID, only=[1])
     with tempfile.TemporaryDirectory(dir=a.dir) as tmp:
         with zipfile.ZipFile(a.pack) as z:
-            names = [f"{DATA}/{k}/{n}{e}" for n in (MAIN, XMAS) for k, e in (("manifests", ""), ("packages", "_1"))]
+            ours = (MAIN,) if a.plain else (XMAS, MAIN)
+            names = [f"{DATA}/{k}/{n}{e}" for n in ours for k, e in (("manifests", ""), ("packages", "_1"))]
             for n in names:
                 z.extract(n, tmp)
-        packs = [Store(Path(tmp) / DATA / "manifests" / n, {1: Path(tmp) / DATA / "packages" / f"{n}_1"}) for n in (XMAS, MAIN)]
+        packs = [Store(Path(tmp) / DATA / "manifests" / n, {1: Path(tmp) / DATA / "packages" / f"{n}_1"}) for n in ours]
 
         def rd(k):
             for s in (*packs, addon):
@@ -163,7 +173,7 @@ def movers(a):
         np.concatenate(walls).tofile(a.dir / "occ.bin")
         rooms(base.read(CELLS)).tofile(a.dir / "cells.bin")
         if a.what == "blocks":
-            lobby = F.Lobby(rd)
+            lobby = None if a.plain else F.Lobby(rd)
 
             def others(large):
                 for st in (*packs, addon, base):
@@ -171,7 +181,12 @@ def movers(a):
                         if t in (F.MODEL, MESHES) and not (t == F.MODEL and m in large) and (st is base or st.package((t, m)) == 1):
                             yield from drawn(st.read((t, m)), t == F.MODEL)
             level, model, _ = MOVERS[-1]  # the hologram: many draws of a few pixels each, seen from afar
-            draws = blocks.table(rd, lobby, others) + blocks.whole_draws(rd((MESHES, model)), rd((MESHES_GPU, model)), placed_movers(rd, level, model)[0])
+            draws = [] if a.plain else blocks.table(rd, lobby, others)
+            # The runtime knows a draw by its mesh's name and stretch, and mesh names repeat: one that another model has too stays out.
+            taken = {k for st in (*packs, addon, base) for t, m in st.rows if t in (F.MODEL, MESHES) and m != model
+                     and (st is base or st.package((t, m)) == 1) for k in drawn(st.read((t, m)), t == F.MODEL)}
+            whole = blocks.whole_draws(rd((MESHES, model)), rd((MESHES_GPU, model)), placed_movers(rd, level, model)[0])
+            draws += [d for d in whole if d[0] not in taken]
             rng, pts, off, box, head = np.random.default_rng(1), [], [0], [], b""
             for (name, first, count), parts in draws:
                 head += struct.pack("<Q4I", name, first, count, len(box), len(parts))
@@ -186,7 +201,7 @@ def movers(a):
             what = f"{len(draws)} draws in {len(box)} blocks"
         else:
             rng, rows, pts, off, box = np.random.default_rng(1), [], [], [0], []
-            for level, model, parts in MOVERS:
+            for level, model, parts in MOVERS[-1:] if a.plain else MOVERS:
                 found = [F.triangles(rd((MESHES_GPU, model)), q).astype(float) for q in F.meshes(rd((MESHES, model)))]
                 places = placed_movers(rd, level, model)
                 if not places:
@@ -196,7 +211,7 @@ def movers(a):
                         t = (np.array(F.turned_all(v[:4], t.reshape(-1, 3) * v[7:10])) + v[4:7]).reshape(-1, 3, 3)
                         lo, hi = t.reshape(-1, 3).min(0) - 0.05, t.reshape(-1, 3).max(0) + 0.05
                         corner = [lo + (hi - lo) * (x, y, z) for x in (0, .5, 1) for y in (0, .5, 1) for z in (0, .5, 1)]
-                        pts.append(np.concatenate([t[rng.integers(0, len(t), min(600, 24 + int(60 * (hi - lo).max())))].mean(1), corner]))
+                        pts.append(np.concatenate([t[rng.integers(0, len(t), min(2400, 96 + int(400 * (hi - lo).max())))].mean(1), corner]))
                         off.append(off[-1] + len(pts[-1]))
                         box.append((*lo, *hi))
                         rows.append(struct.pack("<Q3fI", model, *v[4:7], part if parts else WHOLE))
@@ -225,12 +240,38 @@ def table(d):
     if len(rows) >= 0xFFFF:
         raise F.FixError("too many cells")
     bits = np.unpackbits(seen[done], axis=1, bitorder="little")[:, :n].sum(1)
+    if not done.any():
+        raise F.FixError("nothing was cast: the table would know no place")  # once shipped so
     print(f"{done.sum()} cells of {lo[3]} m, {len(rows)} different; seen of {n} pieces: {np.percentile(bits, [10, 50, 90])}")
     return b"EVRV" + struct.pack("<I4f5I", 1, *lo, nx, ny, nz, n, len(rows)) + box.tobytes() + index.tobytes() + rows.tobytes()
 
 
+def grow(a):
+    """A piece seen from a cell counts as seen from the cells around it too: the caster's few eyes and points miss narrow gaps."""
+    f = a.dir / "seen.bin"
+    b = bytearray(f.read_bytes())
+    nx, ny, nz, n = map(int, struct.unpack_from("<4f", b, 16))
+    cells, stride = nx * ny * nz, (n + 7) // 8
+    seen = np.frombuffer(bytes(b), "u1", cells * stride, 32).reshape(nz, ny, nx, stride)
+    done = np.frombuffer(bytes(b), "u1", cells, 32 + cells * stride).reshape(nz, ny, nx, 1)
+    before, was = int(np.unpackbits(seen).sum()), seen
+    for axis in range(3):
+        wide = np.pad(seen, [(1, 1) if k == axis else (0, 0) for k in range(4)])
+        at = lambda i: tuple(slice(i, wide.shape[axis] - 2 + i) if k == axis else slice(None) for k in range(4))  # noqa: E731
+        seen = wide[at(0)] | wide[at(1)] | wide[at(2)]
+    if a.but_last:  # the hologram: cast from many points, and worth hiding wherever it can be
+        bit = np.uint8(1 << (n - 1) % 8)
+        seen[..., (n - 1) // 8] = seen[..., (n - 1) // 8] & ~bit | was[..., (n - 1) // 8] & bit
+    seen = seen * (done != 0)
+    b[32:32 + cells * stride] = seen.astype("u1").tobytes()
+    f.write_bytes(b)
+    print(f"seen: {before / max(1, done.sum()) / n:.1%} of the pieces from a cell before, {np.unpackbits(seen).sum() / max(1, done.sum()) / n:.1%} now")
+
+
 def add(a):
     name, first = {"movers": (NAME_MOVERS, "movers.bin"), "blocks": (NAME_BLOCKS, "blocks.bin"), "pieces": (NAME, None)}[a.table]
+    if a.plain:
+        name = {"movers": PLAIN_MOVERS, "blocks": PLAIN_BLOCKS}[a.table]
     new = {name: ((a.dir / first).read_bytes() if first else b"") + table(a.dir)}
     with zipfile.ZipFile(a.pack) as z, tempfile.TemporaryDirectory(dir=a.dir) as tmp:
         pack = json.loads(z.read("pack.json"))
@@ -240,15 +281,21 @@ def add(a):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", choices=("scene", "movers", "blocks", "add"))
+    ap.add_argument("what", choices=("scene", "movers", "blocks", "grow", "add"))
     ap.add_argument("--work", type=Path)
-    ap.add_argument("--pack", type=Path, required=True)
+    ap.add_argument("--pack", type=Path)
     ap.add_argument("--dir", type=Path, required=True)
     ap.add_argument("--out", type=Path)
     ap.add_argument("--table", choices=("pieces", "movers", "blocks"), default="pieces", help="add: what the folder is of")
+    ap.add_argument("--but-last", action="store_true", help="grow: leave the last piece (movers: the hologram) as it is")
+    ap.add_argument("--plain", action="store_true", help="the ordinary lobby's, for content-combat.zip")
     a = ap.parse_args()
+    if a.pack is None and a.what != "grow":
+        ap.error("--pack is missing")
+    if a.plain and (a.what == "scene" or (a.what == "add" and a.table == "pieces")):
+        ap.error("--plain is for movers and blocks")
     a.dir.mkdir(parents=True, exist_ok=True)
-    {"scene": scene, "movers": movers, "blocks": movers, "add": add}[a.what](a)
+    {"scene": scene, "movers": movers, "blocks": movers, "grow": grow, "add": add}[a.what](a)
 
 
 if __name__ == "__main__":
