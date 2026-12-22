@@ -24,6 +24,11 @@ std::string SideBytes(const std::string& name);
 /// EchoCombat's, set without writing into its folder. One name; `name` must stay.
 void ServeEmpty(const char* name);
 
+/// The same for EchoCombat's CPU and GPU boost (its afk_perflvl_tail.h: combat maps, the lobby and its combat wing, never
+/// an Echo Arena level). A file of the player's own or of a pack in use wins. `folder`: where the one that is not empty
+/// is written, private to the app. Call it before HookRuntimeOpens. False, one line logged: it cannot be written.
+bool ServeSpeed(const std::string& folder);
+
 /// Swaps the slots of libr15.so. False when its open is not swapped. Logs one line.
 bool HookGameOpens();
 /// The same for every libvrapi.so in the process (the APK's may only pass calls on to another one). Those already

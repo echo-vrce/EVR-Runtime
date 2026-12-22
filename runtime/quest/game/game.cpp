@@ -183,14 +183,15 @@ Ret DR15GameUpdate(EVR_ARGS) {  // (this, u64)
         evr::quest::earlyquit::OnFrame(); prof::Lap(prof::kEarlyquit); // the warning bit (stage B)
         evr::quest::invite::OnFrame(reinterpret_cast<void*>(a0)); prof::Lap(prof::kInvite);  // a staged join (stage B); x0 is the CR15Game
         evr::quest::uitext::OnFrame(reinterpret_cast<void*>(a0)); prof::Lap(prof::kUiText);  // posted menu texts
-        evr::quest::friends::OnPanelFrame(); prof::Lap(prof::kFriendsPanel);  // the friends panel (only with evr-on-friendspanel)
-        evr::quest::configswitch::OnFrame(); prof::Lap(prof::kChangeConfig);  // CHANGE CONFIG (only with evr-on-changeconfig)
+        evr::quest::friends::OnPanelFrame(); prof::Lap(prof::kFriendsPanel);  // the friends panel (evr-off-friendspanel: off)
+        evr::quest::configswitch::OnFrame(); prof::Lap(prof::kChangeConfig);  // CHANGE CONFIG (evr-off-changeconfig: off)
         evr::quest::regions::OnRowFrame(); prof::Lap(prof::kRegions);  // the GUILD row's texts (stage B only; lane U3)
         evr::quest::veilnet::OnFrame(reinterpret_cast<void*>(a0)); prof::Lap(prof::kVeilnet);  // netgame look (only with evr-observe-veilnet)
-        evr::quest::cdn::OnFrame(); prof::Lap(prof::kCdn);       // the terminals while content downloads (only with evr-on-cdn)
+        evr::quest::pipelines::OnFrame();
+        evr::quest::cdn::OnFrame(); prof::Lap(prof::kCdn);       // the terminals while content downloads (evr-off-cdn: off)
         evr::quest::station::OnFrame(); prof::Lap(prof::kStation);   // equipment-station look (only with evr-observe-station; lane ST1)
-        evr::quest::maps::OnFrame(); prof::Lap(prof::kMaps);      // the Christmas lobby (only with evr-on-maps)
-        evr::quest::combat::OnFrame(); prof::Lap(prof::kCombat);    // VeilNet over the game (only with evr-on-combat); after veilnet
+        evr::quest::maps::OnFrame(); prof::Lap(prof::kMaps);      // the Christmas lobby (evr-off-maps: off)
+        evr::quest::combat::OnFrame(); prof::Lap(prof::kCombat);    // VeilNet over the game (evr-off-combat: off); after veilnet
         evr::quest::login::OnFrame(); prof::Lap(prof::kLogin);     // the login-failed page's sign-in code
         evr::quest::sharpmenu::OnFrame(reinterpret_cast<void*>(a0)); prof::Lap(prof::kSharpmenu);  // is it the menu?
         prof::EndFeatures();
@@ -508,6 +509,18 @@ void Work(const std::string& root) {
     CheckFriendsPins(h, m.bias);  // M8, check only
     g_bias = m.bias;
 
+    // Before the hooks: the game asks for its social object once, early. Asked before parties were ready, it kept Meta's
+    // for the whole run and no invite went out (seen on a headset, 2026-12-22).
+    {
+        uint64_t lo = ~0ull, hi = 0;  // libr15's executable range, for party's "callback is game code" check
+        for (const module::Segment& s : m.exec) {
+            if (s.start < lo) lo = s.start;
+            if (s.start + s.size > hi) hi = s.start + s.size;
+        }
+        if (hi == 0) lo = 0;
+        evr::quest::party::Install(root, m.bias, lo, hi);  // stage A: observes through DSocial / DTcpRaise
+    }
+
     // M4-M7: pass-through hooks, each one switchable off with a file evr-nohook-<label> in the loader's folder.
     int installed = 0;
     for (int i = 0; i < kPinCount; ++i) {
@@ -554,11 +567,11 @@ void Work(const std::string& root) {
     log::Log("features %s", evr::quest::switches::Summary(root).c_str());
     // Features (runtime/quest/features/<name>/): each resolves and hooks its own table after the identity check.
     evr::quest::pipelines::Install(h, m.bias, root);  // before the game starts Vulkan (evr-on-pipelines)
-    evr::quest::nullbuffers::Install(h, m.bias, root);  // evr-on-nullbuffers
+    evr::quest::nullbuffers::Install(h, m.bias, root);
     evr::quest::fullview::SetSightSource([] { return evr::quest::cdn::SideBytes("evr_sight.bin"); });
     evr::quest::fullview::SetMoversSource([] { return evr::quest::cdn::SideBytes("evr_sight_movers.bin"); });
     evr::quest::fullview::SetBlocksSource([] { return evr::quest::cdn::SideBytes("evr_sight_blocks.bin"); });
-    evr::quest::fullview::Install(h, m.bias, root);     // evr-on-fullview
+    evr::quest::fullview::Install(h, m.bias, root);
     evr::quest::settingspage::Install(h, m.bias);     // before VR starts and the menu loads (evr-on-settingspage)
     evr::quest::profiler::SetViewSource(&evr::quest::fullview::View);
     evr::quest::profiler::SetPoolSource(&evr::quest::gameheap::Free);
@@ -587,16 +600,7 @@ void Work(const std::string& root) {
     evr::quest::friends::SetPosterSource(&evr::quest::cdn::HasLobbyPoster);
     evr::quest::friends::Install(root, m.bias);  // stage A observers; stage B needs evr-on-friends (never on in tests)
     evr::quest::cdn::Install(root, h, m.bias);    // the observer on Attach; downloads and terminals need evr-on-cdn
-    {
-        uint64_t lo = ~0ull, hi = 0;  // libr15's executable range, for party's "callback is game code" check
-        for (const module::Segment& s : m.exec) {
-            if (s.start < lo) lo = s.start;
-            if (s.start + s.size > hi) hi = s.start + s.size;
-        }
-        if (hi == 0) lo = 0;
-        evr::quest::party::Install(root, m.bias, lo, hi);  // stage A: observes through DSocial / DTcpRaise
-    }
-    evr::quest::invite::Install(h, m.bias, root);  // stage A: metric lengths; stage B needs evr-on-invite (never)
+    evr::quest::invite::Install(h, m.bias, root);  // stage A: metric lengths; stage B on by default
     evr::quest::resources::packages::Init(h, m.bias, root);
     evr::quest::resources::Install(h, m.bias, root, id.md5);  // level by file: 0 checks, 1 observe, 2 serve
     evr::quest::updates::Install(root);     // menu-level edits (dry run in stage A); needs the registry above

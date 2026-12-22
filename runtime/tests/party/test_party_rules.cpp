@@ -133,10 +133,30 @@ TEST(PartyRules, InviteOutsidePartyCreatesThenHandsOut) {
   EXPECT_TRUE(p.ReadyInvites().empty());
 }
 
+TEST(PartyRules, InviteByAccountNumberGoesOutOnceThePartyExists) {
+  Party p;
+  p.SetSelf(kMe);
+  EXPECT_TRUE(p.QueueAccountInvite(0).empty());
+  EXPECT_TRUE(p.QueueAccountInvite(kMe).empty());
+  const auto out = p.QueueAccountInvite(kAlice);
+  ASSERT_EQ(out.size(), 1u);
+  EXPECT_EQ(out[0].symbol, sym::kCreate);
+  EXPECT_TRUE(p.QueueAccountInvite(kAlice).empty());  // pressed twice
+  EXPECT_TRUE(p.ReadyAccountInvites().empty());
+  Feed(p, sym::kCreateSuccess, Two(kParty, kMe));
+  const auto sent = p.ReadyAccountInvites();
+  ASSERT_EQ(sent.size(), 1u);
+  EXPECT_EQ(sent[0].symbol, sym::kInviteRequest);
+  ASSERT_EQ(sent[0].bytes.size(), 0x28u);
+  EXPECT_EQ(Read64(sent[0].bytes.data() + 0x20), kAlice);
+  EXPECT_TRUE(p.ReadyAccountInvites().empty());
+}
+
 TEST(PartyRules, CreateFailureDropsQueuedInvites) {
   Party p;
   p.SetSelf(kMe);
   p.QueueInvite("alice-user");
+  p.QueueAccountInvite(kAlice);
   const std::vector<std::uint8_t> code{1};
   Feed(p, sym::kCreateFailure, code);
   EXPECT_FALSE(p.Creating());
@@ -144,6 +164,7 @@ TEST(PartyRules, CreateFailureDropsQueuedInvites) {
   p.Create();
   Feed(p, sym::kCreateSuccess, Two(kParty, kMe));
   EXPECT_TRUE(p.ReadyInvites().empty());
+  EXPECT_TRUE(p.ReadyAccountInvites().empty());
 }
 
 TEST(PartyRules, AcceptInviteJoinsWithMembersFromData) {
@@ -347,6 +368,7 @@ TEST(PartyRules, SymbolsAreAtlasTokens) {
   EXPECT_EQ(evr::Symbol64("SNSPartyCreateRequest"), sym::kCreate);
   EXPECT_EQ(evr::Symbol64("SNSPartyJoinSuccess"), sym::kJoinSuccess);
   EXPECT_EQ(evr::Symbol64("SNSPartyInviteResponse"), sym::kInviteResponse);
+  EXPECT_EQ(evr::Symbol64("SNSPartyInviteRequest"), sym::kInviteRequest);
   EXPECT_EQ(evr::Symbol64("SNSPartyDataNotify"), sym::kDataNotify);
   EXPECT_EQ(evr::Symbol64("SNSPartyKickNotify"), sym::kKickNotify);
 }

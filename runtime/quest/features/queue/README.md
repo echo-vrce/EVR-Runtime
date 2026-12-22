@@ -1,6 +1,6 @@
 # features/queue: the matchmaker queue and the FIND MATCH bar's times
 
-Off until `evr-on-queue`. PC: `runtime/src/menu/queue_pc.cpp`. All addresses READ in the original `libr15.so`; tests with stand-ins
+On by default; off with `evr-off-queue`. PC: `runtime/src/menu/queue_pc.cpp`. All addresses READ in the original `libr15.so`; tests with stand-ins
 (`tests/`, arm64 emulator). Not tried on a headset.
 
 | PC | Quest |

@@ -10,9 +10,14 @@
 //     feature keeps that meaning: it checks the file itself before asking here, and Decide reports kOffFile.
 //   - `evr-on-<name>` is still accepted and changes nothing (Why::kOnFile in the start line).
 //   - off beats look beats on when several files exist.
-// Still OFF unless their `evr-on-` file exists (no off file): invite, cdn, packages (the AddPackage hook: it
-// kills the Christmas lobby), veilnet (whose switch is `evr-observe-veilnet`: it only looks; `evr-on-veilnet` is
-// reserved and decides nothing today). Test switches (`evr-test-*`, `evr-nohook-*`, `evr-selftest-*`) are not here.
+// Since 0.11.1 the rest that players get is on by default too: invite, cdn, friendspanel, changeconfig, scriptpatches,
+// queue, combat, maps, pipelines, nullbuffers, gameheap, fullview, sharpmenu, settingspage, speed. In 0.11.0 they still
+// waited for their `evr-on-` files, which only the test headset had: a fresh install had none of them. For these,
+// `evr-off-<name>` and `evr-look-<name>` both turn the feature off. A feature for players must be default on here.
+// Still OFF unless their `evr-on-` file exists (no off file), none of them for players: packages (the AddPackage hook:
+// it kills the Christmas lobby), veilnet (whose switch is `evr-observe-veilnet`: it only looks; `evr-on-veilnet` is
+// reserved and decides nothing today), station, profiler (it measures and writes files). Test switches (`evr-test-*`,
+// `evr-nohook-*`, `evr-selftest-*`) are not here.
 // Parties have no row: they are on in every build (features/party).
 // `evr-disable` (runtime_quest.cpp) still turns the whole runtime off before any of this is read.
 #pragma once
@@ -44,24 +49,25 @@ inline constexpr Feature kTable[] = {
     {"friends", true, "evr-on-friends", "evr-off-friends", "evr-look-friends"},
     {"regions", true, "evr-on-regions", "evr-off-regions", "evr-look-regions"},
     {"login", true, "evr-on-login", "evr-off-login", "evr-look-login"},
-    {"invite", false, "evr-on-invite", nullptr, nullptr},
-    {"cdn", false, "evr-on-cdn", nullptr, nullptr},
-    {"friendspanel", false, "evr-on-friendspanel", nullptr, nullptr},  // features/friends/panel_quest: needs evr-on-cdn too
-    {"changeconfig", false, "evr-on-changeconfig", nullptr, nullptr},  // features/configswitch: CHANGE CONFIG
-    {"scriptpatches", false, "evr-on-scriptpatches", nullptr, nullptr},  // features/scripts/script_patches, card text colour
-    {"queue", false, "evr-on-queue", nullptr, nullptr},                // features/queue: the FIND MATCH bar's times
+    {"invite", true, "evr-on-invite", "evr-off-invite", "evr-look-invite"},
+    {"cdn", true, "evr-on-cdn", "evr-off-cdn", "evr-look-cdn"},
+    {"friendspanel", true, "evr-on-friendspanel", "evr-off-friendspanel", "evr-look-friendspanel"},  // features/friends/panel_quest: needs cdn too
+    {"changeconfig", true, "evr-on-changeconfig", "evr-off-changeconfig", "evr-look-changeconfig"},  // features/configswitch: CHANGE CONFIG
+    {"scriptpatches", true, "evr-on-scriptpatches", "evr-off-scriptpatches", "evr-look-scriptpatches"},  // features/scripts/script_patches, card text colour
+    {"queue", true, "evr-on-queue", "evr-off-queue", "evr-look-queue"},                // features/queue: the FIND MATCH bar's times
     {"packages", false, "evr-on-packages", nullptr, nullptr},
     {"veilnet", false, "evr-observe-veilnet", nullptr, nullptr},
-    {"combat", false, "evr-on-combat", nullptr, nullptr},  // features/combat: VeilNet over the game, stock lists
-    {"maps", false, "evr-on-maps", nullptr, nullptr},      // features/maps: the Christmas lobby
+    {"combat", true, "evr-on-combat", "evr-off-combat", "evr-look-combat"},  // features/combat: VeilNet over the game, stock lists
+    {"maps", true, "evr-on-maps", "evr-off-maps", "evr-look-maps"},      // features/maps: the Christmas lobby
+    {"speed", true, "evr-on-speed", "evr-off-speed", "evr-look-speed"},  // features/cdn: EchoCombat's CPU and GPU boost
     {"station", false, "evr-on-station", nullptr, nullptr},  // lane ST1: stage B on its file; evr-observe-station = look only, evr-off-station wins (in the feature)
     {"profiler", false, "evr-on-profiler", nullptr, nullptr},    // features/profiler: names the cause of every slow frame
-    {"pipelines", false, "evr-on-pipelines", nullptr, nullptr},  // features/pipelines: keeps the compiled shader pipelines
-    {"nullbuffers", false, "evr-on-nullbuffers", nullptr, nullptr},  // features/nullbuffers: zeros in the slots a draw leaves empty
-    {"gameheap", false, "evr-on-gameheap", nullptr, nullptr},  // features/gameheap: room in the game's own memory pool
-    {"fullview", false, "evr-on-fullview", nullptr, nullptr},  // features/fullview: models that vanish in view
-    {"sharpmenu", false, "evr-on-sharpmenu", nullptr, nullptr},  // features/sharpmenu: the headset sharpens the menu's image
-    {"settingspage", false, "evr-on-settingspage", nullptr, nullptr},  // features/settingspage: the page EVR-Runtime in the settings menu
+    {"pipelines", true, "evr-on-pipelines", "evr-off-pipelines", "evr-look-pipelines"},  // features/pipelines: keeps the compiled shader pipelines
+    {"nullbuffers", true, "evr-on-nullbuffers", "evr-off-nullbuffers", "evr-look-nullbuffers"},  // features/nullbuffers: zeros in the slots a draw leaves empty
+    {"gameheap", true, "evr-on-gameheap", "evr-off-gameheap", "evr-look-gameheap"},  // features/gameheap: room in the game's own memory pool
+    {"fullview", true, "evr-on-fullview", "evr-off-fullview", "evr-look-fullview"},  // features/fullview: models that vanish in view
+    {"sharpmenu", true, "evr-on-sharpmenu", "evr-off-sharpmenu", "evr-look-sharpmenu"},  // features/sharpmenu: the headset sharpens the menu's image
+    {"settingspage", true, "evr-on-settingspage", "evr-off-settingspage", "evr-look-settingspage"},  // features/settingspage: the page EVR-Runtime in the settings menu
 };
 inline constexpr std::size_t kCount = sizeof(kTable) / sizeof(kTable[0]);
 

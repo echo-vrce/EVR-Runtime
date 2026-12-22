@@ -326,6 +326,28 @@ void EmptySwitch() {
     ResetRedirectForTests();
 }
 
+/// EchoCombat's CPU and GPU boost: there without files, and a file of the player's or of a pack wins.
+void SpeedSwitches() {
+    ResetRedirectForTests();
+    const std::string dir = g_dir + "/speed/files/afk", own = g_dir + "/speed/private";
+    MakeFolders(dir);
+    const auto at = [&](const char* name) { return Resolve((dir + "/" + name).c_str()); };
+    InUse u;
+    u.side["gpulvl.on"] = "/of/a/pack";
+    EXPECT(SetInUse(std::move(u)));
+    EXPECT(at("cpulvl.on").empty() && at("cpulvllobby.on").empty());  // nothing before it is asked for
+    EXPECT(ServeSpeed(own) && ServeSpeed(own));
+    EXPECT(Text(at("cpulvl.on")) == "reboost");
+    EXPECT(at("cpulvllobby.on") == "/dev/null" && at("gpulvllobby.on") == "/dev/null" && at("gpulvl.on") == "/of/a/pack");
+    EXPECT(at("perfthread.on").empty());
+    evr::WriteFileAtomic(dir + "/cpulvl.on", "high");
+    EXPECT(at("cpulvl.on").empty());  // the player's own
+    ResetRedirectForTests();
+    Refuse();  // no pack in use
+    EXPECT(ServeSpeed(own) && at("gpulvl.on") == "/dev/null");
+    ResetRedirectForTests();
+}
+
 // What the game reads for (type, name): the bytes of the package file its row names, unpacked.
 std::string GameReads(const std::string& manifest, const std::function<std::string(std::uint32_t)>& package, std::uint64_t type,
                       std::uint64_t name) {
@@ -526,7 +548,9 @@ void Terminal(const std::string& libs) {
     if (game == nullptr) return Check(false, "Terminal: no stand-in");
     void* const at[] = {::dlsym(game, "in_status"),
                         ::dlsym(game, "_ZN10NRadEngine11CCanvasUICS7SetTextENS_18SCompactPoolHandleENS_9CSymbol64EPKc"),
-                        ::dlsym(game, "in_send")};
+                        ::dlsym(game, "in_send"), ::dlsym(game, "in_find")};
+    const auto find = reinterpret_cast<void (*)(std::uint64_t, std::uint64_t)>(at[3]);
+    const int* finds = static_cast<const int*>(::dlsym(game, "g_finds"));
     const auto set = reinterpret_cast<void (*)(std::uint64_t, std::uint64_t, std::uint64_t, const char*)>(::dlsym(game, "in_text"));
     const auto status = reinterpret_cast<std::uint64_t (*)(std::uint64_t, std::uint8_t*)>(at[0]);
     const char* text = static_cast<const char*>(::dlsym(game, "g_text"));
@@ -556,6 +580,8 @@ void Terminal(const std::string& libs) {
     frame();
     set(addr(system), 0x70001, item, "PUBLIC MATCH");
     EXPECT(std::strcmp(text, "PUBLIC MATCH") == 0 && AllowEvent(addr(space), event(press)));
+    find(1, 2);
+    EXPECT(*finds == 1);  // nothing downloads: a search goes through
     evr_cdn::Progress p;
     p.phase = evr_cdn::Phase::Downloading;
     p.done = 42, p.total = 100, p.file = 1, p.files = 1;
@@ -563,6 +589,8 @@ void Terminal(const std::string& libs) {
     frame();
     EXPECT(std::strcmp(text, "DOWNLOADING 42%") == 0);
     EXPECT(status(0, flags) == 77 && std::memcmp(flags, evr_cdn::DecodeStatus(evr_cdn::kGreyStatus).b, 8) == 0);
+    find(1, 2);
+    EXPECT(*finds == 1);  // held
     EXPECT(!AllowEvent(addr(space), event(press)) && AllowEvent(addr(space), event(other)) && AllowEvent(addr(slots), event(press)));
     set(addr(system), 0x70001, item, "PUBLIC MATCH");
     EXPECT(std::strcmp(text, "DOWNLOADING 42%") == 0);
@@ -575,12 +603,16 @@ void Terminal(const std::string& libs) {
     EXPECT(std::strcmp(text, "PUBLIC MATCH") == 0 && *sends == 2 && sent[0] == evr_cdn::kCanceled && sent[1] == evr_cdn::kRedraw);
     status(0, flags);
     EXPECT(flags[2] == 1 && AllowEvent(addr(space), event(press)));
+    find(1, 2);
+    EXPECT(*finds == 2);
     // The level has gone: its canvas is another one's now, so it is not written.
     pool[(0xb8 + 0xb0) / 8] = 0x9999;
     const int before = *texts;
     SetProgressForTests(p);
     frame();
     EXPECT(*texts == before);
+    find(1, 2);
+    EXPECT(*finds == 3);  // no terminal here: a search is not held
     SetProgressForTests({});
     frame();
 }
@@ -681,6 +713,7 @@ int main(int argc, char** argv) {
     Starts();
     RemoveCombat();
     EmptySwitch();
+    SpeedSwitches();
     Content(libs);
     Textures(real);
     Terminal(libs);

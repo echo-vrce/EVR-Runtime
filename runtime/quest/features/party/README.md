@@ -4,6 +4,10 @@
 **On in every build, no switch** (the owner's rule, as on PC). Only missing pins keep it off (`party off: ...` in the log).
 The lines below that speak of stage A, stage B and `evr-on-party` are how it was built and tested before.
 - `MemberId(0)` is the login number from LoginSuccess (offset 24 of the message), so Atlas accepts it.
+- `game.cpp` installs parties before its hooks: the game asks for the social object once, and asked too early it kept Meta's
+  for the whole run, so no invite went out (seen on a headset 2026-12-22, fixed in 0.11.1).
+- The tablet names a player in the lobby who is no friend by account number: invited with the game's own
+  `SNSPartyInviteRequest` once the party exists (0.11.1; not yet tried between two players).
 - Without a session (`features/login`) invites and names are not requested; the game's own party messages still go out.
 - Measured off the headset: the 16 tests, and in the real game on an emulator `party on: social object ready, up to 10 members`.
   Not tested: a party between two headsets, or a headset and a PC.

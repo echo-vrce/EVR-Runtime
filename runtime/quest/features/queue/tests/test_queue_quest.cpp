@@ -35,7 +35,12 @@ static int StandInEstimate(void*) { return g_seconds; }
 TEST(Queue, OffWithoutTheSwitchOrAServer) {
     EXPECT_EQ(q::Address("https://graph.oculus.com"), nullptr);
     EXPECT_EQ(q::TokenStandIn(), 0u);
-    q::Install(nullptr, 0, "/nowhere", "https://h");
+    q::Install(nullptr, 0, "/nowhere", "");  // on by default, but no server
+    EXPECT_EQ(q::TokenStandIn(), 0u);
+    const std::string off = std::string(testing::TempDir()) + "evr-off-queue";
+    std::fclose(std::fopen(off.c_str(), "w"));
+    q::Install(nullptr, 0, off.substr(0, off.rfind('/')), "https://h");
+    std::remove(off.c_str());
     EXPECT_EQ(q::TokenStandIn(), 0u);
 }
 

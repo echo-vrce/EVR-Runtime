@@ -276,10 +276,21 @@ TEST(PartyObject, NoAccountIdMeansNothingQueued) {
     EXPECT_EQ(QueuedCount(), 0u);
 }
 
-TEST(PartyObject, NotAFriendMeansNothingQueued) {
+TEST(PartyObject, SomeoneInTheLobbyIsInvitedByAccountNumber) {
     Fresh();
-    Slot<void (*)(void*, std::uint64_t)>(8)(Object(), 0x5555);
-    EXPECT_EQ(QueuedCount(), 0u);
+    Login();
+    Slot<void (*)(void*, std::uint32_t, std::uint64_t)>(41)(Object(), 0, 0x5555);
+    Frame();
+    Dispatch(g_broadcaster, sym::kCreateSuccess, kPeer, Two(kParty, kMe).data(), 16);
+    Update();
+    Frame();
+    int invites = 0;
+    for (const Sent& s : g_sent)
+        if (s.symbol == sym::kInviteRequest) {
+            ++invites;
+            EXPECT_EQ(Read64(s.bytes.data() + 0x20), 0x5555u);
+        }
+    EXPECT_EQ(invites, 1);
 }
 
 TEST(PartyObject, UnknownConnectionSendsNothing) {

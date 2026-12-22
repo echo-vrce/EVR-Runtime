@@ -12,25 +12,25 @@ seen on a headset. The switches are empty files in the EVR folder (`README.md`).
 | Playing without a Meta account | own platform library: id, name, microphone | on | tests |
 | Party | same, up to 10 | on, no switch | tests, emulator |
 | Friends list | names and online state | on | tests, stand-in |
-| - panel in the menu: pictures, profile page, remove friend, invite | same | `evr-on-friendspanel` and `evr-on-cdn` | tests on the emulator |
-| Create game, join by code | same, code and expiry on the page; join through the menu's PLAY. No copy to a clipboard: nowhere to paste it in the headset | `evr-on-invite` | tests on the emulator, stand-in server |
+| - panel in the menu: pictures, profile page, remove friend, invite | same | on; `evr-off-friendspanel` | tests on the emulator |
+| Create game, join by code | same, code and expiry on the page; join through the menu's PLAY. No copy to a clipboard: nowhere to paste it in the headset | on; `evr-off-invite` | tests on the emulator, stand-in server |
 | Regions and guild in the wizard | same; a guild change shows when the page loads again | on | tests |
 | Wording | texts that go through the menu's text setter | on | headset (before) |
-| - texts inside scripts | same | `evr-on-scriptpatches` | tests on the store APK's scripts |
+| - texts inside scripts | same | on; `evr-off-scriptpatches` | tests on the store APK's scripts |
 | Early quit | level and lockout end | on | tests |
-| - tablet notice, FIND MATCH bar, EARLY QUIT page and card | same | `evr-on-scriptpatches` | tests on the store APK's scripts |
-| CHANGE CONFIG page | same, with `config.json` in the EVR folder | `evr-on-changeconfig` | tests on the emulator; the restart not |
-| Matchmaker queue, times on the FIND MATCH bar | same; the gate itself is open on Quest | `evr-on-queue` | tests with stand-ins |
+| - tablet notice, FIND MATCH bar, EARLY QUIT page and card | same | on; `evr-off-scriptpatches` | tests on the store APK's scripts |
+| CHANGE CONFIG page | same, with `config.json` in the EVR folder | on; `evr-off-changeconfig` | tests on the emulator; the restart not |
+| Matchmaker queue, times on the FIND MATCH bar | same; the gate itself is open on Quest | on; `evr-off-queue` | tests with stand-ins |
 | Cosmetic items, rarity, colours | same | on | headset (before) |
-| - card text colour | same | `evr-on-scriptpatches` | read in the script; not seen in the game |
-| CDN: posters, cosmetics | same pictures in the Quest's formats | `evr-on-cdn` | emulator, `verify.py` |
-| CDN: content packs, scripts outside the APK | same rules; merged without AddPackage | `evr-on-cdn` | emulator, `verify.py` |
-| EchoCombat | same numbers, names, station layout and announcer as PC 2.0.10; MEDIGUN off as on PC | `evr-on-combat` | starts in the real game on an emulator; no match played |
-| Christmas lobby | same question to the server | `evr-on-maps` | tests |
+| - card text colour | same | on; `evr-off-scriptpatches` | read in the script; not seen in the game |
+| CDN: posters, cosmetics | same pictures in the Quest's formats | on; `evr-off-cdn` | emulator, `verify.py` |
+| CDN: content packs, scripts outside the APK | same rules; merged without AddPackage | on; `evr-off-cdn` | emulator, `verify.py` |
+| EchoCombat | same numbers, names, station layout and announcer as PC 2.0.10; MEDIGUN off as on PC | on; `evr-off-combat` | starts in the real game on an emulator; no match played |
+| Christmas lobby | same question to the server | on; `evr-off-maps` | tests |
 | Frame profiler | Quest only: names the cause of every slow frame, files in `EVR/profiler` | `evr-on-profiler` | its test program on the headset (no game): 8 us a frame, 0.07 % of a refresh, own thread 0.35 % of a core; the game with it: not tested |
-| Kept shader pipelines | Quest only: writes the cache file Echo reads at each start | `evr-on-pipelines` | file format tests; in the game: not tested |
-| Sharper menu picture | Quest only: asks the headset's compositor to sharpen, menu only | `evr-on-sharpmenu` | tests; in the game: not tested |
-| Settings page EVR-Runtime | Quest only so far: resolution, refresh rate, flip hands, remove combat; its logic is shared (`menu/evr_settings.h`) | `evr-on-settingspage` | tests; hooks install in the real game on an emulator; on a headset: not tested |
+| Kept shader pipelines | Quest only: writes the cache file Echo reads at each start | on; `evr-off-pipelines` | file format tests; in the game: not tested |
+| Sharper menu picture | Quest only: asks the headset's compositor to sharpen, menu only | on; `evr-off-sharpmenu` | tests; in the game: not tested |
+| Settings page EVR-Runtime | Quest only so far: resolution, refresh rate, flip hands, remove combat; its logic is shared (`menu/evr_settings.h`) | on; `evr-off-settingspage` | tests; hooks install in the real game on an emulator; on a headset: not tested |
 | Hand tracking and OpenXR | through `libvrapi.so` | on | stage on the emulator |
 
 ## First headset round, in this order

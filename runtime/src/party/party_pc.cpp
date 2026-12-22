@@ -392,17 +392,19 @@ void S_SetJoinableInternal(void*, std::uint32_t joinable) {
   Queue(g_party.SetLocked(joinable == 0), joinable != 0 ? "unlock" : "lock");
 }
 
-// SendInvite and the invite UI's target: a friend's id from the FriendId slot (Symbol64 of their Nakama user id).
+// SendInvite and the invite UI's target: a friend's id from the FriendId slot (Symbol64 of their Nakama user id), or the
+// account number of a player in the lobby who is no friend.
 void InviteFriend(std::uint64_t target) {
   const evr_social::Friend* f = evr_social::Friends().Find(target);
-  if (f == nullptr || f->userId.empty()) {
-    Log(LogLevel::Info, "[EVR.PARTY] invite: id 0x%016llx is not a friend in the roster", (unsigned long long)target);
-    return;
-  }
   std::lock_guard<std::mutex> lock(g_mutex);
   EnsureSelf();
   if (g_party.Self() == 0) {
     Log(LogLevel::Warning, "[EVR.PARTY] invite: no account id in the game's login config");
+    return;
+  }
+  if (f == nullptr || f->userId.empty()) {
+    Queue(g_party.QueueAccountInvite(target), "invite by account number (creates the party)");
+    Log(LogLevel::Info, "[EVR.PARTY] invite to a player who is not in the friends list queued");
     return;
   }
   Queue(g_party.QueueInvite(f->userId), "invite (creates the party)");
@@ -750,6 +752,7 @@ void S_Update(void* self, const void*) {
     ShareLocal(self);
     if (g_party.InParty() && g_party.IsHost() && !g_party.Busy())
       Queue(g_party.SetLocked(!HostWantsJoinable(self)), "host joinable");
+    Queue(g_party.ReadyAccountInvites(), "invite by account number");
     const std::vector<std::string> invites = g_party.ReadyInvites();
     if (!invites.empty()) {
       g_inviteQueue.insert(g_inviteQueue.end(), invites.begin(), invites.end());

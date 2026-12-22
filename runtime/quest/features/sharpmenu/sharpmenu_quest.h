@@ -1,7 +1,7 @@
 // The menu's image sharpened by the headset (XR_FB_composition_layer_settings, quality sharpening): Echo renders each
 // eye at 1680 x 1760 and the compositor enlarges it to the panel, which leaves text and card edges soft. Only while the
 // menu is the place loaded: the GPU has time to spare there. Works with every libvrapi.so built on OpenXR (EchoCombat's,
-// our shim, the store's). README.md. Off unless <root>/evr-on-sharpmenu exists.
+// our shim, the store's). README.md. On by default; off with <root>/evr-off-sharpmenu.
 #pragma once
 
 #include <string>

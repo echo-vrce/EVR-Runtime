@@ -315,7 +315,7 @@ bool NoSmoke(const void* table, uint64_t size, const void** out, uint64_t* outSi
 void Install(void* libr15, uint64_t bias, const std::string& root) {
     SetLibR15(bias);
     if (!switches::Decide(root, "maps").stageB)
-        return log::Log("maps off (no evr-on-maps in the EVR folder): the normal lobby");
+        return log::Log("maps off (evr-off-maps or evr-look-maps): the normal lobby");
     g_wanted = combat::Wanted(root, "maps");
     g_file = root + "/evr-maps-guard.json";
     void* const load = Resolve(libr15, bias, kLoadLevel);
@@ -331,7 +331,7 @@ void Install(void* libr15, uint64_t bias, const std::string& root) {
     if (!evr::RegisterResourceTransform(kEffectsType, kLobbyLowspec, &NoSmoke, nullptr, "lobby without smoke"))
         log::Log("maps: the lobby's smoke stays");
     g_on.store(true);
-    log::Log("maps on (evr-on-maps): the lobby is asked for before it loads");
+    log::Log("maps on: the lobby is asked for before it loads");
 }
 
 void OnFrame() {

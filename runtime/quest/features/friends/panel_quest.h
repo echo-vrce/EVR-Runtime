@@ -1,7 +1,7 @@
 // The FRIENDS panel in the Quest's main menu: what friends_install_pc.cpp and friends_panel_pc.cpp do on PC. The panel's
 // logic, canvases and level edits are the shared ones of runtime/src/friends/.
 //
-// Off without the file evr-on-friendspanel, and it needs evr-on-cdn: the avatars' textures are new names, which the game
+// On by default (evr-off-friendspanel: off), and it needs the cdn feature: the avatars' textures are new names, which the game
 // only knows from the CDN's merged manifest. Whether that manifest is in use is asked once, when the menu's first table is
 // read; without it all seven edits stay out and the stock menu shows (a picture the game does not know unloads the level).
 #pragma once

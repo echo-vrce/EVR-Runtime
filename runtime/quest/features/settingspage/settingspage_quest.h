@@ -1,5 +1,5 @@
 // The page "EVR-Runtime" in the game's settings menu: texture resolution, refresh rate, flipped hands, no EchoCombat. README.md.
-// What there is to pick and how it is kept: runtime/src/menu/evr_settings.h. Off unless <root>/evr-on-settingspage exists.
+// What there is to pick and how it is kept: runtime/src/menu/evr_settings.h. On by default; off with <root>/evr-off-settingspage.
 #pragma once
 
 #include <cstdint>

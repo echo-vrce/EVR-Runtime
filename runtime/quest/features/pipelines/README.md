@@ -1,6 +1,6 @@
 # features/pipelines: keep the compiled shader pipelines
 
-**On only with `evr-on-pipelines`.**
+**On by default; off with `evr-off-pipelines`.**
 
 Echo compiles a shader pipeline the first time something is drawn, and holds a busy lock while it does. At every start it looks for its own
 cache, `<temp folder>/vkpipelinecache_<driver id>` (`CGRawInterfaceVK::LoadPipelineCache`), but nothing in libr15 calls the function that writes
@@ -11,7 +11,7 @@ This writes Echo's file for it: from a slow background thread, 20 s after a good
 EchoCombat and without.
 
 - A start that read the file and never reached 600 passes deletes it at the next start.
-- Removing `evr-on-pipelines` deletes the file.
+- `evr-off-pipelines` deletes the file.
 - 48 MB at most.
 - **It cannot help the first start after an install or a driver update**: everything is still compiled once.
 

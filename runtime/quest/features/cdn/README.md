@@ -1,7 +1,7 @@
 # features/cdn: posters, cosmetics and content packs from the public CDN
 
 The Quest twin of `runtime/src/cdn/`, with the PC's own code for the manifest, the pack format and the merge.
-**On only with `evr-on-cdn`** in the EVR folder. EchoCombat also needs `evr-on-combat`, the Christmas lobby `evr-on-maps`.
+**On by default; off with `evr-off-cdn`** in the EVR folder. EchoCombat is off with `evr-off-combat`, the Christmas lobby with `evr-off-maps`.
 
 | File | What |
 |---|---|

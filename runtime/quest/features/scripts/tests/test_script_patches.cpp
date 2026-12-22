@@ -103,9 +103,11 @@ TEST_F(ScriptPatches, TheTextsAreReplacedInPlace) {
 TEST_F(ScriptPatches, ALoadedScriptFollowsTheNotice) {
     char root[] = "/data/local/tmp/evr_quest_tests/tmp/spXXXXXX";
     ASSERT_NE(mkdtemp(root), nullptr);
+    const std::string off = std::string(root) + "/evr-off-scriptpatches";
+    std::ofstream(off) << "";
     sp::Install(root);
     EXPECT_FALSE(sp::On());
-    std::ofstream(std::string(root) + "/evr-on-scriptpatches") << "";
+    std::remove(off.c_str());  // on by default
     sp::Install(root);
     ASSERT_TRUE(sp::On());
     void* h = sc::OpenForTests((Dir() + "/" + kTablet).c_str(), RTLD_NOW);

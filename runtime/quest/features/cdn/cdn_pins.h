@@ -28,16 +28,18 @@ constexpr game::Pin kCdnPins[kCdnPinCount] = {
 };
 
 // The lobby terminals (cdn_terminal_quest.cpp). vaddr and size from the same file's .dynsym; argument registers read from
-// the code: MatchmakingStatus x1 = its 8 flag bytes; SetText x0 = the canvas system, w1 = the canvas handle, x2 = the
+// the code: MatchmakingStatus x1 = its 8 flag bytes (BindExpression, what the scripts call: the expression's own operator()
+// is inlined there and never runs); FindMatch x0 = the net game, x1 = the settings; SetText x0 = the canvas system, w1 = the canvas handle, x2 = the
 // item, x3 = the text (its import slot is swapped, the function belongs to features/wording); SendComponentEvent
 // (game/pins.h owns the hook) is only called.
-enum TerminalPinId : int { kTerminalStatus, kTerminalText, kTerminalSend, kTerminalPinCount };
+enum TerminalPinId : int { kTerminalStatus, kTerminalText, kTerminalSend, kTerminalFind, kTerminalPinCount };
 
 constexpr game::Pin kTerminalPins[kTerminalPinCount] = {
     {"cdn.MatchmakingStatus",
-     "_ZNK10NRadEngine8NRadGame34CR15NetMatchmakingStatusExpressionclERNS1_7SOutputERNS_13SScriptThreadE", 0x0232a0cc, 128},
+     "_ZN10NRadEngine14BindExpressionINS_8NRadGame34CR15NetMatchmakingStatusExpressionEEEvRNS_13SScriptThreadEPvS5_PFvS5_xiS5_E", 0x023842d0, 268},
     {"cdn.SetText", "_ZN10NRadEngine11CCanvasUICS7SetTextENS_18SCompactPoolHandleENS_9CSymbol64EPKc", 0x0139111c, 0},
     {"cdn.SendComponentEvent", "_ZN10NRadEngine13CncaGameSpace18SendComponentEventERKNS_15SComponentEventEj", 0x01807264, 0},
+    {"cdn.FindMatch", "_ZN10NRadEngine8NRadGame11CR15NetGame9FindMatchENS0_20SR15NetMatchSettingsE", 0x01296548, 404},
 };
 
 }  // namespace evr::quest::cdn

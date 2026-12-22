@@ -1,6 +1,6 @@
 # features/settingspage: the page "EVR-Runtime" in the game's settings menu
 
-**On only with `evr-on-settingspage`.** The picks are kept in `evr-settings.json` in the EVR folder. What can be picked, the file and the
+**On by default; off with `evr-off-settingspage`.** The picks are kept in `evr-settings.json` in the EVR folder. What can be picked, the file and the
 page's JSON are in `runtime/src/menu/evr_settings.h`, which knows no platform: the PC can show the same page from it.
 
 | Row | Values | Works | Without |
@@ -8,7 +8,7 @@ page's JSON are in `runtime/src/menu/evr_settings.h`, which knows no platform: t
 | Texture Resolution | Very Low .. Ultra, sizes per headset | 0.7 s after the last press, live | a headset without a size table: no row |
 | Refresh Rate | Automatic and what the headset reports | live | no `XR_FB_display_refresh_rate`, or one rate only: no row |
 | Flip Hands | Off, Turn Palms Over, Swap Left And Right | live | - |
-| Remove Combat (Requires Restart) | Off, On | from the next start | `evr-on-cdn` off: no row |
+| Remove Combat (Requires Restart) | Off, On | from the next start | cdn off: no row |
 
 ## How
 - **Page.** The game reads its settings pages from JSON. For the menu's component (a GAMEPLAY page and AUDIO) one page is appended; the

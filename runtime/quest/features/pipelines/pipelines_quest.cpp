@@ -43,6 +43,15 @@ constexpr u32 kTempCode[3] = {0x52825008, 0x8b080000, 0xd65f03c0};  // mov w8,#0
 u64 g_bias = 0;
 std::string g_marker, g_note;  // <data>/pipelines.trying, <data>/pipelines.file: the path last written
 std::atomic<bool> g_good{false}, g_on{false};
+std::atomic<u32> g_frames{0};
+
+/// Whether the game's loop runs. It stops seconds before Echo takes the graphics driver down (or while the app is paused):
+/// asking the driver after that crashed in vkGetPipelineCacheData (2026-12-22, when Echo was closed).
+bool GameRuns() {
+    const u32 before = g_frames.load(std::memory_order_relaxed);
+    usleep(100000);
+    return g_frames.load(std::memory_order_relaxed) != before;
+}
 
 bool ReadMem(u64 at, void* out, size_t n) {
     iovec l{out, n}, r{reinterpret_cast<void*>(at), n};
@@ -81,6 +90,7 @@ void Loop() {
     setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), 15);
     while (!g_good.load()) sleep(2);
     sleep(20);  // EchoCombat merges its own cache into this one early on; that needs the cache to itself
+    while (!GameRuns()) sleep(2);
     Device d;
     const std::string why = Find(&d);
     if (!why.empty()) return log::Log("pipelines: off: %s", why.c_str());
@@ -89,6 +99,7 @@ void Loop() {
     if (stat(d.path.c_str(), &st) == 0 && st.st_size > static_cast<off_t>(P::kHead)) rule.saved = static_cast<size_t>(st.st_size) - P::kHead;
     log::Log("pipelines: the game's file %s", rule.saved ? ("has " + std::to_string(rule.saved / 1024) + " KB from an earlier start").c_str() : "does not exist yet");
     for (int failed = 0; failed < 3; sleep(10)) {
+        if (!GameRuns()) continue;
         size_t size = 0;
         if (d.get(d.dev, d.cache, &size, nullptr) != VK_SUCCESS || !rule.Look(size)) continue;
         if (size > P::kMaxData) return log::Log("pipelines: stopped: the cache has %zu MB", size >> 20);
@@ -119,6 +130,8 @@ void Loop() {
 
 bool SaveTo(const std::string& path, const std::string& file) { return evr::WriteFileAtomic(path, file); }
 
+void OnFrame() { g_frames.fetch_add(1, std::memory_order_relaxed); }
+
 void StartIsGood() {
     if (!g_on.load()) return;
     std::thread([] {
@@ -134,7 +147,7 @@ void Install(void* libr15, std::uint64_t bias, const std::string& root) {
         // Switched off again: the file goes too, so the game starts as it always did.
         if (!file.empty()) unlink(file.c_str()), unlink(g_note.c_str());
         unlink(g_marker.c_str());
-        return log::Log("pipelines: off (no evr-on-pipelines)");
+        return log::Log("pipelines: off (evr-off-pipelines or evr-look-pipelines)");
     }
     u32 code[3] = {};
     if (reinterpret_cast<u64>(dlsym(libr15, kSave)) != bias + kSaveAt || dlsym(libr15, kLoad) == nullptr ||

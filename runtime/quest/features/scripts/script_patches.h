@@ -1,7 +1,7 @@
 // The PC's edits inside the game's script libraries, on Quest (README.md): the early-quit notice, the FIND MATCH bar, the
 // EARLY QUIT page and card (rules: runtime/src/earlyquit/lockout_rules.h), and the texts that skip the text setter
 // (runtime/src/menu/wording.h). Each edit is one code word, checked against the whole function around it; a script that
-// differs stays as it is. Behind `evr-on-scriptpatches`.
+// differs stays as it is. On by default; off with `evr-off-scriptpatches`.
 #pragma once
 
 #include <cstddef>

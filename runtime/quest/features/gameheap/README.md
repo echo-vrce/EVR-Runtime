@@ -14,4 +14,4 @@ leaves them.
 - 1024 render target layouts in place of 512, as EchoCombat does.
 - `Free()` gives the free MB of the game's seven pools; the profiler writes them every two seconds (`P` lines).
 
-Off unless `<root>/evr-on-gameheap` exists.
+On by default; off with `<root>/evr-off-gameheap`.

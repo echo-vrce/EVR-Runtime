@@ -1,6 +1,6 @@
 # features/maps: the Christmas lobby
 
-**On only with `evr-on-maps`** (and `evr-on-cdn`, which brings the pack).
+**On by default; off with `evr-off-maps`** (needs cdn, which brings the pack).
 
 The pack's resources are in the merged manifest but asleep. When a server is joined it is asked, as on PC
 (`runtime/src/maps/lobby_ask_rules.h`), whether it hosts the Christmas lobby. Only then `maps_quest.cpp` wakes the pack in the
@@ -52,7 +52,7 @@ If the picture freezes: hold the Meta button, quit the game, start it again.
 1. A server that hosts it: `echo-rust-server --season xmas` (everyone gets it) or `ask`, the default (only who asks). It has
    to be the build of its `xmas-season` branch; an older one does not answer and the normal lobby loads. Join a social lobby on it.
 2. The headset's date between 1 December and 7 January, and `config.json` without `"maps": false`.
-3. Empty files `evr-on-cdn` and `evr-on-maps` in the EVR folder. First without `evr-on-combat`, later with it.
+3. No switch files. First with `evr-off-combat`, later without it.
    A pack that is not on the CDN yet: serve its folder from the PC (`python -m http.server 18480`, `adb reverse tcp:18480
    tcp:18480`) and set `"cdn_manifest"` and `"cdn_url"` in `config.json` to it (`http://127.0.0.1:18480/..`); take both out
    afterwards. `runtime/tools/quest_packs/manifest_entries.py` makes the manifest's entries.

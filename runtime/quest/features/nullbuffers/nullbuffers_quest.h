@@ -1,7 +1,7 @@
 // Gives every draw a buffer of zeros in the slots Echo leaves empty. CGStateCache::GetDescriptorSet skips an input that
 // has no buffer, so the new set keeps whatever its memory held and the GPU reads from a wild address. README.md.
 // It also keeps the draw sets Echo frees and hands them out again (set_store.h).
-// Off unless <root>/evr-on-nullbuffers exists.
+// On by default; off with <root>/evr-off-nullbuffers.
 #pragma once
 
 #include <cstdint>

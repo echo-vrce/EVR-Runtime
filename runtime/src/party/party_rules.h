@@ -92,6 +92,7 @@ inline constexpr std::uint64_t kDataUpdate = 0x3448ca6e8d9dd0ceULL;
 inline constexpr std::uint64_t kKick = 0xfaf57beb59917d64ULL;
 inline constexpr std::uint64_t kPass = 0x518543cd886a6946ULL;
 inline constexpr std::uint64_t kInviteResponse = 0xe3654a09203555a3ULL;
+inline constexpr std::uint64_t kInviteRequest = 0xcf13f934540b5f5eULL;  // SNSPartyInviteRequest: the target's account number
 // replies
 inline constexpr std::uint64_t kCreateSuccess = 0x0b7ac20124523993ULL;
 inline constexpr std::uint64_t kCreateFailure = 0x0b6fd60b2b423885ULL;
@@ -318,6 +319,22 @@ class Party {
     return out;
   }
 
+  /// Invites a player by account number, as the tablet names someone in the lobby who is no friend: the game's own
+  /// invite message. Outside a party this creates one first; ReadyAccountInvites has the messages once it exists.
+  std::vector<Message> QueueAccountInvite(std::uint64_t accountId) {
+    if (accountId == 0 || HasMember(accountId)) return {};
+    if (std::find(pendingAccounts_.begin(), pendingAccounts_.end(), accountId) == pendingAccounts_.end())
+      pendingAccounts_.push_back(accountId);
+    return partyId_ == 0 ? Create() : std::vector<Message>{};
+  }
+  std::vector<Message> ReadyAccountInvites() {
+    if (partyId_ == 0 || Busy()) return {};
+    std::vector<Message> out;
+    for (const std::uint64_t id : pendingAccounts_) out.push_back(Standard(sym::kInviteRequest, selfUuid_, id));
+    pendingAccounts_.clear();
+    return out;
+  }
+
   std::vector<Message> Join(std::uint64_t partyId) {
     if (self_ == 0 || partyId == 0 || partyId == partyId_ || Busy()) return {};
     StartJoin(partyId, 0);
@@ -385,6 +402,7 @@ class Party {
     ClearParty();
     creating_ = false;
     pendingInvites_.clear();
+    pendingAccounts_.clear();
     if (had) Push(EventKind::kLeft);
   }
 
@@ -411,6 +429,7 @@ class Party {
         if (!creating_) return true;
         creating_ = false;
         pendingInvites_.clear();
+        pendingAccounts_.clear();
         Push(EventKind::kCreateFailed, n >= 1 ? p[0] : 0);
         return true;
       case sym::kJoinSuccess: {
@@ -598,6 +617,7 @@ class Party {
   JsonText partyData_;           // the leader's party data, as a member holds it
   std::vector<Invite> invites_;  // arrival order
   std::vector<std::string> pendingInvites_;
+  std::vector<std::uint64_t> pendingAccounts_;
   std::uint32_t seq_ = 0;
   std::vector<Event> events_;
 };

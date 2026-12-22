@@ -277,6 +277,7 @@ void Start(const char* picks, F&& body, const char* device = "eureka", bool on =
         g_root = root;
         for (const char* f : {"/evr-on-settingspage", "/evr-on-cdn"})
             if (on) std::fclose(std::fopen((g_root + f).c_str(), "w"));
+        if (!on) std::fclose(std::fopen((g_root + "/evr-off-settingspage").c_str(), "w"));
         g_files[g_root + "/evr-settings.json"] = picks;
         g_lib = static_cast<unsigned char*>(std::calloc(1, 0x37b0000));
         const std::pair<u64, u32> code[] = {{0x1888ad4, 0xf000f895}, {0x1888ad8, 0x911e02b5}, {0x1888b34, 0xf000f896}, {0x1888b38, 0xf94202c8}};
@@ -287,7 +288,7 @@ void Start(const char* picks, F&& body, const char* device = "eureka", bool on =
         settingspage::SetDeviceForTests(device);
         settingspage::Prepare(g_root);
         body();
-        for (const char* f : {"/evr-on-settingspage", "/evr-on-cdn", ""}) std::remove((g_root + f).c_str());
+        for (const char* f : {"/evr-on-settingspage", "/evr-on-cdn", "/evr-off-settingspage", ""}) std::remove((g_root + f).c_str());
         std::fflush(nullptr);
         _exit(testing::Test::HasFailure() ? 1 : 0);
     }
@@ -303,7 +304,7 @@ void Frame() { EXPECT_EQ(Slot("CheckForResize", &CheckForResize)(g_engine.data()
 
 }  // namespace
 
-TEST(SettingsPage, OffWithoutItsSwitch) {
+TEST(SettingsPage, OffByItsSwitch) {
     Start(R"({"hands":"sides"})", [] {
         Install();
         EXPECT_TRUE(g_slots.empty());

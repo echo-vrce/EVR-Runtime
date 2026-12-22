@@ -1,7 +1,8 @@
 // The lobby matchmaking terminals while the CDN downloads (cdn_progress.h), Quest side: cdn_terminal_pc.cpp's rules
 // over libr15's own functions.
 //
-//   - CR15NetMatchmakingStatusExpression::operator() is hooked: while a pass runs every script reads kGreyStatus;
+//   - the scripts' reader of the matchmaking status (BindExpression) is hooked: while a pass runs they read kGreyStatus;
+//   - CR15NetGame::FindMatch does nothing while a pass runs and a terminal is known, however it was asked for;
 //   - CCanvasUICS::SetText is seen through libr15's import slot (features/wording patches the function itself, so both
 //     work): it learns which canvas carries the header, and shows the progress there and in the lock's reasons;
 //   - AllowEvent drops the presses sent into a terminal's game space (called by game.cpp's SendComponentEvent hook).
@@ -38,6 +39,8 @@ using StatusFn = std::uint64_t (*)(std::uint64_t, std::uint8_t*, std::uint64_t, 
 using TextFn = void (*)(std::uint64_t, std::uint64_t, std::uint64_t, const char*);
 using SendFn = void (*)(std::uint64_t, const void*, std::uint32_t);
 
+using FindFn = void (*)(std::uint64_t, std::uint64_t);
+void* volatile g_find = nullptr;
 void* volatile g_status = nullptr;       // written by Install before its patch is live
 std::atomic<void*> g_text{nullptr};      // the function itself until the slot is swapped, then what the slot held
 SendFn g_send = nullptr;  // SendComponentEvent, set before g_on
@@ -114,6 +117,18 @@ std::uint64_t DStatus(std::uint64_t node, std::uint8_t* out, std::uint64_t a2, s
         std::memcpy(out, grey.b, 8);
     }
     return r;
+}
+
+void DFind(std::uint64_t game, std::uint64_t settings) {
+    if (g_holding.load(std::memory_order_relaxed)) {
+        bool terminal = false;
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            for (const Header& h : g_headers) terminal = terminal || Same(h);
+        }
+        if (terminal) return Log(LogLevel::Info, "[EVR.CDN] a match search waits: content downloads");
+    }
+    reinterpret_cast<FindFn>(g_find)(game, settings);
 }
 
 /// As the game sends its delegate events: no sender, no key.
@@ -209,6 +224,8 @@ int HookTerminal(void* const* at) {
         Log(LogLevel::Warning, "[EVR.CDN] terminals left alone: MatchmakingStatus: %s", s.reason.c_str());
         return 1;
     }
+    const hook::Result f = hook::Install(at[kTerminalFind], reinterpret_cast<void*>(&DFind), const_cast<void**>(&g_find));
+    if (!f.ok) Log(LogLevel::Warning, "[EVR.CDN] match searches are not held: %s", f.reason.c_str());
     g_on.store(true);
     Log(LogLevel::Info, "[EVR.CDN] terminals show the download progress");
     return 2;

@@ -9,6 +9,7 @@ set -u
 cd "$(dirname "$0")/../../../../.." || exit 1
 mkdir -p "$OUT/on" "$OUT/none"
 : > "$OUT/on/evr-on-combat"; : > "$OUT/on/evr-on-maps"
+: > "$OUT/none/evr-off-combat"; : > "$OUT/none/evr-off-maps"
 CC=clang++; [ -f "$NDK/clang++.exe" ] && CC=clang++.exe
 Q=runtime/quest; F=$Q/features
 build() { "$NDK/$CC" --target=aarch64-linux-android29 -std=c++17 -O1 -static -Wall -Wextra -Werror -I$Q -Iruntime/src -Iruntime/include \

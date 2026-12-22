@@ -1,6 +1,6 @@
 # features/configswitch: CHANGE CONFIG
 
-Off until `evr-on-changeconfig`. The feature is the PC's (`runtime/src/menu/config_switch.cpp`: pages, texts, download, checks); this
+On by default; off with `evr-off-changeconfig`. The feature is the PC's (`runtime/src/menu/config_switch.cpp`: pages, texts, download, checks); this
 folder gives it the Quest's parts: `config.json` in the EVR folder, the previous one and the cached list in the app's private folder,
 canvas texts, and a restart through the loader's `EvrRestart`. A `config.json` is never logged. If one of the parts is missing the
 page stays stock. The sign-in is kept per server (`session-<hash>.json`), so a switch never shows one server's token to another.

@@ -40,7 +40,7 @@ constexpr uint64_t kCardClicked = evr::Symbol64("evt_card_clicked"), kCloseLink 
 constexpr int kPlayFrames = 90;                                // then the direct begin
 constexpr int kAfterCreate = 30, kAfterClose = 90, kEvery = 10;  // frames in which the pages' texts are written again
 
-constexpr const char* kSwitchFile = "evr-on-invite";
+constexpr const char* kSwitchFile = "evr-off-invite";
 constexpr const char* kAddressFile = "evr-invite-service";
 
 struct State {
@@ -271,10 +271,10 @@ InstallResult Install(void* libr15, uint64_t bias, const std::string& root) {
     }
     log::Log("invite check BeginMultiplayer %s, routing words %d/%d, empty SUuid %s", begin ? "found" : "NOT FOUND", words,
              nWords, t.nil ? "found" : "not found");
-    const bool stageB = evr::quest::switches::Decide(root, "invite").stageB;  // default A (game/switches.h)
+    const bool stageB = evr::quest::switches::Decide(root, "invite").stageB;  // default B (game/switches.h)
     std::string address;
     if (!stageB) {
-        log::Log("invite stage B off (no %s): MetricLog lengths only, no request", kSwitchFile);
+        log::Log("invite stage B off (%s or evr-look-invite): MetricLog lengths only, no request", kSwitchFile);
     } else {
         const char* from = "";
         address = StageBAddress(root, &from);

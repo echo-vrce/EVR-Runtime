@@ -94,7 +94,7 @@ std::int32_t DEndFrame(std::uint64_t session, const X::FrameEnd* frame) {
 
 void Prepare(const std::string& root) {
     g_on.store(switches::Decide(root, "sharpmenu").stageB);
-    if (!g_on.load()) log::Log("sharpmenu: off (no evr-on-sharpmenu)");
+    if (!g_on.load()) log::Log("sharpmenu: off (evr-off-sharpmenu or evr-look-sharpmenu)");
 }
 
 void HookVrapi() {

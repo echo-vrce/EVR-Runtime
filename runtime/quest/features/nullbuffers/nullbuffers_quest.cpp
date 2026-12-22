@@ -241,7 +241,7 @@ void StartIsGood() {
 }
 
 void Install(void*, std::uint64_t bias, const std::string& root) {
-    if (!switches::Decide(root, "nullbuffers").stageB) return log::Log("nullbuffers: off (no evr-on-nullbuffers)");
+    if (!switches::Decide(root, "nullbuffers").stageB) return log::Log("nullbuffers: off (evr-off-nullbuffers or evr-look-nullbuffers)");
     u32 code = 0;
     if (!ReadMem(bias + kSkip, &code, 4) || code != kSkipCode) return log::Log("nullbuffers: off: the game's code differs");
     g_bias = bias;

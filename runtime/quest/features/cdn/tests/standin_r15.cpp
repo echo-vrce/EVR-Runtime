@@ -39,5 +39,7 @@ __attribute__((noinline)) std::uint64_t in_status(std::uint64_t, std::uint8_t* o
     out[2] = 1;
     return 77;
 }
+int g_finds;
+__attribute__((noinline)) void in_find(std::uint64_t, std::uint64_t) { ++g_finds; }
 void in_send(std::uint64_t, const std::uint64_t* ev, std::uint32_t) { g_sent[g_sends++ & 7] = ev[0]; }
 }

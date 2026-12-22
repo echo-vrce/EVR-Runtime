@@ -230,7 +230,7 @@ constexpr veilnet::Bridge kBridge{&Deliver, &Waiting, &Take};
 
 void Install(const std::string& root) {
     if (!switches::Decide(root, "combat").stageB)
-        return log::Log("combat off (no evr-on-combat in the EVR folder): afk_ec alone, as before");
+        return log::Log("combat off (evr-off-combat or evr-look-combat): afk_ec alone, as before");
     g_wanted = Wanted(root, "combat");
     {
         const std::lock_guard<std::mutex> hold(g_mu);
@@ -239,7 +239,7 @@ void Install(const std::string& root) {
     }
     g_on = true;
     veilnet::SetBridge(&kBridge);
-    log::Log("combat on (evr-on-combat)");
+    log::Log("combat on");
 }
 
 void OnFrame() {

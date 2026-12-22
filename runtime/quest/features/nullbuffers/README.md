@@ -19,7 +19,7 @@ written again (`set_store.h`). When the pool is full, the kept sets are really f
 Echo's own walk through its table of sets in `InvalidateDescriptorSets` stays. The gain has not been measured yet.
 
 **Limits.** Sets made before the start counts as good (600 passes, in the menu) are not filled. Any difference in the
-table, the layout or the code leaves the feature off with a line in the log. Off unless `evr-on-nullbuffers` exists.
+table, the layout or the code leaves the feature off with a line in the log. On by default; off with `<root>/evr-off-nullbuffers`.
 
 **State.** Test on a Quest 3's own Vulkan (`tests/test_nullbuffers.cpp`). In the game on a Quest 3
 (2026-12-22): no more `GPU PAGE FAULT` lines. Models went on vanishing, so the faults were not the cause of that

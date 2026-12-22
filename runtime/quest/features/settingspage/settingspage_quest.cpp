@@ -519,7 +519,7 @@ void* InLibr15(const Pin& pin) {
 void SetDeviceForTests(const char* device) { g_device = device; }
 
 void Prepare(const std::string& root) {
-    if (!switches::Decide(root, "settingspage").stageB) return log::Log("settingspage: off (no evr-on-settingspage)");
+    if (!switches::Decide(root, "settingspage").stageB) return log::Log("settingspage: off (evr-off-settingspage or evr-look-settingspage)");
     if (g_device.empty()) {
         char device[PROP_VALUE_MAX] = "";
         __system_property_get("ro.product.device", device);

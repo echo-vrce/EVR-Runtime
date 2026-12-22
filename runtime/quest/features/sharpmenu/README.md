@@ -1,6 +1,6 @@
 # features/sharpmenu: a sharper menu
 
-**On only with `evr-on-sharpmenu`.**
+**On by default; off with `evr-off-sharpmenu`.**
 
 Echo draws each eye at 1680 x 1760 on Quest 3 and the headset enlarges that to its panel. In the menu, this asks the headset to do so with
 quality sharpening (`XR_FB_composition_layer_settings` on the projection layers). In lobbies and matches nothing changes. The work is the

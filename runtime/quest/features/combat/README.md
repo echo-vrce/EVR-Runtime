@@ -1,6 +1,6 @@
 # features/combat: EchoCombat
 
-**On only with `evr-on-combat`** (and `evr-on-cdn`, which brings the pack).
+**On by default; off with `evr-off-combat`** (needs cdn, which brings the pack).
 
 The game side of EchoCombat on Quest is `afk_ec`, inside the pack's `libvrapi.so`. This folder sits between it and the network:
 VeilNet goes over the game's own connection when the server speaks it there, raw packets count only from the server being played

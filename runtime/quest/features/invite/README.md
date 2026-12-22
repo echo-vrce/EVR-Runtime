@@ -1,7 +1,7 @@
 # features/invite: CREATE GAME / JOIN VIA CODE -> Atlas invite codes, on Quest (lane E1, 2026-12-20)
 
 ## Default (since 2026-12-21, game/switches.h)
-Off until `evr-on-invite` is in the EVR folder: it waits for a headset round.
+On by default since 0.11.1; `evr-off-invite` puts it back to stage A.
 - The created code and its expiry are on the CREATE GAME page (`features/uitext`, texts shared with PC in `runtime/src/menu/invite_texts.h`).
 - The address and the token come from `features/login` and the game's config; `evr-invite-service` is only for tests.
 

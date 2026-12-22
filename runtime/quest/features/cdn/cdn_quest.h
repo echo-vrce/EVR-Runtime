@@ -7,7 +7,7 @@
 //   cdn_terminal_quest the lobby's matchmaking terminals while a download runs (cdn_terminal_pc.cpp)
 //   cdn_install        the order of it all, the switch, and the way out when a start with packs never gets through
 //
-// On only with the file evr-on-cdn in the EVR folder (game/switches.h).
+// On by default; off with the file evr-off-cdn in the EVR folder (game/switches.h).
 #pragma once
 
 #include <cstdint>

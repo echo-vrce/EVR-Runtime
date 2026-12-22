@@ -63,7 +63,7 @@ bool Mounted() {
     static const bool mounted = [] {
         const bool ok = g_mounted != nullptr && g_mounted();
         log::Log(ok ? "friends panel: its pictures are in the game's data; the menu gets the panel"
-                    : "friends panel: its pictures are not in the game's data (it needs evr-on-cdn): the stock menu stays");
+                    : "friends panel: its pictures are not in the game's data (they come with the CDN packs): the stock menu stays");
         if (ok) nevr_menu_friends_pack::MarkPackageAdded();
         return ok;
     }();

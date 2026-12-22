@@ -552,7 +552,7 @@ void SetForTest(const Movers* movers, std::vector<Look> looks, bool level) {
 }
 
 void Install(void* lib, std::uint64_t bias, const std::string& root) {
-    if (!switches::Decide(root, "fullview").stageB) return log::Log("fullview: off (no evr-on-fullview)");
+    if (!switches::Decide(root, "fullview").stageB) return log::Log("fullview: off (evr-off-fullview or evr-look-fullview)");
     g_bias = bias;
     if (g_source != nullptr && Take(lib, kBox, g_box)) Take(lib, kSphere, g_sphere);
     if (Take(lib, kOcclusionOn, g_occlusionOn)) Hook(lib, kOcclusion, reinterpret_cast<void*>(&DOcclusion), &g_occlusion, "no occlusion test");

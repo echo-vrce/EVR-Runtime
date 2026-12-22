@@ -1,6 +1,6 @@
 # features/fullview: nothing in view is left out
 
-**On only with `evr-on-fullview`.** Two causes of models that vanish while the player looks at them, and the walls' share
+**On by default; off with `evr-off-fullview`.** Two causes of models that vanish while the player looks at them, and the walls' share
 of what Echo draws for nothing.
 
 1. **The culling view was too narrow.** Echo decides what to draw with one symmetric view made from the headset's *suggested* field of view

@@ -36,6 +36,15 @@ std::atomic<unsigned> g_waitMs{8000};
 std::atomic<unsigned long long> g_served{0};
 std::atomic<bool> g_manifest{false};
 std::atomic<const char*> g_empty{nullptr};  // ServeEmpty
+std::string g_boost;               // ServeSpeed: the file served as cpulvl.on; written before g_speed
+std::atomic<bool> g_speed{false};
+
+/// "" when `key` is none of the boost's files.
+std::string Speed(const std::string& key) {
+    if (!g_speed.load(std::memory_order_acquire)) return {};
+    if (key == "cpulvl.on") return g_boost;
+    return key == "cpulvllobby.on" || key == "gpulvl.on" || key == "gpulvllobby.on" ? "/dev/null" : "";
+}
 
 /// The table, or null when it did not come in time. Only a path that may be in it waits.
 const InUse* Table() {
@@ -170,7 +179,10 @@ std::string Resolve(const char* path) {
         if (const char* empty = g_empty.load(); empty != nullptr && key == empty) return ::access(p.c_str(), F_OK) == 0 ? "" : "/dev/null";
         const InUse* t = Table();
         const auto it = t == nullptr ? std::map<std::string, std::string>::const_iterator{} : t->side.find(key);
-        if (t == nullptr || it == t->side.end()) return {};
+        if (t == nullptr || it == t->side.end()) {
+            const std::string speed = Speed(key);
+            return speed.empty() || ::access(p.c_str(), F_OK) == 0 ? std::string() : speed;
+        }
         if (::access(p.c_str(), F_OK) == 0 || (key.rfind("season.", 0) == 0 && OwnMarker(p))) return {};  // the player's own wins
         return it->second;
     }
@@ -184,6 +196,20 @@ std::string SideBytes(const std::string& name) {
 }
 
 void ServeEmpty(const char* name) { g_empty.store(name); }
+
+bool ServeSpeed(const std::string& folder) {
+    if (g_speed.load()) return true;
+    MakeFolders(folder);
+    const std::string file = folder + "/cpulvl.on";
+    // Meta ends a CPU boost after a while: "reboost" asks again every 15 s.
+    if (evr::ReadFile(file) != "reboost" && !evr::WriteFileAtomic(file, "reboost")) {
+        Log(LogLevel::Warning, "[EVR.CDN] no CPU and GPU boost: its setting cannot be written");
+        return false;
+    }
+    g_boost = file;
+    g_speed.store(true, std::memory_order_release);
+    return true;
+}
 
 bool HookGameOpens() { return Hook<0>("libr15.so"); }
 
@@ -225,6 +251,8 @@ void ResetRedirectForTests() {
     g_manifest = false;
     g_waitMs = 8000;
     g_empty = nullptr;
+    g_speed = false;
+    g_boost.clear();
 }
 void SetWaitForTests(unsigned ms) { g_waitMs = ms; }
 

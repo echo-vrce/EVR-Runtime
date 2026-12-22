@@ -1,5 +1,5 @@
 // The matchmaker queue and the FIND MATCH bar's times on Quest (PC: runtime/src/menu/queue_pc.cpp). README.md.
-// Behind `evr-on-queue`.
+// On by default; off with `evr-off-queue`.
 #pragma once
 
 #include <cstdint>

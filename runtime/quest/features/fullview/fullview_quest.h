@@ -1,5 +1,5 @@
 // Nothing in view is left out: the culling view holds both eyes, and no piece waits for an occlusion test that Quest
-// does not have. README.md. Off unless <root>/evr-on-fullview exists.
+// does not have. README.md. On by default; off with <root>/evr-off-fullview.
 #pragma once
 
 #include <cstdint>

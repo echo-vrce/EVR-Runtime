@@ -97,10 +97,11 @@ void Start(const std::string& root) {
     if (!combat::Wanted(root, "maps")) g_settings.unwanted.insert(kChristmasId);
     if (!switches::Decide(root, "cdn").stageB || !g_settings.on) {
         if (Unlist(g_settings)) Log(LogLevel::Info, "[EVR.CDN] off: the loader stops using the packs from the next start");
-        Log(LogLevel::Info, "[EVR.CDN] off (%s)", g_settings.on ? "no evr-on-cdn" : "config.json \"cdn\": false");
+        Log(LogLevel::Info, "[EVR.CDN] off (%s)", g_settings.on ? "evr-off-cdn or evr-look-cdn" : "config.json \"cdn\": false");
         return;
     }
     g_on.store(true);
+    if (switches::Decide(root, "speed").stageB) ServeSpeed(g_settings.privateDir);
     std::thread([root] { Prepare(root); }).detach();
     HookRuntimeOpens();
 }
