@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "core/gpu_report.h"
+#include "core/root_args.h"
 #include "core/shader_uniform.h"
 #include "evr/core.h"
 #include "maps/lobby_ask.h"
@@ -53,7 +54,10 @@ constexpr int kSetAutoBreadcrumbsSlot = 3, kSetPageFaultSlot = 4;  // ID3D12Devi
 constexpr int kDredForcedOn = 2;                                   // D3D12_DRED_ENABLEMENT_FORCED_ON
 constexpr UINT kVendorAmd = 0x1002;
 constexpr int kCreateGraphicsPipelineSlot = 10, kCreateCommandListSlot = 12, kGetDeviceRemovedReasonSlot = 37;  // ID3D12Device
-constexpr int kDrawIndexedInstancedSlot = 13;  // ID3D12GraphicsCommandList
+constexpr int kCreateRootSignatureSlot = 16, kCreateCommittedResourceSlot = 27;                  // ID3D12Device
+constexpr int kGetGpuAddressSlot = 11;                                                          // ID3D12Resource
+constexpr int kResetSlot = 10, kDrawIndexedInstancedSlot = 13, kSetGraphicsRootSignatureSlot = 30,
+              kSetGraphicsRootConstantBufferSlot = 38;                                          // ID3D12GraphicsCommandList
 constexpr int kDirectList = 0;                 // D3D12_COMMAND_LIST_TYPE_DIRECT
 constexpr int kRemoveDeviceSlot = 58;            // ID3D12Device5
 constexpr int kGetAutoBreadcrumbsSlot = 3, kGetPageFaultSlot = 4;  // ID3D12DeviceRemovedExtendedData
@@ -70,6 +74,16 @@ using CreatePipelineFn = HRESULT(STDMETHODCALLTYPE*)(void*, const D3D12_GRAPHICS
 CreatePipelineFn g_createPipeline = nullptr;
 std::atomic<int> g_pipelinesChanged{0}, g_marksOff{0};
 std::atomic<bool> g_pipelineRefused{false};
+using CreateRootSignatureFn = HRESULT(STDMETHODCALLTYPE*)(void*, UINT, const void*, SIZE_T, REFIID, void**);
+using ResetFn = HRESULT(STDMETHODCALLTYPE*)(void*, void*, void*);
+using SetRootSignatureFn = void(STDMETHODCALLTYPE*)(void*, void*);
+using SetRootConstantBufferFn = void(STDMETHODCALLTYPE*)(void*, UINT, UINT64);
+CreateRootSignatureFn g_createRootSignature = nullptr;
+ResetFn g_reset = nullptr;
+SetRootSignatureFn g_setRootSignature = nullptr;
+RootSignatures g_signatures;
+std::atomic<UINT64> g_zeros{0};  // the GPU address of a buffer of zeros
+std::atomic<bool> g_zerosUsed{false};
 std::atomic<bool> g_drawHooked{false};
 std::atomic<bool> g_emptySeen{false};
 std::atomic<void*> g_device{nullptr};
@@ -182,12 +196,68 @@ void STDMETHODCALLTYPE DrawIndexedDetour(void* list, UINT indices, UINT instance
   g_drawIndexed(list, indices, instances, first, base, firstInstance);
 }
 
-// The draw call is hooked where the game's first direct command list has it.
+// Constant buffers the game does not pass read as zeros (core/root_args.h), as they do on an NVIDIA card. Any render
+// thread; the game changes root signature a few hundred times a frame at most.
+HRESULT STDMETHODCALLTYPE CreateRootSignatureDetour(void* device, UINT node, const void* blob, SIZE_T size, REFIID riid, void** out) {
+  const HRESULT hr = g_createRootSignature(device, node, blob, size, riid, out);
+  if (SUCCEEDED(hr) && out != nullptr && *out != nullptr) g_signatures.Created(*out, RootConstantBuffers(blob, size));
+  return hr;
+}
+
+HRESULT STDMETHODCALLTYPE ResetDetour(void* list, void* allocator, void* state) {
+  g_signatures.Started(list);
+  return g_reset(list, allocator, state);
+}
+
+void STDMETHODCALLTYPE SetRootSignatureDetour(void* list, void* signature) {
+  g_setRootSignature(list, signature);
+  const UINT64 zeros = g_zeros.load(std::memory_order_relaxed);
+  std::uint64_t undefined = g_signatures.Set(list, signature);
+  if (zeros == 0 || undefined == 0) return;
+  const auto set = Slot<SetRootConstantBufferFn>(list, kSetGraphicsRootConstantBufferSlot);
+  for (UINT i = 0; undefined != 0; ++i, undefined >>= 1)
+    if ((undefined & 1) != 0) set(list, i, zeros);
+  if (!g_zerosUsed.load(std::memory_order_relaxed) && !g_zerosUsed.exchange(true))
+    evr::Log(evr::LogLevel::Info, "[EVR.GPU] constant buffers the game does not pass read as zeros");
+}
+
+/// A buffer of zeros as large as a constant buffer can be, kept for as long as the game runs. Its address, or 0.
+UINT64 MakeZeros(void* device) {
+  D3D12_HEAP_PROPERTIES heap{};
+  heap.Type = D3D12_HEAP_TYPE_UPLOAD;  // new memory from D3D12 is zeroed
+  D3D12_RESOURCE_DESC desc{};
+  desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+  desc.Width = 64 * 1024;
+  desc.Height = 1;
+  desc.DepthOrArraySize = 1;
+  desc.MipLevels = 1;
+  desc.SampleDesc.Count = 1;
+  desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+  using CreateFn = HRESULT(STDMETHODCALLTYPE*)(void*, const D3D12_HEAP_PROPERTIES*, int, const D3D12_RESOURCE_DESC*, int, const void*, REFIID, void**);
+  constexpr GUID kIidResource = {0x696442be, 0xa72e, 0x4059, {0xbc, 0x79, 0x5b, 0x5c, 0x98, 0x04, 0x0f, 0xad}};
+  void* buffer = nullptr;
+  const HRESULT hr = Slot<CreateFn>(device, kCreateCommittedResourceSlot)(device, &heap, 0, &desc, D3D12_RESOURCE_STATE_GENERIC_READ,
+                                                                          nullptr, kIidResource, &buffer);
+  if (FAILED(hr) || buffer == nullptr) {
+    evr::Log(evr::LogLevel::Warning, "[EVR.GPU] no buffer of zeros (0x%08lx): constant buffers the game does not pass stay undefined",
+             static_cast<unsigned long>(hr));
+    return 0;
+  }
+  return Slot<UINT64(STDMETHODCALLTYPE*)(void*)>(buffer, kGetGpuAddressSlot)(buffer);
+}
+
+// The list calls are hooked where the game's first direct command list has them.
 HRESULT STDMETHODCALLTYPE CreateListDetour(void* device, UINT node, int type, void* allocator, void* state, REFIID riid, void** out) {
   const HRESULT hr = g_createList(device, node, type, allocator, state, riid, out);
+  if (SUCCEEDED(hr) && out != nullptr && *out != nullptr) g_signatures.Started(*out);
   if (SUCCEEDED(hr) && type == kDirectList && out != nullptr && *out != nullptr && !g_drawHooked.load() && !g_drawHooked.exchange(true)) {
     evr::Hook((*reinterpret_cast<void***>(*out))[kDrawIndexedInstancedSlot], reinterpret_cast<void*>(&DrawIndexedDetour),
               reinterpret_cast<void**>(&g_drawIndexed), "DrawIndexedInstanced (empty draws)");
+    // Reset first: a list whose start is not seen would keep last time's root signature.
+    if (evr::Hook((*reinterpret_cast<void***>(*out))[kResetSlot], reinterpret_cast<void*>(&ResetDetour),
+                  reinterpret_cast<void**>(&g_reset), "command list Reset (constant buffers)"))
+      evr::Hook((*reinterpret_cast<void***>(*out))[kSetGraphicsRootSignatureSlot], reinterpret_cast<void*>(&SetRootSignatureDetour),
+                reinterpret_cast<void**>(&g_setRootSignature), "SetGraphicsRootSignature (constant buffers)");
   }
   return hr;
 }
@@ -268,6 +338,9 @@ HRESULT WINAPI CreateDeviceDetour(IUnknown* adapter, int level, REFIID riid, voi
     evr::Hook(target, reinterpret_cast<void*>(&RemovedReasonDetour), reinterpret_cast<void**>(&g_removedReason),
               "graphics device lost report");
     if (OnThisCard(AdapterVendor(adapter))) {
+      g_zeros = MakeZeros(device);
+      evr::Hook((*reinterpret_cast<void***>(device))[kCreateRootSignatureSlot], reinterpret_cast<void*>(&CreateRootSignatureDetour),
+                reinterpret_cast<void**>(&g_createRootSignature), "CreateRootSignature (constant buffers)");
       evr::Hook((*reinterpret_cast<void***>(device))[kCreateGraphicsPipelineSlot], reinterpret_cast<void*>(&CreatePipelineDetour),
                 reinterpret_cast<void**>(&g_createPipeline), "CreateGraphicsPipelineState (non-uniform lookups)");
       evr::Hook((*reinterpret_cast<void***>(device))[kCreateCommandListSlot], reinterpret_cast<void*>(&CreateListDetour),

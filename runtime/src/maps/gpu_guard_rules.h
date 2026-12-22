@@ -22,7 +22,8 @@ struct GpuGuard {
 
 /// Raise with every change to the runtime meant to stop the hang, so cards it hung on try the Christmas lobby again.
 /// 2: needless non-uniform lookups taken out of its shaders (core/shader_uniform.h).
-constexpr int kGpuFix = 2;
+/// 3: constant buffers the game does not pass read as zeros (core/root_args.h).
+constexpr int kGpuFix = 3;
 
 /// What the installed lobby map is: changes whenever a new one is put in, and with kGpuFix.
 inline std::string LobbyMapKey(std::uint64_t size, std::uint64_t writeTime) {
