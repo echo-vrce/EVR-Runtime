@@ -62,7 +62,7 @@ python3 quest/vrapi/gen_missing.py quest/vrapi/exports.txt quest/vrapi/shim/vrap
     "$OUT/libevr_loader.so" -llog -ldl -o "$OUT/libvrapi.so"
 
 # Our stand-in for Meta's platform library.
-NDK=$ANDROID_NDK_HOME OUT="$G/ovr" bash runtime/quest/ovrplatform/build.sh
+NDK=$ANDROID_NDK_HOME OUT="$(abs "$G")/ovr" bash runtime/quest/ovrplatform/build.sh
 cp "$G/ovr/libovrplatformloader.so" "$OUT/"
 
 for l in "$OUT"/*.so; do python3 quest/checkelf.py "$l"; done

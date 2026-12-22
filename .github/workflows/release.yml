@@ -88,7 +88,11 @@ jobs:
       - name: Build
         env:
           EVR_QUEST_HTTP_KEY: ${{ secrets.EVR_QUEST_HTTP_KEY }}
-        run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK" bash quest/build.sh
+        run: |   # the reason goes on the run's page too, not only into the log
+          set -o pipefail
+          ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK" bash quest/build.sh 2>&1 | tee build.log || {
+            { grep -E "error:|No such file|undefined|lacks|missing exports" build.log | head -5; tail -3 build.log; } | cut -c1-300 | sed 's/^/::error::/'
+            exit 1; }
       - uses: actions/upload-artifact@v4
         with: { name: quest-libs, path: target/quest/lib, if-no-files-found: error }
       - uses: actions/upload-artifact@v4   # for reading crash frames; not part of the release
