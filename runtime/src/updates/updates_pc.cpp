@@ -32,6 +32,7 @@
 #include "evr/resources.h"
 #include "evr/symbol.h"
 #include "evr/ui_text.h"
+#include "menu/multiplayer.h"
 #include "updates/updates_level.h"
 #include "updates/updates_panel.h"
 
@@ -260,7 +261,10 @@ void Frame() {
   }
   if (!g_autoOpened && menuSettled && status.state != up::State::kChecking) {
     g_autoOpened = true;
-    if (up::OpensByItself(status))
+    // With -spectatorstream or -mp the game is already on its way to a match, with nobody to answer the panel.
+    if (up::OpensByItself(status) && evr_multiplayer::RunningInSpace(space))
+      evr::Log(evr::LogLevel::Info, "[EVR.UPDATES] multiplayer runs: the panel stays closed, the card has the update");
+    else if (up::OpensByItself(status))
       evr::Log(OpenPanel(space) ? evr::LogLevel::Info : evr::LogLevel::Warning, "[EVR.UPDATES] panel opened by itself");
   }
 }

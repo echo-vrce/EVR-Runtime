@@ -59,6 +59,7 @@ add_executable(evr_tests
   tests/menu/test_config_list.cpp
   tests/menu/test_config_switch.cpp src/menu/config_switch.cpp
   tests/menu/test_evr_settings.cpp
+  tests/menu/test_multiplayer.cpp
   tests/social/test_roster_cell.cpp
   tests/party/test_party_rules.cpp
   tests/party/test_party_invite.cpp
@@ -115,7 +116,7 @@ add_library(evr_runtime SHARED src/runtime_main.cpp src/menu/create_join_pc.cpp 
   src/social/social_pc.cpp src/login/login_pc.cpp src/login/ovr_platform_pc.cpp src/login/ovr_diag_pc.cpp
   src/login/unlocks_probe_pc.cpp src/cdn/cdn_pc.cpp src/cdn/cdn_store_pc.cpp src/cdn/cdn_terminal_pc.cpp
   src/updates/news_texture_pc.cpp src/updates/updates_pc.cpp
-  src/earlyquit/lockout_pc.cpp src/menu/wording_pc.cpp src/menu/queue_pc.cpp
+  src/earlyquit/lockout_pc.cpp src/menu/multiplayer_pc.cpp src/menu/wording_pc.cpp src/menu/queue_pc.cpp
   src/content/content_pc.cpp src/cosmetics/cosmetics_pc.cpp)
 # Parties (src/party, tablet parties): built into every runtime DLL, stable and beta alike.
 target_sources(evr_runtime PRIVATE src/party/party_pc.cpp)

@@ -34,6 +34,7 @@
 #include "menu/regions.h"
 #include "menu/config_switch.h"
 #include "menu/queue.h"
+#include "menu/multiplayer.h"
 #include "evr/crashlog.h"
 #include "evr/seh.h"
 #include "combat/combat.h"
@@ -215,6 +216,7 @@ extern "C" __declspec(dllexport) int EvrRuntimeStart(const char* version) {
   evr_content::Install(ContentSettings());  // the package sets of the release and the CDN's packs (after friends: same AddPackage hook)
   evr_cosmetics::Install();  // Story rarity, booth source lines, release chassis (needs content; before the CDN)
   evr_create_join::Install();
+  evr_multiplayer::Install();  // the menu cannot begin multiplayer twice
   const int logEvents = LogEventsSetting();
   evr_updates::Install();  // after the friends panel: its level edits run first
   evr::LogDistinctEvents(logEvents);
