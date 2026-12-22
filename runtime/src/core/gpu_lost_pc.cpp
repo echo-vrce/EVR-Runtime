@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <unknwn.h>
 #include <dxgi.h>
+#include <d3d12.h>
 
 #include <atomic>
 #include <cstdint>
@@ -14,6 +15,7 @@
 #include <vector>
 
 #include "core/gpu_report.h"
+#include "core/shader_uniform.h"
 #include "evr/core.h"
 #include "maps/lobby_ask.h"
 
@@ -50,7 +52,7 @@ constexpr GUID kIidDredSettings = {0x82bc481c, 0x6b9b, 0x4030, {0xae, 0xdb, 0x7e
 constexpr int kSetAutoBreadcrumbsSlot = 3, kSetPageFaultSlot = 4;  // ID3D12DeviceRemovedExtendedDataSettings
 constexpr int kDredForcedOn = 2;                                   // D3D12_DRED_ENABLEMENT_FORCED_ON
 constexpr UINT kVendorAmd = 0x1002;
-constexpr int kCreateCommandListSlot = 12, kGetDeviceRemovedReasonSlot = 37;  // ID3D12Device
+constexpr int kCreateGraphicsPipelineSlot = 10, kCreateCommandListSlot = 12, kGetDeviceRemovedReasonSlot = 37;  // ID3D12Device
 constexpr int kDrawIndexedInstancedSlot = 13;  // ID3D12GraphicsCommandList
 constexpr int kDirectList = 0;                 // D3D12_COMMAND_LIST_TYPE_DIRECT
 constexpr int kRemoveDeviceSlot = 58;            // ID3D12Device5
@@ -64,6 +66,10 @@ using CreateListFn = HRESULT(STDMETHODCALLTYPE*)(void*, UINT, int, void*, void*,
 using DrawIndexedFn = void(STDMETHODCALLTYPE*)(void*, UINT, UINT, UINT, INT, UINT);
 CreateListFn g_createList = nullptr;
 DrawIndexedFn g_drawIndexed = nullptr;
+using CreatePipelineFn = HRESULT(STDMETHODCALLTYPE*)(void*, const D3D12_GRAPHICS_PIPELINE_STATE_DESC*, REFIID, void**);
+CreatePipelineFn g_createPipeline = nullptr;
+std::atomic<int> g_pipelinesChanged{0}, g_marksOff{0};
+std::atomic<bool> g_pipelineRefused{false};
 std::atomic<bool> g_drawHooked{false};
 std::atomic<bool> g_emptySeen{false};
 std::atomic<void*> g_device{nullptr};
@@ -186,6 +192,42 @@ HRESULT STDMETHODCALLTYPE CreateListDetour(void* device, UINT node, int type, vo
   return hr;
 }
 
+/// `shader` without its needless non-uniform marks, kept in `copy`; how many were taken off.
+int TakeMarksOff(D3D12_SHADER_BYTECODE& shader, std::vector<std::uint8_t>& copy) {
+  int marks = 0;
+  copy = WithoutNeedlessNonUniform(shader.pShaderBytecode, shader.BytecodeLength, &marks);
+  if (!copy.empty()) shader.pShaderBytecode = copy.data();
+  return marks;
+}
+
+// The Christmas lobby's shaders mark about 91 lookups each as non-uniform, which an AMD driver turns into loops
+// (core/shader_uniform.h). They are created without the marks that say nothing; the game's own shaders have none.
+// D3D12 copies the shaders, so the copies only live for the call. Loading threads, a few hundred calls a level.
+HRESULT STDMETHODCALLTYPE CreatePipelineDetour(void* device, const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc, REFIID riid, void** out) {
+  if (desc != nullptr) {
+    try {
+      D3D12_GRAPHICS_PIPELINE_STATE_DESC changed = *desc;
+      std::vector<std::uint8_t> vs, ps;
+      const int marks = TakeMarksOff(changed.VS, vs) + TakeMarksOff(changed.PS, ps);
+      if (marks > 0) {
+        changed.CachedPSO = {};  // made from the shaders as they were
+        const HRESULT hr = g_createPipeline(device, &changed, riid, out);
+        if (SUCCEEDED(hr)) {
+          const int total = g_marksOff += marks, pipelines = ++g_pipelinesChanged;
+          if (pipelines == 1 || pipelines % 100 == 0)
+            evr::Log(evr::LogLevel::Info, "[EVR.GPU] needless non-uniform lookups taken out of shaders: %d in %d pipelines so far", total, pipelines);
+          return hr;
+        }
+        if (!g_pipelineRefused.exchange(true))
+          evr::Log(evr::LogLevel::Warning, "[EVR.GPU] a shader without its non-uniform marks was refused (0x%08lx): used as it was",
+                   static_cast<unsigned long>(hr));
+      }
+    } catch (const std::exception&) {  // out of memory: the shaders as they are
+    }
+  }
+  return g_createPipeline(device, desc, riid, out);
+}
+
 UINT AdapterVendor(IUnknown* adapter) {
   IDXGIAdapter* dxgi = nullptr;
   if (adapter == nullptr || FAILED(adapter->QueryInterface(__uuidof(IDXGIAdapter), reinterpret_cast<void**>(&dxgi)))) return 0;
@@ -225,9 +267,12 @@ HRESULT WINAPI CreateDeviceDetour(IUnknown* adapter, int level, REFIID riid, voi
     void* target = (*reinterpret_cast<void***>(device))[kGetDeviceRemovedReasonSlot];
     evr::Hook(target, reinterpret_cast<void*>(&RemovedReasonDetour), reinterpret_cast<void**>(&g_removedReason),
               "graphics device lost report");
-    if (OnThisCard(AdapterVendor(adapter)))
+    if (OnThisCard(AdapterVendor(adapter))) {
+      evr::Hook((*reinterpret_cast<void***>(device))[kCreateGraphicsPipelineSlot], reinterpret_cast<void*>(&CreatePipelineDetour),
+                reinterpret_cast<void**>(&g_createPipeline), "CreateGraphicsPipelineState (non-uniform lookups)");
       evr::Hook((*reinterpret_cast<void***>(device))[kCreateCommandListSlot], reinterpret_cast<void*>(&CreateListDetour),
                 reinterpret_cast<void**>(&g_createList), "CreateCommandList (empty draws)");
+    }
     if (g_dev) CloseHandle(CreateThread(nullptr, 0, &DevTrigger, nullptr, 0, nullptr));
   }
   return hr;

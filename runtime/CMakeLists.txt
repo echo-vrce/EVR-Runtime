@@ -61,6 +61,7 @@ add_executable(evr_tests
   tests/maps/test_lobby_ask.cpp
   tests/maps/test_gpu_guard.cpp
   tests/core/test_gpu_report.cpp
+  tests/core/test_shader_uniform.cpp
   tests/core/test_seh.cpp src/core/seh_pc.cpp)
 target_link_libraries(evr_tests PRIVATE evr_friends_logic GTest::gtest_main nlohmann_json::nlohmann_json zlibstatic)
 target_include_directories(evr_tests PRIVATE ${zlib_SOURCE_DIR} ${zlib_BINARY_DIR})

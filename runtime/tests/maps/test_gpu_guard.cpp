@@ -14,6 +14,11 @@ TEST(GpuGuard, OffOnlyForTheMapThatHung) {
   EXPECT_FALSE(ChristmasOff({}, hung));
 }
 
+TEST(GpuGuard, ANewFixInTheRuntimeGetsAnotherGo) {
+  // as 0.10.10 and 0.10.11 wrote it, without the fix number
+  EXPECT_FALSE(ChristmasOff({"693553735 134423513684132688", "DXGI_ERROR_DEVICE_HUNG"}, LobbyMapKey(693553735, 134423513684132688ull)));
+}
+
 TEST(GpuGuard, ALossOutsideTheChristmasLobbyChangesNothing) {
   const std::string key = LobbyMapKey(10, 20);
   EXPECT_TRUE(AfterDeviceLost({}, false, key, "x").off_for.empty());

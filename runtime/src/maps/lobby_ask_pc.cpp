@@ -108,8 +108,8 @@ void OnGpuLost(const char* reason) {
     std::fwrite(text.data(), 1, text.size(), f);
     std::fclose(f);
     evr::Log(evr::LogLevel::Warning,
-             "[EVR.MAPS] the GPU was lost in the Christmas lobby (%s): the stock lobby loads until a new Christmas map is "
-             "installed (echomaps\\gpu-guard.json)", after.reason.c_str());
+             "[EVR.MAPS] the GPU was lost in the Christmas lobby (%s): the stock lobby loads until a new Christmas map or "
+             "runtime fix is installed (echomaps\\gpu-guard.json)", after.reason.c_str());
   }
 }
 
@@ -129,7 +129,7 @@ bool AllowReplacement(std::uint64_t level) {
     g_report = 0;
     evr::Log(evr::LogLevel::Info,
              "[EVR.MAPS] lobby: stock (the Christmas lobby lost this GPU last time: %s; it gets another go with a new "
-             "map, or delete echomaps\\gpu-guard.json)", guard.reason.c_str());
+             "map or runtime fix, or delete echomaps\\gpu-guard.json)", guard.reason.c_str());
     return false;
   }
   std::uint64_t server = 0;
