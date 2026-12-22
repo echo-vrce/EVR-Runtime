@@ -19,6 +19,7 @@
 #include "log/log.h"
 #include "party/party_invite.h"
 #include "party/party_rules.h"
+#include "party/party_share.h"
 #include "social/social.h"
 
 namespace evr::quest::party {
@@ -147,6 +148,8 @@ bool Gate(std::size_t i) {
 
 std::uint64_t g_slotMember[kMaxMembers] = {};
 JsonText g_slotData[kMaxMembers];
+std::uint64_t g_slotAccount[kMaxMembers] = {};  // each member's game account number (party_share.h), 0 = not said
+std::uint64_t g_sharedAccount = 0;               // ours, as last shared
 JsonText g_partyLoaded;
 std::uint64_t g_sharedParty = 0;
 bool g_memberWritten = false;
@@ -179,6 +182,7 @@ void ClearJson(void* self) {
     for (std::size_t i = 0; i < kMaxMembers; ++i) g_ops.jsonReset(MemberJson(i));
     for (std::size_t i = 0; i < kMaxMembers; ++i) {
         g_slotMember[i] = 0;
+        g_slotAccount[i] = 0;
         g_slotData[i].reset();
     }
     g_partyLoaded.reset();
@@ -192,9 +196,13 @@ void LoadReceived(void* self, const std::vector<Member>& members) {
         const std::uint64_t id = i < members.size() ? members[i].id : 0;
         const JsonText data = i < members.size() ? members[i].data : nullptr;
         if (g_slotMember[i] == id && g_slotData[i] == data) continue;
-        if (data != nullptr)
-            Load(MemberJson(i), *data, "member");
-        else if (g_slotData[i] != nullptr)
+        g_slotAccount[i] = 0;
+        if (data != nullptr) {
+            const Received got = FromParty(*data);
+            Load(MemberJson(i), got.json, "member");
+            g_slotAccount[i] = got.account;
+            Log("party: member %zu: game account %s", i, got.account != 0 ? "known" : "not said (an older version)");
+        } else if (g_slotData[i] != nullptr)
             g_ops.jsonReset(MemberJson(i));
         g_slotMember[i] = id;
         g_slotData[i] = data;
@@ -202,7 +210,7 @@ void LoadReceived(void* self, const std::vector<Member>& members) {
     const JsonText party = g_party.IsHost() ? nullptr : g_party.PartyData();
     if (!g_party.IsHost() && party != g_partyLoaded) {
         if (party != nullptr)
-            Load(Obj(self) + kPartyJson, *party, "party");
+            Load(Obj(self) + kPartyJson, FromParty(*party).json, "party");
         else
             g_ops.jsonReset(Obj(self) + kPartyJson);
         g_partyLoaded = party;
@@ -222,14 +230,16 @@ void ShareLocal(void* self) {
     const std::uint32_t flags = Get32(self, kFlags);
     if (g_party.IsHost() && ((flags & 1U) != 0 || fresh)) {
         Put32(self, kFlags, flags & ~1U);
-        if (Serialize(Obj(self) + kPartyJson, &text) && text != g_lastShared[0]) {
+        if (Serialize(Obj(self) + kPartyJson, &text) && (text = ForSending(text, 0)) != g_lastShared[0]) {
             g_lastShared[0] = text;
             Queue(g_party.Share(kScopeParty, text), "party data (party)");
         }
     }
-    if (g_memberWritten) {
+    const std::uint64_t account = g_loginNumber;
+    if (g_memberWritten || account != g_sharedAccount) {  // the account is known only some time after the login
         g_memberWritten = false;
-        if (Serialize(MemberJson(0), &text) && text != g_lastShared[1]) {
+        g_sharedAccount = account;
+        if (Serialize(MemberJson(0), &text) && (text = ForSending(text, account)) != g_lastShared[1]) {
             g_lastShared[1] = text;
             Queue(g_party.Share(kScopeMember, text), "party data (member)");
         }
@@ -739,6 +749,15 @@ void Build(const GameOps& ops) {
     ResetFields(g_object);
     Put32(g_object, kJoinPolicy, 3);
     SyncObject(g_object, g_party.Members());
+}
+
+int MemberByAccount(std::uint64_t account) {
+    if (account == 0) return -1;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    for (std::size_t i = 1; i < kMaxMembers; ++i)
+        if (g_slotAccount[i] == account && g_slotMember[i] != 0 && g_slotMember[i] == g_party.MemberIdAt(i))
+            return static_cast<int>(i);
+    return -1;
 }
 
 void* Object() { return g_object; }

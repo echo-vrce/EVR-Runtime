@@ -43,6 +43,14 @@ constexpr Pin kPins[kPartyPinCount] = {
     {"ClientSend", "_ZN10NRadEngine11SClientData4SendENS_8STcpPeerENS_9CSymbol64EPKvyS4_y", 0x024ff920, 784, 0xd10243ff},
 };
 
+// Which member an account in the lobby is: SNSUserID {platform, number} -> bool / index or -1. The staging area shows
+// only party members through the first (UpdatePersonalSpace -> IsPartyMember(u16) -> this, through the PLT). Hooked;
+// without them parties work and members stay hidden there. PC: one function, 0x14016BDB0.
+constexpr Pin kIsPartyMember = {"IsPartyMember", "_ZNK10NRadEngine8NRadGame11CR15NetGame13IsPartyMemberERKNS_9SNSUserIDE",
+                                0x01251778, 0x278, 0xd101c3ff};
+constexpr Pin kPartyMemberIndex = {"PartyMemberIndex", "_ZNK10NRadEngine8NRadGame11CR15NetGame16PartyMemberIndexERKNS_9SNSUserIDE",
+                                   0x0126de70, 0x268, 0xd101c3ff};
+
 // SClientData's vtable symbol and the address point (+0x10). The broadcaster handed to Raise must carry this vptr and
 // vptr[kSendSlot] must be ClientSend, else nothing is sent (the PC's party_pc.cpp:870-876 check).
 constexpr const char* kClientDataVtable = "_ZTVN10NRadEngine11SClientDataE";

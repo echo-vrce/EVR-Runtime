@@ -18,6 +18,7 @@
 #include "features/party/party_object.h"
 #include "features/party/party_pins.h"
 #include "features/social/social_quest.h"
+#include "hook/hook.h"
 #include "log/log.h"
 #include "module/module.h"
 #include "party/party_rules.h"
@@ -260,6 +261,37 @@ bool ResolvePins(std::uint64_t bias) {
     return true;
 }
 
+// ---- members in a lobby, by game account (party_pins.h kIsPartyMember) ----
+void* volatile g_isPartyMember = nullptr;
+void* volatile g_partyMemberIndex = nullptr;
+
+int ByUserId(const void* userId) {
+    std::uint64_t id[2] = {};  // platform, account number
+    return SafeRead(reinterpret_cast<std::uint64_t>(userId), id, sizeof id) ? MemberByAccount(id[1]) : -1;
+}
+std::uint32_t DIsPartyMember(const void* netGame, const void* userId) {
+    const auto stock = reinterpret_cast<std::uint32_t (*)(const void*, const void*)>(g_isPartyMember)(netGame, userId);
+    return (stock & 1) != 0 ? stock : ByUserId(userId) >= 0 ? 1 : 0;
+}
+int DPartyMemberIndex(const void* netGame, const void* userId) {
+    const int stock = reinterpret_cast<int (*)(const void*, const void*)>(g_partyMemberIndex)(netGame, userId);
+    return stock >= 0 ? stock : ByUserId(userId);
+}
+
+bool HookPin(const evr::quest::game::Pin& pin, void* detour, void* volatile* original) {
+    void* h = dlopen("libr15.so", RTLD_NOW | RTLD_NOLOAD);
+    void* at = h ? dlsym(h, pin.mangled) : nullptr;
+    std::uint32_t w = 0;
+    if (at == nullptr || reinterpret_cast<std::uint64_t>(at) != g_bias + pin.vaddr || !SafeRead(g_bias + pin.vaddr, &w, 4) ||
+        w != pin.first) {
+        log::Log("party pin %s differs: not used", pin.label);
+        return false;
+    }
+    const hook::Result r = hook::Install(at, detour, const_cast<void**>(original));
+    if (!r.ok) log::Log("party: hook %s refused: %s", pin.label, r.reason.c_str());
+    return r.ok;
+}
+
 // party_pc.cpp Worker: invites and names through the community service (friends' evr_social::CallRpc + our token).
 void Worker() {
     for (;;) {
@@ -315,6 +347,9 @@ InstallResult Install(const std::string& root, std::uint64_t libr15Bias, std::ui
     ops.isGameCode = IsGameCode;
     ops.selfId = SelfId;
     Build(ops);
+    const bool marks = HookPin(P::kIsPartyMember, reinterpret_cast<void*>(&DIsPartyMember), &g_isPartyMember);
+    const bool index = HookPin(P::kPartyMemberIndex, reinterpret_cast<void*>(&DPartyMemberIndex), &g_partyMemberIndex);
+    log::Log("party: members in a lobby are %s", marks && index ? "recognised by game account" : "NOT all recognised (staging area)");
     std::thread(Worker).detach();
     out.active = true;
     g_active = true;

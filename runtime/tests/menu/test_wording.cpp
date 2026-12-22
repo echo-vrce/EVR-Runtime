@@ -12,6 +12,11 @@ TEST(MenuWording, NoFriendsSaysEcho) {
   EXPECT_STREQ(Reword("You have no Oculus Friends."), "You have no Echo Friends.");
 }
 
+TEST(MenuWording, NoPartyIsNotOneBeingMade) {
+  EXPECT_STREQ(Reword("Party creation in progress."), "You are not in a party.");
+  EXPECT_EQ(Reword("Invite players to start a party."), nullptr);
+}
+
 TEST(MenuWording, OtherTextsStay) {
   EXPECT_EQ(Reword("FRIENDS"), nullptr);
   EXPECT_EQ(Reword("You have no Oculus Friends"), nullptr);  // whole text only

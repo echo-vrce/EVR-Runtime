@@ -1,6 +1,6 @@
 // maps/gpu_guard_rules.h: the Christmas lobby off after it hung this GPU. Some Radeon cards hang ("DXGI_ERROR_DEVICE_HUNG")
 // on the Christmas lobby's first frame, every time (2026-12-21, RX 6950 XT), while the stock lobby runs. When the
-// graphics device is lost while the last lobby this game loaded was the Christmas one, the installed lobby map is
+// graphics device is lost while the game is in the Christmas lobby (not in a match after it), the installed lobby map is
 // remembered (its size and time, and which of the runtime's own fixes it had: kGpuFix); while that same map is installed
 // the lobby is the stock one. A new map or a new fix in the runtime, which may cure it, gets another go. Pure logic (tests/maps/test_gpu_guard.cpp); the file and the hook are in lobby_ask_pc.cpp
 // and core/gpu_lost_pc.cpp.
@@ -38,7 +38,16 @@ inline bool ChristmasOff(const GpuGuard& g, const std::string& mapKey) {
   return !g.off_for.empty() && g.off_for == mapKey;
 }
 
-/// The graphics device was lost. `christmasLoaded`: the last lobby this game loaded was the Christmas one.
+/// Whether a line of the map loader's log says a level to play in other than the lobby is about to load, so the lobby is
+/// gone: "loader.session fire level=mpl_arena_a origin=api class=play-stock". Menus are class=session, lobby wings inherit.
+inline bool LeavesLobby(const std::string& line) {
+  const std::string kLevel = "loader.session fire level=";
+  const std::size_t at = line.find(kLevel);
+  return at != std::string::npos && line.find(" class=play-") != std::string::npos &&
+         line.compare(at + kLevel.size(), 13, "mpl_lobby_b2 ") != 0;
+}
+
+/// The graphics device was lost. `christmasLoaded`: the game is in the Christmas lobby.
 inline GpuGuard AfterDeviceLost(GpuGuard g, bool christmasLoaded, const std::string& mapKey, const std::string& reason) {
   if (!christmasLoaded || mapKey.empty()) return g;
   return {mapKey, reason};

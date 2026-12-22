@@ -92,8 +92,9 @@ TEST_F(ScriptPatches, ADifferentScriptStaysStock) {
 
 TEST_F(ScriptPatches, TheTextsAreReplacedInPlace) {
     Copy c(kFriends);
-    EXPECT_EQ(sp::Apply(kFriends, c.at).texts, 2);
+    EXPECT_EQ(sp::Apply(kFriends, c.at).texts, 3);
     EXPECT_STREQ(reinterpret_cast<char*>(c.at + 0x7257a), "You have no Echo Friends.");
+    EXPECT_STREQ(reinterpret_cast<char*>(c.at + 0x72927), "You are not in a party.");
     EXPECT_STREQ(reinterpret_cast<char*>(c.at + 0x726fb), "Early Quit");  // no room for "Early Quits"
     EXPECT_EQ(std::memcmp(c.at + 0x726fb + 11, c.stock.data() + 0x726fb + 11, 64), 0);  // the text after it
     EXPECT_EQ(sp::Apply(kFriends, c.at).texts, 0);

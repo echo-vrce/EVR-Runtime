@@ -12,6 +12,7 @@
 #include "features/party/party_object.h"
 #include "party/party_invite.h"
 #include "party/party_rules.h"
+#include "party/party_share.h"
 #include "social/social.h"
 
 using namespace evr::quest::party;
@@ -357,6 +358,53 @@ TEST(PartyObject, HostSharesMemberDataWrittenByTheGame) {
         if (s.symbol == sym::kDataUpdate && s.bytes.size() >= 0x28 && Read64(s.bytes.data() + 0x20) == kScopeMember)
             member = true;
     EXPECT_TRUE(member);
+}
+
+namespace {
+std::vector<std::uint8_t> DataMsg(std::uint64_t member, std::uint32_t seq, const std::string& json) {
+    std::vector<std::uint8_t> m = Two(kParty, member);
+    const std::uint32_t n = static_cast<std::uint32_t>(json.size());
+    m.resize(24);
+    std::memcpy(m.data() + 16, &seq, 4);
+    std::memcpy(m.data() + 20, &n, 4);
+    m.insert(m.end(), json.begin(), json.end());
+    return m;
+}
+std::string LastShared(std::uint64_t scope) {
+    std::string out;
+    for (const Sent& s : g_sent)
+        if (s.symbol == sym::kDataUpdate && s.bytes.size() >= 0x30 && Read64(s.bytes.data() + 0x20) == scope)
+            out.assign(s.bytes.begin() + 0x30, s.bytes.end());
+    while (!out.empty() && out.back() == '\0') out.pop_back();
+    return out;
+}
+}  // namespace
+
+TEST(PartyObject, MembersAreFoundByTheirGameAccount) {
+    Fresh();
+    std::uint8_t login[32] = {};
+    const std::uint64_t number = 4242424242424242ULL, alice = 801234567890123457ULL, aliceAccount = 3999888777666555ULL;
+    std::memcpy(login + 24, &number, 8);
+    Dispatch(g_broadcaster, kLoginSuccess, kPeer, login, sizeof login);
+    Slot<void (*)(void*, std::uint64_t)>(8)(Object(), kAliceKey);
+    Frame();
+    Dispatch(g_broadcaster, sym::kCreateSuccess, kPeer, Two(kParty, kMe).data(), 16);
+    Update();
+    Frame();
+    EXPECT_EQ(FromParty(LastShared(kScopeMember)).account, number);  // ours goes out with our member data
+    EXPECT_EQ(MemberByAccount(aliceAccount), -1);
+
+    const auto data = DataMsg(alice, 1, ForSending("{\"headsettype\":3}", aliceAccount));
+    Dispatch(g_broadcaster, sym::kDataNotify, kPeer, data.data(), data.size());
+    Update();
+    EXPECT_EQ(MemberByAccount(aliceAccount), 1);
+    EXPECT_EQ(MemberByAccount(alice), -1);
+    EXPECT_EQ(MemberByAccount(0), -1);
+
+    const auto older = DataMsg(alice, 2, "{\"headsettype\":3}");  // a runtime that does not say
+    Dispatch(g_broadcaster, sym::kDataNotify, kPeer, older.data(), older.size());
+    Update();
+    EXPECT_EQ(MemberByAccount(aliceAccount), -1);
 }
 
 TEST(PartyObject, FriendSlotsReadTheRoster) {

@@ -38,6 +38,7 @@
 #include "evr/frame.h"
 #include "party/party_invite.h"
 #include "party/party_rules.h"
+#include "party/party_share.h"
 #include "social/social.h"
 
 namespace evr_party {
@@ -215,6 +216,8 @@ bool Gate(std::size_t i) {
 
 std::uint64_t g_slotMember[kMaxMembers] = {};
 JsonText g_slotData[kMaxMembers];
+std::uint64_t g_slotAccount[kMaxMembers] = {};  // each member's game account number (party_share.h), 0 = not said
+std::uint64_t g_sharedAccount = 0;               // ours, as last shared
 JsonText g_partyLoaded;
 std::uint64_t g_sharedParty = 0;
 bool g_memberWritten = false;
@@ -253,6 +256,7 @@ void ClearJson(void* self) {
   std::memset(g_memberJson, 0, sizeof(g_memberJson));
   for (std::size_t i = 0; i < kMaxMembers; ++i) {
     g_slotMember[i] = 0;
+    g_slotAccount[i] = 0;
     g_slotData[i].reset();
   }
   g_partyLoaded.reset();
@@ -268,9 +272,13 @@ void LoadReceived(void* self, const std::vector<Member>& members) {
     const std::uint64_t id = i < members.size() ? members[i].id : 0;
     const JsonText data = i < members.size() ? members[i].data : nullptr;
     if (g_slotMember[i] == id && g_slotData[i] == data) continue;
-    if (data != nullptr)
-      Load(MemberJson(i), *data, "member");
-    else if (g_slotData[i] != nullptr)
+    g_slotAccount[i] = 0;
+    if (data != nullptr) {
+      const Received got = FromParty(*data);
+      Load(MemberJson(i), got.json, "member");
+      g_slotAccount[i] = got.account;
+      Log(LogLevel::Info, "[EVR.PARTY] member %zu: game account %s", i, got.account != 0 ? "known" : "not said (an older version)");
+    } else if (g_slotData[i] != nullptr)
       g_json.clear(MemberJson(i));
     g_slotMember[i] = id;
     g_slotData[i] = data;
@@ -278,7 +286,7 @@ void LoadReceived(void* self, const std::vector<Member>& members) {
   const JsonText party = g_party.IsHost() ? nullptr : g_party.PartyData();
   if (!g_party.IsHost() && party != g_partyLoaded) {
     if (party != nullptr)
-      Load(Obj(self) + kPartyJson, *party, "party");
+      Load(Obj(self) + kPartyJson, FromParty(*party).json, "party");
     else
       g_json.clear(Obj(self) + kPartyJson);
     g_partyLoaded = party;
@@ -286,6 +294,8 @@ void LoadReceived(void* self, const std::vector<Member>& members) {
 }
 
 // Shares the host's party data when the game marked it dirty, and ours when the game wrote it.
+std::uint64_t CachedAccountNumber();
+
 void ShareLocal(void* self) {
   if (!g_jsonReady || !g_party.InParty() || g_party.Busy()) return;
   const bool fresh = g_party.PartyId() != g_sharedParty;
@@ -299,14 +309,16 @@ void ShareLocal(void* self) {
   const std::uint32_t flags = Get32(self, kFlags);
   if (g_party.IsHost() && ((flags & 1U) != 0 || fresh)) {
     Put32(self, kFlags, flags & ~1U);
-    if (Serialize(Obj(self) + kPartyJson, &text) && text != g_lastShared[0]) {
+    if (Serialize(Obj(self) + kPartyJson, &text) && (text = ForSending(text, 0)) != g_lastShared[0]) {
       g_lastShared[0] = text;
       Queue(g_party.Share(kScopeParty, text), "party data (party)");
     }
   }
-  if (g_memberWritten) {
+  const std::uint64_t account = CachedAccountNumber();
+  if (g_memberWritten || account != g_sharedAccount) {  // the account is known only some time after the login
     g_memberWritten = false;
-    if (Serialize(MemberJson(0), &text) && text != g_lastShared[1]) {
+    g_sharedAccount = account;
+    if (Serialize(MemberJson(0), &text) && (text = ForSending(text, account)) != g_lastShared[1]) {
       g_lastShared[1] = text;
       Queue(g_party.Share(kScopeMember, text), "party data (member)");
     }
@@ -1071,6 +1083,27 @@ bool ResolveJson() {
   return true;
 }
 
+// Which member an account in the lobby is (0x14016BDB0: social object, account number -> index or -1). The game asks for
+// whom the staging area shows and the tablet marks; it compares with MemberId, which is a Discord id for the others.
+std::int32_t MemberByAccount(std::uint64_t account) {
+  if (account == 0) return -1;
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (std::size_t i = 1; i < kMaxMembers; ++i)
+    if (g_slotAccount[i] == account && g_slotMember[i] != 0 && g_slotMember[i] == g_party.MemberIdAt(i))
+      return static_cast<std::int32_t>(i);
+  return -1;
+}
+
+constexpr std::uint64_t kAccountIndexVA = 0x14016BDB0;
+constexpr std::uint8_t kAccountIndexBytes[] = {0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x48,
+                                               0x89, 0x7C, 0x24, 0x20, 0x41, 0x56, 0x48, 0x83, 0xEC, 0x20};
+std::int32_t (*g_accountIndex)(void*, std::uint64_t) = nullptr;
+
+std::int32_t AccountIndexHook(void* social, std::uint64_t account) {
+  const std::int32_t at = g_accountIndex(social, account);
+  return at == -1 && social == g_object ? MemberByAccount(account) : at;
+}
+
 }  // namespace
 
 bool Installed() { return g_installed.load(); }
@@ -1095,6 +1128,9 @@ void Install() {
   if (!evr::HookVA(kAccessorVA, kAccessorBytes, reinterpret_cast<void*>(&AccessorHook),
                    reinterpret_cast<void**>(&g_accessor), "social accessor"))
     return;  // the dispatcher hook only passes through without the object
+  if (!evr::HookVA(kAccountIndexVA, kAccountIndexBytes, reinterpret_cast<void*>(&AccountIndexHook),
+                   reinterpret_cast<void**>(&g_accountIndex), "party member by account"))
+    Log(LogLevel::Warning, "[EVR.PARTY] members in a lobby are not recognised: they stay hidden in the staging area");
   evr::OnFrame(&Frame);
   std::thread(Worker).detach();
   g_installed = true;

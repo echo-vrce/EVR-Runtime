@@ -24,6 +24,7 @@ std::mutex g_mutex;
 JoinTracker g_joins;
 std::atomic<bool> g_sendsSeen{false};
 std::atomic<int> g_report{-1};
+std::atomic<bool> g_inLobby{false};  // the lobby is the last level to play in that was loaded
 
 struct Reply {
   bool answered = false;
@@ -101,7 +102,7 @@ GpuGuard ReadGuard() {
 void OnGpuLost(const char* reason) {
   const std::string key = LobbyMapKeyNow();
   const GpuGuard before = ReadGuard();
-  const GpuGuard after = AfterDeviceLost(before, g_report == 1, key, reason ? reason : "");
+  const GpuGuard after = AfterDeviceLost(before, g_report == 1 && g_inLobby, key, reason ? reason : "");
   if (after.off_for == before.off_for) return;
   if (FILE* f = std::fopen(GuardPath().c_str(), "wb")) {
     const std::string text = WriteGpuGuard(after);
@@ -111,6 +112,10 @@ void OnGpuLost(const char* reason) {
              "[EVR.MAPS] the GPU was lost in the Christmas lobby (%s): the stock lobby loads until a new Christmas map or "
              "runtime fix is installed (echomaps\\gpu-guard.json)", after.reason.c_str());
   }
+}
+
+void OnLoaderLine(const char* line) {
+  if (g_inLobby && line != nullptr && LeavesLobby(line)) g_inLobby = false;
 }
 
 void GameSendsSeen() { g_sendsSeen = true; }
@@ -125,6 +130,7 @@ bool AllowReplacement(std::uint64_t level) {
   if (IsLobbyWing(level)) return g_report == 1;
   if (level != kLobbyLevel) return true;
   g_report = -1;
+  g_inLobby = true;
   if (const GpuGuard guard = ReadGuard(); ChristmasOff(guard, LobbyMapKeyNow())) {
     g_report = 0;
     evr::Log(evr::LogLevel::Info,

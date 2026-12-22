@@ -27,6 +27,17 @@ TEST(GpuGuard, ALossOutsideTheChristmasLobbyChangesNothing) {
   EXPECT_TRUE(AfterDeviceLost({}, true, LobbyMapKey(0, 5), "no map installed").off_for.empty());
 }
 
+TEST(GpuGuard, AMatchAfterTheLobbyLeavesIt) {
+  EXPECT_TRUE(LeavesLobby("loader.session fire level=mpl_arena_a origin=api class=play-stock"));
+  EXPECT_TRUE(LeavesLobby("loader.session fire level=mpl_combat_dyson origin=api class=play-map"));
+  for (const char* line : {"loader.session fire level=mpl_lobby_b2 origin=api class=play-map",
+                           "loader.session fire level=mpl_lobby_b2 origin=api class=play-stock",
+                           "loader.session fire level=mpl_lobby_b_arena origin=api class=inherit",
+                           "loader.session fire level=mnu_master_mp_ingame origin=api class=session",
+                           "loader.live live=none", ""})
+    EXPECT_FALSE(LeavesLobby(line)) << line;
+}
+
 TEST(GpuGuard, FileRoundTripAndJunk) {
   const GpuGuard g = ReadGpuGuard(WriteGpuGuard({"5 6", "DXGI_ERROR_DEVICE_HUNG"}));
   EXPECT_EQ(g.off_for, "5 6");

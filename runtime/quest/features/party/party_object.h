@@ -68,6 +68,10 @@ void NamesFailed();
 void ApplyNames(const std::string& rpcBody);
 void MarkAsked(const std::vector<std::uint64_t>& ids);
 
+/// The member (the game's index) whose game account number is `account`, from what their runtime shared; -1: none. The
+/// game compares accounts with MemberId, which is a Discord id for everyone but us (party_share.h).
+int MemberByAccount(std::uint64_t account);
+
 /// Tests and the check list.
 std::size_t QueuedCount();
 std::uint64_t PartyId();

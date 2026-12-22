@@ -1,2 +1,3 @@
 0.11.6
-- This pop-up now shows what changed in the update
+- Party fixes: staging area, queue on tablet
+- Update notes show here
