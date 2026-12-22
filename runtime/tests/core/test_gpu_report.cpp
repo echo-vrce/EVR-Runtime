@@ -15,6 +15,12 @@ TEST(GpuReport, NamesWhereEachUnfinishedListStopped) {
                       "(DrawIndexedInstanced, [DrawIndexedInstanced], Dispatch)");
 }
 
+TEST(GpuReport, EmptyDraws) {
+  EXPECT_TRUE(EmptyDraw(0, 1));
+  EXPECT_TRUE(EmptyDraw(48, 0));
+  EXPECT_FALSE(EmptyDraw(3, 1));
+}
+
 TEST(GpuReport, OpNames) {
   EXPECT_STREQ(OpName(0), "SetMarker");
   EXPECT_STREQ(OpName(42), "DispatchMesh");

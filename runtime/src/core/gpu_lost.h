@@ -6,7 +6,8 @@
 namespace evr_gpu {
 
 /// Before the game makes its D3D12 device. `dev`: plugins\evr-gpu-lose.now removes the device on purpose, to test this.
-/// DRED breadcrumbs are turned on for AMD cards, and for every card with `breadcrumbsEverywhere`.
+/// DRED breadcrumbs are turned on, and draws with no indices or no instances skipped (they can hang a Radeon), for AMD
+/// cards, and for every card with `breadcrumbsEverywhere`.
 void InstallGpuLost(bool dev, bool breadcrumbsEverywhere);
 
 }  // namespace evr_gpu

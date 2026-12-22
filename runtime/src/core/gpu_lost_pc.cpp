@@ -50,7 +50,9 @@ constexpr GUID kIidDredSettings = {0x82bc481c, 0x6b9b, 0x4030, {0xae, 0xdb, 0x7e
 constexpr int kSetAutoBreadcrumbsSlot = 3, kSetPageFaultSlot = 4;  // ID3D12DeviceRemovedExtendedDataSettings
 constexpr int kDredForcedOn = 2;                                   // D3D12_DRED_ENABLEMENT_FORCED_ON
 constexpr UINT kVendorAmd = 0x1002;
-constexpr int kGetDeviceRemovedReasonSlot = 37;  // ID3D12Device
+constexpr int kCreateCommandListSlot = 12, kGetDeviceRemovedReasonSlot = 37;  // ID3D12Device
+constexpr int kDrawIndexedInstancedSlot = 13;  // ID3D12GraphicsCommandList
+constexpr int kDirectList = 0;                 // D3D12_COMMAND_LIST_TYPE_DIRECT
 constexpr int kRemoveDeviceSlot = 58;            // ID3D12Device5
 constexpr int kGetAutoBreadcrumbsSlot = 3, kGetPageFaultSlot = 4;  // ID3D12DeviceRemovedExtendedData
 
@@ -58,6 +60,12 @@ using CreateDeviceFn = HRESULT(WINAPI*)(IUnknown*, int, REFIID, void**);
 using RemovedReasonFn = HRESULT(STDMETHODCALLTYPE*)(void*);
 CreateDeviceFn g_createDevice = nullptr;
 RemovedReasonFn g_removedReason = nullptr;
+using CreateListFn = HRESULT(STDMETHODCALLTYPE*)(void*, UINT, int, void*, void*, REFIID, void**);
+using DrawIndexedFn = void(STDMETHODCALLTYPE*)(void*, UINT, UINT, UINT, INT, UINT);
+CreateListFn g_createList = nullptr;
+DrawIndexedFn g_drawIndexed = nullptr;
+std::atomic<bool> g_drawHooked{false};
+std::atomic<bool> g_emptySeen{false};
 std::atomic<void*> g_device{nullptr};
 std::atomic<bool> g_reported{false};
 bool g_dev = false;
@@ -157,6 +165,27 @@ DWORD WINAPI DevTrigger(void*) {
   }
 }
 
+// A draw with nothing in it paints nothing, but the Christmas lobby's first map had four in the pass where a Radeon
+// hung (2026-12-21; the stock game has none): they never reach the driver. Any render thread, tens of thousands a second.
+void STDMETHODCALLTYPE DrawIndexedDetour(void* list, UINT indices, UINT instances, UINT first, INT base, UINT firstInstance) {
+  if (EmptyDraw(indices, instances)) {
+    if (!g_emptySeen.load(std::memory_order_relaxed) && !g_emptySeen.exchange(true))
+      evr::Log(evr::LogLevel::Warning, "[EVR.GPU] empty draws skipped (%u indices, %u instances): they can hang a Radeon", indices, instances);
+    return;
+  }
+  g_drawIndexed(list, indices, instances, first, base, firstInstance);
+}
+
+// The draw call is hooked where the game's first direct command list has it.
+HRESULT STDMETHODCALLTYPE CreateListDetour(void* device, UINT node, int type, void* allocator, void* state, REFIID riid, void** out) {
+  const HRESULT hr = g_createList(device, node, type, allocator, state, riid, out);
+  if (SUCCEEDED(hr) && type == kDirectList && out != nullptr && *out != nullptr && !g_drawHooked.load() && !g_drawHooked.exchange(true)) {
+    evr::Hook((*reinterpret_cast<void***>(*out))[kDrawIndexedInstancedSlot], reinterpret_cast<void*>(&DrawIndexedDetour),
+              reinterpret_cast<void**>(&g_drawIndexed), "DrawIndexedInstanced (empty draws)");
+  }
+  return hr;
+}
+
 UINT AdapterVendor(IUnknown* adapter) {
   IDXGIAdapter* dxgi = nullptr;
   if (adapter == nullptr || FAILED(adapter->QueryInterface(__uuidof(IDXGIAdapter), reinterpret_cast<void**>(&dxgi)))) return 0;
@@ -166,11 +195,14 @@ UINT AdapterVendor(IUnknown* adapter) {
   return vendor;
 }
 
+// AMD cards are the ones that hang; config.json "gpu_breadcrumbs" turns the same on for any card, to test it.
+bool OnThisCard(UINT vendor) { return vendor == kVendorAmd || g_breadcrumbsEverywhere; }
+
 // DRED's breadcrumbs (which command the GPU stopped at) cost a little on every command list, and the game does not
 // turn them on: on for AMD, whose cards are the ones that hang, and where config.json "gpu_breadcrumbs" asks.
 void BreadcrumbsOn(IUnknown* adapter) {
   const UINT vendor = AdapterVendor(adapter);
-  if (vendor != kVendorAmd && !g_breadcrumbsEverywhere) return;
+  if (!OnThisCard(vendor)) return;
   using GetDebugInterfaceFn = HRESULT(WINAPI*)(REFIID, void**);
   const auto get = reinterpret_cast<GetDebugInterfaceFn>(GetProcAddress(GetModuleHandleW(L"d3d12.dll"), "D3D12GetDebugInterface"));
   void* settings = nullptr;
@@ -193,6 +225,9 @@ HRESULT WINAPI CreateDeviceDetour(IUnknown* adapter, int level, REFIID riid, voi
     void* target = (*reinterpret_cast<void***>(device))[kGetDeviceRemovedReasonSlot];
     evr::Hook(target, reinterpret_cast<void*>(&RemovedReasonDetour), reinterpret_cast<void**>(&g_removedReason),
               "graphics device lost report");
+    if (OnThisCard(AdapterVendor(adapter)))
+      evr::Hook((*reinterpret_cast<void***>(device))[kCreateCommandListSlot], reinterpret_cast<void*>(&CreateListDetour),
+                reinterpret_cast<void**>(&g_createList), "CreateCommandList (empty draws)");
     if (g_dev) CloseHandle(CreateThread(nullptr, 0, &DevTrigger, nullptr, 0, nullptr));
   }
   return hr;

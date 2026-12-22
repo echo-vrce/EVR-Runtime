@@ -26,6 +26,9 @@ inline const char* OpName(std::uint32_t op) {
   return op < sizeof kNames / sizeof kNames[0] ? kNames[op] : "?";
 }
 
+/// A draw that paints nothing: no indices or no instances.
+inline bool EmptyDraw(std::uint32_t indices, std::uint32_t instances) { return indices == 0 || instances == 0; }
+
 /// One command list DRED followed.
 struct Breadcrumbs {
   std::string list, queue;            // their debug names, when the game gave them
