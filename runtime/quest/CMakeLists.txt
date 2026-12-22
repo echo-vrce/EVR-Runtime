@@ -64,12 +64,24 @@ add_library(evr_quest_friends STATIC features/friends/friends_roster.cpp feature
 target_include_directories(evr_quest_friends PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../src
     ${evrq_zstd_SOURCE_DIR}/lib)
 target_link_libraries(evr_quest_friends PUBLIC evr_quest_core evr_quest_platform nlohmann_json::nlohmann_json)
-file(READ ${CMAKE_CURRENT_SOURCE_DIR}/../../keys/cdn_pinned.txt EVR_CDN_PINNED)
-file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/generated/cdn_pinned_keys.h
-  "#pragma once\ninline constexpr const char* kCdnPinnedText = R\"KEYS(${EVR_CDN_PINNED})KEYS\";\n")
-target_sources(evr-runtime PRIVATE features/cdn/cdn_quest.cpp features/cdn/cdn_install.cpp features/cdn/cdn_observers.cpp)
-target_include_directories(evr-runtime PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated
-    ${CMAKE_CURRENT_SOURCE_DIR}/../src ${evrq_zstd_SOURCE_DIR}/lib)
+# The FRIENDS panel in the menu: the PC's panel (runtime/src/friends) over the Quest's game calls.
+target_sources(evr-runtime PRIVATE features/friends/panel_quest.cpp ../src/friends/menu_friends_pack.cpp
+    ../src/friends/menu_friends_profile.cpp ../src/friends/menu_friends_avatars.cpp)
+# The CDN (features/cdn). It unpacks zips (zlib, in the NDK) and rewrites manifests (zstd: its sources, no assembly).
+file(GLOB EVRQ_ZSTD_SRC ${evrq_zstd_SOURCE_DIR}/lib/common/*.c ${evrq_zstd_SOURCE_DIR}/lib/compress/*.c
+    ${evrq_zstd_SOURCE_DIR}/lib/decompress/*.c)
+add_library(evr_quest_zstd STATIC ${EVRQ_ZSTD_SRC})
+target_include_directories(evr_quest_zstd PUBLIC ${evrq_zstd_SOURCE_DIR}/lib)
+target_compile_options(evr_quest_zstd PRIVATE -w)
+add_library(evr_quest_cdn_store STATIC features/cdn/cdn_net.cpp features/cdn/cdn_store_quest.cpp
+    features/cdn/cdn_content_quest.cpp features/cdn/cdn_redirect.cpp)
+target_include_directories(evr_quest_cdn_store PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+target_link_libraries(evr_quest_cdn_store PUBLIC evr_quest_core evr_quest_platform evr_quest_zstd nlohmann_json::nlohmann_json z)
+target_sources(evr-runtime PRIVATE features/cdn/cdn_install.cpp features/cdn/cdn_observers.cpp features/cdn/cdn_packs_quest.cpp
+    features/cdn/cdn_terminal_quest.cpp)
+target_include_directories(evr-runtime PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src ${evrq_zstd_SOURCE_DIR}/lib)
+target_link_libraries(evr-runtime PRIVATE evr_quest_cdn_store)
 add_subdirectory(features/resources)
 target_link_libraries(evr-runtime PRIVATE evr_quest_friends evr_quest_resources nlohmann_json::nlohmann_json)
 
@@ -88,14 +100,34 @@ target_include_directories(evr_quest_party PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${
 target_link_libraries(evr_quest_party PUBLIC evr_quest_social evr_quest_friends evr_quest_core
     nlohmann_json::nlohmann_json)
 target_sources(evr-runtime PRIVATE features/earlyquit/earlyquit_core.cpp features/earlyquit/earlyquit_quest.cpp
-    features/invite/invite_logic.cpp features/invite/invite_quest.cpp)
+    features/invite/invite_logic.cpp features/invite/invite_quest.cpp features/uitext/uitext_quest.cpp)
 # Lane U2's features/regions (0.10.4 SERVER REGION), wired by lane B11 with U2's integrator line.
 target_sources(evr-runtime PRIVATE features/regions/regions_logic.cpp features/regions/regions_quest.cpp features/regions/guild_hint.cpp features/regions/guild_row_logic.cpp features/regions/guild_row_hooks.cpp)
+# CHANGE CONFIG: the PC's feature over the Quest's canvas calls and restart.
+target_sources(evr-runtime PRIVATE features/configswitch/configswitch_quest.cpp ../src/menu/config_switch.cpp)
 # Lane VS1's features/veilnet (stage A only: looks at the game's broadcaster behind evr-observe-veilnet, sends nothing).
 target_sources(evr-runtime PRIVATE features/veilnet/veilnet_core.cpp features/veilnet/veilnet_quest.cpp)
 # Lane ST1's features/station (stage A only: logs what the equipment station reads for its cells, writes nothing).
+target_sources(evr-runtime PRIVATE features/actors/actors_quest.cpp)  # evr/actors.h, evr/events.h
+target_sources(evr-runtime PRIVATE features/scripts/scripts_quest.cpp  # scripts from outside the APK
+    features/scripts/script_patches.cpp features/queue/queue_quest.cpp)
 target_sources(evr-runtime PRIVATE features/station/station_core.cpp features/station/station_quest.cpp)
+# EchoCombat's PC half and the Christmas lobby (features/combat, features/maps), behind evr-on-combat / evr-on-maps.
+target_sources(evr-runtime PRIVATE features/combat/combat_quest.cpp features/maps/maps_quest.cpp
+    features/maps/manifest_mem.cpp)
+# The frame profiler, the pipeline cache saver and the menu's sharpening, each behind its evr-on- file.
+target_sources(evr-runtime PRIVATE features/profiler/profiler_quest.cpp features/profiler/draw_census.cpp features/pipelines/pipelines_quest.cpp
+    features/sharpmenu/sharpmenu_quest.cpp features/nullbuffers/nullbuffers_quest.cpp
+    features/gameheap/gameheap_quest.cpp
+    features/fullview/fullview_quest.cpp features/settingspage/settingspage_quest.cpp)
 target_link_libraries(evr-runtime PRIVATE evr_quest_updates evr_quest_createjoin evr_quest_social evr_quest_party)
+# Sign-in (features/login). EVR_QUEST_HTTP_KEY: the community server's RPC key, given at release, never in git.
+target_sources(evr-runtime PRIVATE features/login/login_core.cpp features/login/login_quest.cpp)
+set(EVR_QUEST_HTTP_KEY "" CACHE STRING "Atlas runtime HTTP key for the device sign-in RPCs")
+if(EVR_QUEST_HTTP_KEY)
+    set_property(SOURCE features/login/login_quest.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+        "EVR_QUEST_HTTP_KEY=\"${EVR_QUEST_HTTP_KEY}\"")
+endif()
 target_compile_options(evr-runtime PRIVATE -ffunction-sections -fdata-sections)
 target_link_options(evr-runtime PRIVATE -Wl,--no-undefined -Wl,-z,relro -Wl,-z,now -Wl,--gc-sections
     -Wl,--exclude-libs,ALL)  # the static libraries' symbols stay inside: EvrRuntimeStart is the one export
@@ -131,4 +163,10 @@ if(EVR_QUEST_TESTS)
     target_link_options(fake_r15 PRIVATE -Wl,--build-id)
     add_executable(identity_test tests/identity_test.cpp)
     target_link_libraries(identity_test PRIVATE ${CMAKE_DL_LIBS})
+    # Event write-back, build list, scripts from outside the APK; runs on a device or emulator.
+    add_executable(kit_test tests/kit_test.cpp features/scripts/scripts_quest.cpp)
+    target_link_libraries(kit_test PRIVATE evr_quest_core ${CMAKE_DL_LIBS})
+    add_library(kit_script SHARED tests/kit_script.cpp)
+    set_target_properties(kit_script PROPERTIES PREFIX "" OUTPUT_NAME "lib0123456789abcdef")
+    add_subdirectory(features/cdn/tests)
 endif()

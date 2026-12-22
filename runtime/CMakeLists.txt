@@ -41,11 +41,14 @@ add_executable(evr_tests
   tests/friends/test_ui_canvas.cpp
   tests/friends/test_friends_canvas.cpp
   tests/friends/test_friends_level.cpp
+  tests/friends/test_friends_quest_tables.cpp
   tests/friends/test_friends_package.cpp
   tests/cdn/test_cdn_index.cpp
   tests/cdn/test_cdn_catalog.cpp
   tests/cdn/test_cdn_manifest.cpp
   tests/cdn/test_cdn_progress.cpp
+  tests/cdn/test_cdn_content.cpp
+  tests/cdn/test_quest_manifest.cpp
   tests/updates/test_news_texture.cpp
   tests/cosmetics/test_cosmetics_items.cpp
   tests/updates/test_updates.cpp
@@ -54,7 +57,9 @@ add_executable(evr_tests
   tests/menu/test_region_labels.cpp
   tests/menu/test_guild_row.cpp
   tests/menu/test_config_list.cpp
+  tests/menu/test_evr_settings.cpp
   tests/party/test_party_rules.cpp
+  tests/party/test_party_invite.cpp
   tests/content/test_content_sets.cpp
   tests/combat/test_manifest_merge.cpp
   tests/combat/test_data_open.cpp
@@ -92,7 +97,7 @@ add_library(evr_core STATIC src/core/core_pc.cpp src/core/resources_pc.cpp src/c
 target_include_directories(evr_core PUBLIC include)
 target_link_libraries(evr_core PUBLIC evr_minhook winhttp)
 
-add_library(evr_runtime SHARED src/runtime_main.cpp src/menu/create_join_pc.cpp src/menu/invite_pc.cpp src/menu/regions_pc.cpp src/menu/config_switch_pc.cpp
+add_library(evr_runtime SHARED src/runtime_main.cpp src/menu/create_join_pc.cpp src/menu/invite_pc.cpp src/menu/regions_pc.cpp src/menu/config_switch.cpp src/menu/config_switch_pc.cpp
   src/maps/maps_pc.cpp src/maps/lobby_ask_pc.cpp src/core/gpu_lost_pc.cpp
   src/friends/friends_install_pc.cpp src/friends/friends_panel_resources.cpp src/friends/friends_panel_pc.cpp
   src/friends/menu_friends_pack.cpp src/friends/menu_friends_profile.cpp src/friends/menu_friends_avatars.cpp

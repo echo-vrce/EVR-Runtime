@@ -34,4 +34,7 @@ void OnPopupEvent(std::uint64_t event, std::uint64_t symbol) noexcept;
 // Writes the pop-up texts that changed (stats arrive from a worker thread). Game-loop thread.
 void OnFrame();
 
+// The menu's canvases were made again: the next OnFrame writes every text. Game-loop thread.
+void ForgetShown();
+
 }  // namespace nevr_menu_friends_profile

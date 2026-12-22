@@ -1,7 +1,6 @@
 // The game build this runtime knows, and the libr15 functions it hooks: ONE table.
 //
-// Identity: libr15.so of the app com.readyatdawn.afk (built by mk_online.py from Ducky's delta; the code and the
-// symbol tables are the same as the delta's, port map 2.1). Anything else: the runtime logs it and installs nothing.
+// Identity: game/libr15_builds.h.
 //
 // Each pin: the mangled name (resolved with dlsym on libr15) and the vaddr read from libr15's .dynsym
 // (port-scratch/S/port-map.md section 2.3, re-read by lane B3's pins.py). At run time
@@ -11,9 +10,6 @@
 #include <cstdint>
 
 namespace evr::quest::game {
-
-constexpr const char* kLibr15Md5 = "2b58d424ad2be76fb2cc1b9a50004a77";
-constexpr const char* kLibr15BuildId = "b243509c08ce677aeb95fa348016949b3fc45230";
 
 enum PinId : int {
     kAddPackage,

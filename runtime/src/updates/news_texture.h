@@ -19,6 +19,10 @@ inline constexpr const char* kFile = "news\\ui_mnu_news_latest.dds";
 inline constexpr std::uint32_t kWidth = 2048, kHeight = 1024, kMips = 12;
 inline constexpr std::uint32_t kBc1Srgb = 72;  // DXGI_FORMAT_BC1_UNORM_SRGB, the stock texture's format
 
+// The Quest's: the same size and mips as bare ASTC 8 x 8 sRGB blocks, no header (the stock one's 248-byte descriptor stays).
+inline constexpr const char* kQuestFile = "news/ui_mnu_news_latest.astc";
+inline constexpr std::size_t kQuestBytes = 699104;
+
 /// Bytes of a BC1 mip chain.
 inline std::size_t Bc1Bytes(std::uint32_t w, std::uint32_t h, std::uint32_t mips) {
   std::size_t n = 0;

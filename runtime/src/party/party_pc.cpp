@@ -36,6 +36,7 @@
 
 #include "evr/core.h"
 #include "evr/frame.h"
+#include "party/party_invite.h"
 #include "party/party_rules.h"
 #include "social/social.h"
 
@@ -410,6 +411,20 @@ void InviteFriend(std::uint64_t target) {
 
 void S_SendInvite(void*, std::uint64_t target) { InviteFriend(target); }
 
+// The friends panel's invite outside a party (party_invite.h).
+bool MakeParty() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  EnsureSelf();
+  if (g_party.Self() == 0) return false;
+  Queue(g_party.Create(), "create (friends panel invite)");
+  return true;
+}
+bool HaveParty() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  return g_party.InParty() && !g_party.Busy();
+}
+constexpr PartyMaker kPartyMaker{&MakeParty, &HaveParty};
+
 std::uint64_t S_Initialize(void* self, std::uint32_t maxUsers, const void* callbacks) {
   if (callbacks != nullptr)
     std::memcpy(Obj(self) + kCallbacksAt, callbacks, kCallbackCount * kCallbackStride);
@@ -617,6 +632,10 @@ std::uint64_t* S_FriendId(void*, std::uint64_t* out, std::uint32_t index) {
 }
 const char* S_FriendName(void*, std::uint32_t index) { return evr_social::Friends().NameAt(index); }
 std::uint32_t S_FriendStatus(void*, std::uint32_t index) { return evr_social::Friends().OnlineAt(index) ? 2U : 0U; }
+const char* S_FriendStatusText(void*, std::uint32_t index) {
+  const evr_social::Roster& r = evr_social::Friends();
+  return index < r.Count() ? FriendStatusText(r.OnlineAt(index)) : "";
+}
 
 // An online friend who is not in the party, while an invite may go out (none in flight, room left).
 std::uint32_t S_FriendIsInvitable(void* self, std::uint32_t index) {
@@ -861,7 +880,7 @@ void BuildObject() {
       V(&S_FriendId),             // 49 FriendId(out, index)
       V(&S_FriendName),           // 50 FriendName(index)
       V(&S_FriendStatus),         // 51 FriendStatus(index): 2 online, 0 offline
-      V(&S_EmptyU32),             // 52 FriendStatusString
+      V(&S_FriendStatusText),     // 52 FriendStatusString
       V(&S_FriendIsInvitable),    // 53 FriendIsInvitable
       V(&S_ZeroU32),              // 54 FriendIsJoinable
       V(&S_ZeroU32),              // 55 FriendPartyId
@@ -1058,6 +1077,7 @@ void Install() {
   evr::OnFrame(&Frame);
   std::thread(Worker).detach();
   g_installed = true;
+  g_partyMaker = &kPartyMaker;
   Log(LogLevel::Info, "[EVR.PARTY] installed: social object, party replies, up to %zu members", kMaxMembers);
 }
 

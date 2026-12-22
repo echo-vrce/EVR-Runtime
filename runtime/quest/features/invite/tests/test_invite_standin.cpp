@@ -9,14 +9,40 @@
 
 #include <atomic>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "evr/actors.h"
+#include "evr/events.h"
+#include "evr/symbol.h"
+#include "features/actors/actors_quest.h"
 #include "features/invite/invite_quest.h"
+#include "features/uitext/uitext_quest.h"
+#include "menu/invite_texts.h"
 
 namespace iv = evr::quest::invite;
+
+namespace {
+bool SendToMenu(std::uint64_t space, const void* event);
+bool HomeLoaded();
+std::uint64_t HomeSpace() {
+    static std::uint64_t space[16];
+    space[0x58 / 8] = 77;  // its id
+    return reinterpret_cast<std::uint64_t>(space);
+}
+}  // namespace
+// features/actors, as this feature uses it.
+namespace evr {
+void OnComponentEvent(EventListener) {}
+int ActorIndex(std::uint64_t, std::uint64_t actor) { return actor == 0x05ce113632359ce3ULL ? 12 : -1; }
+bool SendComponentEvent(std::uint64_t space, const void* event) { return SendToMenu(space, event); }
+}  // namespace evr
+namespace evr::quest::actors {
+std::uint64_t FindSpace(std::uint64_t actor) { return HomeLoaded() && actor == 0x05ce113632359ce3ULL ? HomeSpace() : 0; }
+}  // namespace evr::quest::actors
 
 namespace {
 
@@ -117,6 +143,10 @@ extern "C" __attribute__((noinline)) void iv_standin_begin(void* game) {
     std::memset(g + iv::route::kLobbyId, 0, 16);  // 0x1202198: the id is cleared after the call
 }
 
+// The menu: whether the home page is loaded, and whether its PLAY makes the game begin multiplayer.
+bool g_home = false, g_playWorks = true;
+std::vector<std::uint64_t> g_event;
+
 evr::HttpReply RealHttp(const char* m, const std::string& u, const std::string& b, const std::string& p, std::size_t mx) {
     return evr::Http(m, u, b, p, mx);
 }
@@ -184,6 +214,16 @@ TEST(InviteStandIn, CreateSendsRegionsThenCreate) {
     EXPECT_EQ(r.code, "Q7X2");
 }
 
+TEST(InviteStandIn, TheSummaryPageShowsTheCode) {  // after a create: "<notset>" in the code's item becomes the code
+    const auto last = evr_invite::Last();
+    ASSERT_TRUE(last.ok);
+    const char* t = iv::FilterText(evr_invite::kCodeItem, "<notset>");
+    ASSERT_NE(t, nullptr);
+    EXPECT_EQ(std::string(t), last.code);
+    EXPECT_EQ(iv::FilterText(evr_invite::kCodeItem, "WXYZ"), nullptr);
+    EXPECT_EQ(iv::FilterText(5, "<notset>"), nullptr);
+}
+
 TEST(InviteStandIn, JoinCodeResolvesStagesAndBegins) {
     Click(kJoin);
     iv::WaitIdleForTest();
@@ -225,7 +265,7 @@ TEST(InviteStandIn, JoinWithoutTheGameFunctionStartsNothing) {
 
 // Lane B14: one address for every feature. Without evr-invite-service the base is features/social's; with it, the file.
 TEST(InviteStandIn, BaseFromSocialUnlessOwnFileExists) {
-    const std::string root = "/tmp/evrq-b14-invite-root";
+    const std::string root = "tmp/evrq-b14-invite-root";
     std::system(("rm -rf " + root + " && mkdir -p " + root).c_str());
     const char* from = "";
     iv::SetBaseSource(nullptr);
@@ -260,4 +300,85 @@ TEST(InviteStandIn, CreatedSinkToldForMadeAndRefusedCreates) {
     iv::WaitIdleForTest();
     EXPECT_EQ(told.load(), 2);  // stage A runs no create
     iv::SetCreatedSink(nullptr);
+}
+
+namespace {
+bool HomeLoaded() { return g_home; }
+bool SendToMenu(std::uint64_t space, const void* event) {
+    EXPECT_EQ(space, HomeSpace());
+    const auto* w = static_cast<const std::uint64_t*>(event);
+    g_event.assign(w, w + 5);
+    if (g_playWorks) iv_standin_begin(g_game.data());  // the connecting page asks the game to begin, which takes the stage
+    return true;
+}
+void QueueJoinByCode() {
+    Click(kJoin);
+    iv::WaitIdleForTest();
+    ASSERT_EQ(Server().Take().size(), 1u);
+}
+}  // namespace
+
+// The menu's own PLAY, so the player sees the stock connecting screen; the direct begin only when the menu did not take it.
+TEST(InviteStandIn, JoinGoesThroughTheMenusPlay) {
+    iv::SetTokenSource([] { return std::string("test-token-1"); });
+    iv::InstallAt(Join(), true, Server().Base(), RealHttp);
+    g_home = true;
+    int before = g_begins;
+    QueueJoinByCode();
+    iv::OnFrame(g_game.data());
+    const std::vector<std::uint64_t> want = {evr::Symbol64("evt_card_clicked"), 77, 0x0000FFFFFFFF000CULL,
+                                             0x35ec861316abbb34ULL, ~0ull};
+    EXPECT_EQ(g_event, want);
+    EXPECT_EQ(g_begins, before + 1);
+    EXPECT_EQ(g_consumed[0], 0x44);
+    for (int i = 0; i < 100; ++i) iv::OnFrame(g_game.data());
+    EXPECT_EQ(g_begins, before + 1);  // taken: no second begin
+
+    g_playWorks = false;
+    before = g_begins;
+    QueueJoinByCode();
+    for (int i = 0; i < 90; ++i) iv::OnFrame(g_game.data());
+    EXPECT_EQ(g_begins, before);
+    iv::OnFrame(g_game.data());
+    EXPECT_EQ(g_begins, before + 1);
+    for (int i = 0; i < 100; ++i) iv::OnFrame(g_game.data());
+    EXPECT_EQ(g_begins, before + 1);
+    g_home = false;
+    g_playWorks = true;
+}
+
+// CREATE to the pages: the code, its expiry and the SHARE CODE page are written, and again when the page comes back.
+TEST(InviteStandIn, ThePagesShowTheCodeAndKeepIt) {
+    static std::map<std::uint64_t, std::string> shown;
+    static int writes = 0;
+    std::vector<std::uint8_t> game(0x2000, 0);
+    const std::uint64_t spaces = 1;
+    std::memcpy(&game[0x1f78], &spaces, 8);
+    evr::quest::uitext::InstallAt({[](const void* g, std::uint64_t) { return const_cast<void*>(g); },
+                                   [](void* handle, void* space, std::uint64_t, std::uint64_t) {
+                                       std::memcpy(handle, &space, 8);
+                                       std::memcpy(static_cast<std::uint8_t*>(handle) + 0x40, &space, 8);
+                                   },
+                                   [](void*, std::uint64_t, std::uint64_t item, const char* text) -> std::uint32_t {
+                                       ++writes;
+                                       shown[item] = text;
+                                       return 1;
+                                   }});
+    iv::InstallAt(Join(), true, Server().Base(), RealHttp);
+    const auto frames = [&](int n) {
+        for (int i = 0; i < n; ++i) iv::OnFrame(g_game.data()), evr::quest::uitext::OnFrame(game.data());
+    };
+    Click(kCreate);
+    iv::WaitIdleForTest();
+    EXPECT_EQ(Server().Take().size(), 2u);
+    frames(1);
+    EXPECT_EQ(shown[evr_invite::kCodeItem], "Q7X2");
+    EXPECT_EQ(shown[evr_invite::kButtonText], "SHARE CODE");
+    EXPECT_EQ(shown[evr_invite::kExpiresItem].rfind("EXPIRES: ", 0), 0u);
+    shown[evr_invite::kCodeItem] = "<notset>";  // the page is shown and resets its text
+    frames(30);
+    EXPECT_EQ(shown[evr_invite::kCodeItem], "Q7X2");
+    const int settled = writes;
+    frames(100);
+    EXPECT_EQ(writes, settled);  // not for ever
 }

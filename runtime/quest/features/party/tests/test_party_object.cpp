@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "features/party/party_object.h"
+#include "party/party_invite.h"
 #include "party/party_rules.h"
 #include "social/social.h"
 
@@ -37,6 +38,7 @@ const Friend* Roster::Find(std::uint64_t id) const {
 const Roster& Friends() { return g_roster; }
 static int g_refreshes = 0;
 void RefreshSoon() { ++g_refreshes; }
+RpcReply InviteToParty(const std::string&) { return {}; }
 }  // namespace evr_social
 
 namespace {
@@ -248,6 +250,24 @@ TEST(PartyObject, InviteCreatesThePartyAndSendsOnFrameThroughTheLoginConnection)
     EXPECT_EQ(w.invites[0], "alice-user");
 }
 
+TEST(PartyObject, OwnMemberIdIsTheLoginNumber) {
+    Fresh();
+    g_self = 0;  // not signed in with a code yet
+    const auto id = [](std::uint32_t i) { return Slot<std::uint64_t (*)(void*, std::uint32_t)>(28)(Object(), i); };
+    std::uint8_t msg[32] = {};
+    const std::uint64_t number = 4242424242424242ULL;
+    std::memcpy(msg + 24, &number, 8);
+    EXPECT_FALSE(Dispatch(g_broadcaster, kLoginSuccess, kPeer, msg, sizeof msg));  // the game still sees it
+    EXPECT_EQ(id(0), number);
+    g_self = kMe;  // the party id arrives later and is used in the party protocol, not here
+    Slot<void (*)(void*, std::uint64_t)>(8)(Object(), kAliceKey);
+    EXPECT_GT(QueuedCount(), 0u);
+    EXPECT_EQ(id(0), number);
+    EXPECT_NE(id(1), number);
+    EXPECT_FALSE(Dispatch(g_broadcaster, kLoginSuccess, kPeer, msg, 24));  // cut short: not read past the end
+    EXPECT_EQ(id(0), kMe);
+}
+
 TEST(PartyObject, NoAccountIdMeansNothingQueued) {
     Fresh();
     g_self = 0;
@@ -316,8 +336,29 @@ TEST(PartyObject, FriendSlotsReadTheRoster) {
     EXPECT_EQ(Slot<std::uint64_t (*)(void*, std::uint32_t)>(50)(Object(), 0), kAliceKey);  // FriendId in x0
     EXPECT_STREQ(Slot<const char* (*)(void*, std::uint32_t)>(51)(Object(), 0), "Test Alpha");
     EXPECT_EQ(Slot<std::uint32_t (*)(void*, std::uint32_t)>(52)(Object(), 0), 2u);     // online
+    const auto status = Slot<const char* (*)(void*, std::uint32_t)>(53);               // the line under the name
+    EXPECT_STREQ(status(Object(), 0), "Online");
+    evr_social::g_roster.friends_[0].online = false;
+    EXPECT_STREQ(status(Object(), 0), "Offline");
+    evr_social::g_roster.friends_[0].online = true;
+    EXPECT_STREQ(status(Object(), 1), "");  // past the end
     Slot<void (*)(void*)>(46)(Object());
     EXPECT_GE(evr_social::g_refreshes, 1);
+}
+
+TEST(PartyObject, FriendsPanelInviteMakesOneParty) {
+    Fresh();
+    Login();
+    const PartyMaker* maker = g_partyMaker.load();
+    ASSERT_NE(maker, nullptr);
+    EXPECT_FALSE(maker->inParty());
+    EXPECT_TRUE(maker->create());
+    EXPECT_TRUE(maker->create());  // a second friend invited at once: still one party
+    EXPECT_EQ(QueuedCount(), 1u);
+    Fresh();
+    g_self = 0;
+    EXPECT_FALSE(maker->create());  // no account id: nothing can be asked for
+    EXPECT_EQ(QueuedCount(), 0u);
 }
 
 TEST(PartyObject, NamesFromTheServiceReplaceThePlaceholder) {

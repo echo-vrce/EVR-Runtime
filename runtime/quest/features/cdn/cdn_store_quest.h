@@ -1,0 +1,100 @@
+// What this headset holds of the public CDN (runtime/src/cdn/cdn_manifest.h): the twin of runtime/src/cdn/cdn_store_pc.cpp.
+//
+// A worker reads the manifest once per game start, downloads what is missing (at most 6 MB/s, resumable), checks it
+// against its sha256 from the disk and unpacks it. The NEXT start puts it in use, before the game reads its data. A
+// file the manifest no longer lists goes out of use the same way.
+//
+//   <EVR folder>/cdn/cdn.json           the state (State)
+//   <EVR folder>/cdn/<sha256>.part      a download
+//   <EVR folder>/cdn/packs/<sha256>/    packs, unpacked
+//   <data>/cdn/lock                     held by the one process that works on the folder (shared storage has no lock)
+//
+// config.json in the EVR folder (dev, the PC's keys): "cdn": false turns it off; "cdn_channel" picks "stable" or "beta"
+// whatever the loader says; "cdn_manifest" and "cdn_url" point it at another manifest and file server; "cdn_kbps" sets
+// another speed cap in KB/s. Nothing read from that file is ever logged.
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "cdn/cdn_content.h"
+#include "cdn/cdn_progress.h"
+
+namespace evr::quest::cdn {
+
+struct Settings {
+    std::string dir;      // <EVR folder>/cdn
+    std::string privateDir;  // <data>/cdn: the lock
+    bool on = true;
+    std::set<std::string> unwanted;  // content ids the player turned off (config.json): never in use, scripts included
+    std::string channel;  // "cdn_channel"; empty: ask `loaderChannel`
+    std::string manifest, url;
+    std::uint64_t bytesPerSecond = 6ull << 20;  // a download must not starve the match being played
+    std::uint64_t spare = 512ull << 20;         // disk space left alone
+    std::function<std::string()> loaderChannel;  // "stable" or "beta"; "" while not known
+    // Tests only: free bytes for the folder, and the waits.
+    std::function<bool(std::uint64_t*)> freeBytes;
+    unsigned retryMs = 60 * 1000, channelWaitMs = 3 * 60 * 1000;
+};
+
+/// The settings for the EVR folder `root` and the runtime's data folder, config.json read.
+Settings ReadSettings(const std::string& root, const std::string& dataDir);
+
+/// One line of cdn.json's "in_use", which the loader (libevr_loader.so EvrFind) reads when the process starts, before
+/// this runtime runs: the content packs whose files it may hand out, highest priority first.
+struct Listed {
+    std::string sha256, packJson;  // the folder below packs/, and the sha256 of its pack.json
+    bool operator==(const Listed& o) const { return sha256 == o.sha256 && packJson == o.packJson; }
+};
+
+struct State {
+    std::map<std::string, std::string> wanted;  // CDN path -> sha256, as the last manifest read had it
+    std::map<std::string, std::string> packs;   // CDN path -> sha256 of the pack in use
+    std::vector<Listed> inUse;                  // as the loader reads it at the next start
+};
+State LoadState(const std::string& dir);
+
+struct Pack {
+    std::string path, sha256, dir;  // its CDN path, and its unpacked folder
+    std::string content;            // the content pack's id; empty: a posters or cosmetics pack
+};
+
+/// Counts this start; true: go on. False: the last two never reached the game's loop, so this one runs without packs (and
+/// the count starts again). Call it before Prepare.
+inline constexpr int kBadStarts = 2;
+bool BeginStart(const Settings& s);
+/// The game runs: this start counts as good.
+void StartIsGood(const Settings& s);
+/// Whether the content pack `id` is to be in use from the next start on, whatever Settings::unwanted says. For the lists made
+/// from now on: the next one comes from StartIsGood or from the worker.
+void SetWanted(const std::string& id, bool wanted);
+/// The feature is off: the loader must not go on handing out the packs' scripts. True when it still did this time.
+bool Unlist(const Settings& s);
+/// Puts what the last run downloaded in use and returns it in path order. Call once, before the game opens its data.
+/// A content pack with scripts waits until the loader has read it in "in_use": its data and its scripts go together.
+std::vector<Pack> Prepare(const Settings& s);
+/// Whether this process has the folder (Prepare tried); without it nothing is downloaded or removed.
+bool Owner();
+
+/// The worker's whole job: read the manifest, clean, download until nothing is missing. `passes` 0: until done.
+void Work(const Settings& s, int passes = 0);
+/// Work on its own low-priority thread.
+void StartDownloads(const Settings& s);
+
+/// What the worker is doing now. Any thread.
+evr_cdn::Progress CurrentProgress();
+
+bool IsDir(const std::string& path);
+bool IsFile(const std::string& path, std::uint64_t* size = nullptr);
+void RemoveTree(const std::string& path);
+bool MakeFolders(const std::string& path);
+
+/// Tests only: gives the folder up, as the end of the process does.
+void ReleaseForTests();
+void SetProgressForTests(const evr_cdn::Progress& p);
+
+}  // namespace evr::quest::cdn

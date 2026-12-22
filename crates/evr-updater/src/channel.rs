@@ -77,6 +77,42 @@ pub fn parse_game_config(text: &[u8]) -> Option<GameLogin> {
     Some(GameLogin { base, discord_id, password })
 }
 
+/// `apiservice_host` of the game's config without the trailing `/`; None when it is no http(s) address.
+pub fn api_base(text: &[u8]) -> Option<String> {
+    let j: serde_json::Value = serde_json::from_slice(text).ok()?;
+    let base = j.get("apiservice_host")?.as_str()?.trim_end_matches('/').to_string();
+    (base.starts_with("http://") || base.starts_with("https://")).then_some(base)
+}
+
+/// What the Quest's sign-in by code left on the headset (runtime/quest/features/login, `session.json`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoredSession {
+    /// Nobody signed in by code.
+    None,
+    /// Signed in, but the access token has run out: the runtime renews it when the game starts.
+    Renewing,
+    /// A valid access token: the same kind `/evr/runtime/token` answers with.
+    Access(String),
+}
+
+pub fn parse_session(text: &[u8], now: u64) -> StoredSession {
+    let Ok(j) = serde_json::from_slice::<serde_json::Value>(text) else { return StoredSession::None };
+    let get = |k: &str| j.get(k).and_then(|v| v.as_str()).filter(|t| plain_token(t));
+    if get("refresh_token").is_none() {
+        return StoredSession::None;
+    }
+    let until = j.get("access_until").and_then(|v| v.as_u64()).unwrap_or(0);
+    match get("access_token") {
+        Some(t) if until > now + 30 => StoredSession::Access(t.to_string()),
+        _ => StoredSession::Renewing,
+    }
+}
+
+/// What may go into a header line.
+fn plain_token(t: &str) -> bool {
+    (8..=4096).contains(&t.len()) && t.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-+/=".contains(&c))
+}
+
 /// Reads Atlas's `/evr/runtime/channel` reply. Beta needs an http(s) feed; anything else is stable.
 pub fn parse_channel_reply(body: &[u8]) -> Channel {
     let Ok(j) = serde_json::from_slice::<serde_json::Value>(body) else { return Channel::Stable };
@@ -89,9 +125,13 @@ pub fn parse_channel_reply(body: &[u8]) -> Channel {
     }
 }
 
+fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new().timeout(Duration::from_secs(8)).user_agent("evr-runtime").build()
+}
+
 /// Asks Atlas for this player's channel (two short requests). Err when Atlas could not be asked.
 pub fn ask_atlas(login: &GameLogin) -> Result<Channel, String> {
-    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(8)).user_agent("evr-runtime").build();
+    let agent = agent();
     let token: serde_json::Value = agent
         .post(&format!("{}/evr/runtime/token", login.base))
         .send_json(serde_json::json!({"discord_id": login.discord_id, "password": login.password}))
@@ -99,9 +139,18 @@ pub fn ask_atlas(login: &GameLogin) -> Result<Channel, String> {
         .into_json()
         .map_err(|e| format!("token reply: {e}"))?;
     let access = token.get("access_token").and_then(|v| v.as_str()).ok_or("token reply has no access_token")?;
+    ask_channel(&agent, &login.base, access)
+}
+
+/// The same with a session the player already has (sign-in by code).
+pub fn ask_atlas_with_token(base: &str, access: &str) -> Result<Channel, String> {
+    ask_channel(&agent(), base, access)
+}
+
+fn ask_channel(agent: &ureq::Agent, base: &str, access: &str) -> Result<Channel, String> {
     let mut body = Vec::new();
     agent
-        .get(&format!("{}/evr/runtime/channel", login.base))
+        .get(&format!("{base}/evr/runtime/channel"))
         .set("Authorization", &format!("Bearer {access}"))
         .call()
         .map_err(|e| format!("channel: {e}"))?
@@ -141,6 +190,24 @@ mod tests {
             b"not json",
         ] {
             assert_eq!(parse_game_config(bad), None);
+        }
+    }
+
+    #[test]
+    fn session_of_a_code_sign_in() {
+        let s = |access: &str, until: u64| {
+            serde_json::to_vec(&serde_json::json!({"refresh_token": "refresh.tok", "access_token": access, "access_until": until})).unwrap()
+        };
+        assert_eq!(parse_session(&s("access.tok", 5000), 1000), StoredSession::Access("access.tok".into()));
+        assert_eq!(parse_session(&s("access.tok", 1010), 1000), StoredSession::Renewing, "about to run out");
+        assert_eq!(parse_session(&s("", 5000), 1000), StoredSession::Renewing);
+        assert_eq!(parse_session(&s("evil\r\nX: 1", 5000), 1000), StoredSession::Renewing, "never into a header");
+        for bad in [&b""[..], b"null", b"[]", b"{}", br#"{"access_token":"access.tok","access_until":5000}"#] {
+            assert_eq!(parse_session(bad, 1000), StoredSession::None);
+        }
+        assert_eq!(api_base(br#"{"apiservice_host":"http://a:80/"}"#), Some("http://a:80".into()));
+        for bad in [&b"{}"[..], b"x", br#"{"apiservice_host":"ftp://a"}"#] {
+            assert_eq!(api_base(bad), None);
         }
     }
 

@@ -6,18 +6,24 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "evr/actors.h"
+#include "evr/events.h"
 #include "evr/resources.h"
 #include "evr/symbol.h"
+#include "features/actors/actors_quest.h"
+#include "features/resources/resources_core.h"
 #include "features/updates/updates_pins.h"
 #include "features/updates/updates_status.h"
 #include "log/log.h"
 #include "game/switches.h"
+#include "updates/news_texture.h"
 #include "updates/updates_level.h"
 #include "updates/updates_panel.h"
 
@@ -80,10 +86,10 @@ bool ResolveLoader(const Loader* given) {
     g_loader.start = reinterpret_cast<int (*)()>(dlsym(where, "EvrUpdateStart"));
     g_loader.skip = reinterpret_cast<int (*)()>(dlsym(where, "EvrUpdateSkip"));
     g_loader.relaunch = reinterpret_cast<int (*)()>(dlsym(where, "EvrUpdateRelaunch"));
-    g_loader.bootOk = reinterpret_cast<int (*)()>(dlsym(where, "EvrUpdateBootOk"));
-    Log("updates: loader exports via %s: status=%d start=%d skip=%d relaunch=%d bootok=%d",
+    Log("updates: loader exports via %s: status=%d start=%d skip=%d relaunch=%d",
         h != nullptr ? kLoaderSoname : "RTLD_DEFAULT", g_loader.status != nullptr, g_loader.start != nullptr,
-        g_loader.skip != nullptr, g_loader.relaunch != nullptr, g_loader.bootOk != nullptr);
+        g_loader.skip != nullptr, g_loader.relaunch != nullptr);
+    g_loader.find = reinterpret_cast<std::size_t (*)(const char*, char*, std::size_t)>(dlsym(where, "EvrFind"));
   }
   return g_loader.status != nullptr && g_loader.start != nullptr && g_loader.skip != nullptr &&
          g_loader.relaunch != nullptr;
@@ -111,20 +117,26 @@ constexpr std::uint64_t kLeftClicked = evr::Symbol64("evt_left_btn_clicked");
 constexpr std::uint64_t kRightClicked = evr::Symbol64("evt_right_btn_clicked");
 constexpr std::uint64_t kSwallowed = evr::Symbol64("evt_evr_updates_handled");
 constexpr int kPollFrames = 10;
-constexpr int kBootOkFrames = 600;  // Quest: no card-sender check yet, so "main menu reached" = this many passes
+constexpr std::uint64_t kOpenRelay = 0x08324E714B4A21AAULL;  // who sends the open event when the card is clicked (as PC)
+constexpr std::uint64_t kOpenKey = 0x6CFC99D2A9BDA0DFULL;
+constexpr int kFindFrames = 60;       // looking for the menu while it is not loaded
+constexpr int kAutoOpenFrames = 180;  // after the menu shows, before the panel opens by itself (as PC)
+constexpr int kOpenTries = 5;         // the home page takes the open event only while it is up; it may not be yet
 
+constexpr std::uint64_t kPopup = 0x777CF8CEEC9BFD21ULL;  // the stock news pop-up (the PC's; in the Quest's actor table)
 struct Item {
+  std::uint64_t actor;
   std::uint64_t id;
   std::string up::Texts::*field;
   const char* stock;
   bool whileOpen;
 };
 const Item kItems[] = {
-    {evr::Symbol64("text"), &up::Texts::card, "SELF-GOALING PATCH", false},
-    {evr::Symbol64("headertext"), &up::Texts::header, "SELF-GOALING PATCH", false},
-    {evr::Symbol64("bodytext1"), &up::Texts::news, "Check out the Echo VR Mission Logs", false},
-    {evr::Symbol64("lefttext"), &up::Texts::left, "LEARN MORE", true},
-    {evr::Symbol64("righttext"), &up::Texts::right, "CONTINUE", true},
+    {ul::kCard, evr::Symbol64("text"), &up::Texts::card, "SELF-GOALING PATCH", false},
+    {kPopup, evr::Symbol64("headertext"), &up::Texts::header, "SELF-GOALING PATCH", false},
+    {kPopup, evr::Symbol64("bodytext1"), &up::Texts::news, "Check out the Echo VR Mission Logs", false},
+    {kPopup, evr::Symbol64("lefttext"), &up::Texts::left, "LEARN MORE", true},
+    {kPopup, evr::Symbol64("righttext"), &up::Texts::right, "CONTINUE", true},
 };
 constexpr std::size_t kItemCount = sizeof(kItems) / sizeof(kItems[0]);
 
@@ -133,9 +145,19 @@ up::Status g_status;
 bool g_haveStatus = false;
 up::Texts g_texts;
 int g_poll = 0;
-std::uint64_t g_frames = 0;
-bool g_bootOkSent = false;
 std::atomic<bool> g_panelOpen{false};
+PostText g_post = nullptr;
+std::string g_shown[kItemCount];  // game-loop thread: what was written last; empty: the filter's text or the stock one
+
+// Game loop only, the atomics apart.
+std::uint64_t g_space = 0;   // the menu's space, 0 while it is not loaded
+int g_find = 0;
+int g_cardShown = -1;        // what we last told the game: -1 nothing yet
+std::atomic<bool> g_cardWoken{false};  // the game turned the card on itself
+int g_menuFrames = 0;        // since the menu showed, or since the last try to open the panel
+int g_openTries = 0;
+std::atomic<bool> g_panelSeen{false};  // the pop-up wrote its texts, or was clicked: it did open
+
 std::atomic<int> g_seen[kItemCount + 4];  // per item: stock prefix seen; +0 open, +1 left, +2 right, +3 swallowed
 
 void Act(up::Action a, const std::string& version) {
@@ -152,7 +174,102 @@ void Act(up::Action a, const std::string& version) {
   g_poll = 0;
 }
 
+// What the game shows of ours follows the status. FilterText gives a text as the game writes it, once per opening or page
+// load; what changes after that is written here, and only to what is loaded: the card with the menu, the pop-up while open.
+void WriteChanged(const up::Texts& t) {
+  if (g_post == nullptr) return;
+  const bool open = g_panelOpen.load();
+  for (std::size_t i = 0; i < kItemCount; ++i) {
+    if (kItems[i].actor == kPopup ? !open : g_space == 0) {
+      g_shown[i].clear();
+      continue;
+    }
+    const std::string& text = t.*(kItems[i].field);
+    if (g_shown[i] != text && g_post(kItems[i].actor, kItems[i].id, text)) g_shown[i] = text;
+  }
+}
+
+// The card's own click, sent by us.
+bool OpenPanel() {
+  const int relay = evr::ActorIndex(g_space, kOpenRelay);
+  const std::uint64_t id = actors::SpaceId(g_space);
+  if (relay < 0 || id == 0) return false;
+  const std::uint64_t ev[5] = {kOpenPanel, id, evr::SenderWord(static_cast<std::uint16_t>(relay)), kOpenKey, ~0ULL};
+  return evr::SendComponentEvent(g_space, ev);
+}
+
+// Finds the menu, or notices it is gone. PC learns the space from the card's events; here the list of spaces says it.
+void FollowMenu() {
+  if (g_space != 0 && actors::SpaceLoaded(g_space)) return;
+  if (g_space != 0) {
+    Log("updates: the menu is gone");
+    g_panelOpen = false;
+    g_find = 0;
+  }
+  if (g_find <= 0) {
+    g_space = actors::FindSpace(ul::kCard);
+    g_find = kFindFrames / kPollFrames;
+    g_cardShown = -1;
+    g_menuFrames = 0;
+    if (g_space != 0) Log("updates: the menu is loaded");
+  }
+  --g_find;
+}
+
+void ShowOrHideCard(const up::Status& s) {
+  if (g_cardWoken.exchange(false)) g_cardShown = -1;
+  const int visible = up::CardVisible(s) ? 1 : 0;
+  if (g_space == 0 || visible == g_cardShown || !evr::SetActorEnabled(g_space, ul::kCard, visible != 0)) return;
+  g_cardShown = visible;
+  Log("updates: card %s", visible ? "shown" : "hidden");
+}
+
+// A new update opens the panel, once per start. A try nobody answered is repeated: the player may still be signing in.
+void OpenByItself(const up::Status& s) {
+  if (g_space == 0 || g_openTries >= kOpenTries || g_panelSeen.load()) return;
+  if (g_menuFrames < kAutoOpenFrames || s.state == up::State::kChecking) return;
+  if (!up::OpensByItself(s)) {
+    g_openTries = kOpenTries;
+    return;
+  }
+  g_menuFrames = 0;
+  ++g_openTries;
+  Log("updates: opening the panel, try %d: %s", g_openTries, OpenPanel() ? "sent" : "not possible");
+}
+
+// The game's page scripts switch actors too.
+void OnActor(std::uint64_t, std::uint64_t actor, bool on) {
+  if (on && actor == ul::kCard) g_cardWoken = true;
+}
+
+// The release's own picture on the card (PC: news_texture_pc.cpp). The stock one stays when the release has none.
+std::string g_news;
+bool ServeNews(const void*, std::uint64_t size, const void** out, std::uint64_t* outSize, void*) {
+  if (size != g_news.size()) return false;  // not the texture this was made for
+  *out = g_news.data();
+  *outSize = g_news.size();
+  return true;
+}
+
+void InstallNewsTexture() {
+  if (g_loader.find == nullptr) return;
+  char path[512] = {};
+  const std::size_t n = g_loader.find(evr_news::kQuestFile, path, sizeof path);
+  if (n == 0 || n >= sizeof path) return Log("updates: no picture in this release, the stock one stays");
+  std::string bytes(evr_news::kQuestBytes + 1, '\0');
+  FILE* f = std::fopen(path, "rb");
+  bytes.resize(f != nullptr ? std::fread(bytes.data(), 1, bytes.size(), f) : 0);
+  if (f != nullptr) std::fclose(f);
+  if (bytes.size() != evr_news::kQuestBytes) return Log("updates: the release's picture is not used: wrong size");
+  g_news = std::move(bytes);
+  constexpr std::uint64_t kPayload = 0x489BB35D53CA50E9ULL;  // CGTextureResourceAndroidGPU, only for the log line
+  const bool ok = resources::RegisterQuestTransform(kPayload, evr_news::kNewsTexture, 1, &ServeNews, nullptr, "release update art");
+  Log("updates: the release's picture %s", ok ? "is served" : "was refused by the registry");
+}
+
 }  // namespace
+
+void UseTextWriter(PostText post) { g_post = post; }
 
 int Install(const std::string& root, const Loader* loader) {
   if (access((root + "/evr-off-updates").c_str(), F_OK) == 0) {
@@ -164,7 +281,12 @@ int Install(const std::string& root, const Loader* loader) {
   for (Table& t : g_tables)
     if (!evr::RegisterResourceTransform(t.type, kQuestLevel, &Transform, &t, t.label))
       Log("updates: %s: transform not registered", t.label);
+  evr::OnComponentEvent(&OnComponentEvent);
   const bool haveLoader = ResolveLoader(loader);
+  if (stageB) {
+    evr::OnActorEnabled(&OnActor);
+    InstallNewsTexture();
+  }
   g_stage.store(stageB ? 2 : 1);
   if (haveLoader) {
     up::Status s;
@@ -183,25 +305,33 @@ int Install(const std::string& root, const Loader* loader) {
 }
 
 void OnFrame() {
-  if (g_stage.load(std::memory_order_relaxed) == 0 || g_loader.status == nullptr) return;
-  ++g_frames;
-  if (--g_poll <= 0) {
-    g_poll = kPollFrames;
-    up::Status s;
-    if (ReadStatus(&s)) {
-      std::lock_guard<std::mutex> lk(g_mu);
+  const int stage = g_stage.load(std::memory_order_relaxed);
+  if (stage == 0 || g_loader.status == nullptr) return;
+  if (g_space != 0 && g_menuFrames < kAutoOpenFrames) ++g_menuFrames;
+  if (--g_poll > 0) return;
+  g_poll = kPollFrames;
+  up::Status s;
+  up::Texts t;
+  const bool read = ReadStatus(&s);
+  {
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (read) {
       if (!g_haveStatus || s.state != g_status.state)
-        Log("updates: status %d skipped=%d relaunch=%d files=%llu", static_cast<int>(s.state), s.skipped ? 1 : 0,
-            s.relaunch ? 1 : 0, (ull)s.files);
+        Log("updates: status %d version=%s skipped=%d relaunch=%d files=%llu", static_cast<int>(s.state), s.version.c_str(),
+            s.skipped ? 1 : 0, s.relaunch ? 1 : 0, (ull)s.files);
       g_status = std::move(s);
       g_haveStatus = true;
       g_texts = up::Compose(g_status);
     }
+    if (!g_haveStatus || stage < 2) return;
+    s = g_status;
+    t = g_texts;
   }
-  if (g_stage.load() == 2 && !g_bootOkSent && g_frames >= kBootOkFrames && g_loader.bootOk != nullptr) {
-    g_bootOkSent = true;
-    Log("updates: %d passes after install: boot ok -> %d", kBootOkFrames, g_loader.bootOk());
-  }
+  // Not under the lock: these call the game, which may write texts (FilterText) or send events before they return.
+  FollowMenu();
+  ShowOrHideCard(s);
+  if (up::CardVisible(s)) WriteChanged(t);
+  OpenByItself(s);
 }
 
 const char* FilterText(std::uint64_t item, const char* text) {
@@ -211,6 +341,7 @@ const char* FilterText(std::uint64_t item, const char* text) {
   for (std::size_t i = 0; i < kItemCount; ++i) {
     const Item& it = kItems[i];
     if (it.id != item || std::strncmp(text, it.stock, std::strlen(it.stock)) != 0) continue;
+    if (it.actor == kPopup && g_panelOpen.load()) g_panelSeen = true;
     if (g_seen[i].fetch_add(1) == 0)
       Log("updates: SetText item 0x%016llx carries the stock text of '%s' (first time; stage %c)", (ull)item,
           i == 0 ? "card" : i == 1 ? "header" : i == 2 ? "news" : i == 3 ? "left" : "right", stage == 2 ? 'B' : 'A');
@@ -225,26 +356,27 @@ const char* FilterText(std::uint64_t item, const char* text) {
   return nullptr;
 }
 
-void OnComponentEvent(std::uint64_t /*space*/, std::uint64_t event) {
+void OnComponentEvent(std::uint64_t space, std::uint64_t event) {
   const int stage = g_stage.load(std::memory_order_relaxed);
   if (stage == 0 || event == 0) return;
-  auto* w = reinterpret_cast<std::uint64_t*>(event);  // a const& from the game: readable (game.cpp EventCommon)
+  auto* w = reinterpret_cast<std::uint64_t*>(event);  // game.cpp's readable copy, or the game's own (evr-off-guard)
   const std::uint64_t s = w[0];
   const int k = s == kOpenPanel ? 0 : s == kLeftClicked ? 1 : s == kRightClicked ? 2 : -1;
   if (k < 0) return;
+  const std::uint64_t sender = evr::EventSender(space, event);
   const int n = g_seen[kItemCount + k].fetch_add(1);
-  if (n < 5)  // words 1..3 are the space id, sender ident and key (PC layout, events.h): numbers, no player data
-    Log("updates: event %s #%d words1-3=%016llx %016llx %016llx panel=%d stage %c",
-        k == 0 ? "open(evt_news_info_clicked)" : k == 1 ? "left" : "right", n + 1, (ull)w[1], (ull)w[2], (ull)w[3],
+  if (n < 5)
+    Log("updates: event %s #%d sender=%016llx key=%016llx panel=%d stage %c",
+        k == 0 ? "open(evt_news_info_clicked)" : k == 1 ? "left" : "right", n + 1, (ull)sender, (ull)w[3],
         g_panelOpen.load() ? 1 : 0, stage == 2 ? 'B' : 'A');
   if (k == 0) {
     g_panelOpen = true;
     g_poll = 0;
     return;
   }
-  // Quest: the PC checks the sender is the news pop-up (EventSender); that read is not ported (the space's actor
-  // table offset is PC-only), so the window between the open event and a click stands in for it.
-  if (!g_panelOpen.load()) return;
+  // Other pop-ups use the same two events. A sender that cannot be read counts as ours only while our panel is open.
+  if (sender != kPopup && (sender != 0 || !g_panelOpen.load())) return;
+  g_panelSeen = true;
   up::Status st;
   {
     std::lock_guard<std::mutex> lk(g_mu);
@@ -276,9 +408,14 @@ void ResetForTests() {
   g_haveStatus = false;
   g_texts = up::Texts{};
   g_poll = 0;
-  g_frames = 0;
-  g_bootOkSent = false;
   g_panelOpen = false;
+  g_post = nullptr;
+  g_space = 0;
+  g_find = g_menuFrames = g_openTries = 0;
+  g_cardShown = -1;
+  g_cardWoken = g_panelSeen = false;
+  g_news.clear();
+  for (std::string& s : g_shown) s.clear();
   for (auto& s : g_seen) s = 0;
   for (Table& t : g_tables) t.logged = 0, t.served.clear();
 }

@@ -19,9 +19,11 @@ static void Check(const char* name, bool ok, const std::string& detail = "") {
     if (!ok) ++g_fail;
 }
 
-static const std::set<std::string> kNine = {"resources", "createjoin", "cosmetics", "wording", "updates",
-                                            "earlyquit", "social",     "friends",   "regions"};
-static const std::set<std::string> kStillOff = {"invite", "party", "cdn", "packages", "veilnet", "station"};
+static const std::set<std::string> kDefaultB = {"resources", "createjoin", "cosmetics", "wording", "updates",
+                                            "earlyquit", "social",     "friends",   "regions", "login"};
+static const std::set<std::string> kStillOff = {"invite", "cdn", "packages", "veilnet", "station",
+                                            "combat", "maps", "friendspanel", "changeconfig", "scriptpatches", "queue",
+                                            "profiler", "pipelines", "nullbuffers", "gameheap", "fullview", "sharpmenu", "settingspage"};
 
 template <class... F>
 static auto Files(F... f) {
@@ -30,14 +32,14 @@ static auto Files(F... f) {
 }
 
 int main() {
-    // 1. Exactly the nine are default B; exactly the five are default A; nothing else in the table.
+    // 1. Exactly these are default B; exactly those are default A; nothing else in the table.
     std::set<std::string> b, a;
     for (const sw::Feature& f : sw::kTable) (f.defaultB ? b : a).insert(f.name);
-    Check("Table_NineDefaultB", b == kNine, std::to_string(b.size()) + " default B");
+    Check("Table_DefaultB", b == kDefaultB, std::to_string(b.size()) + " default B");
     Check("Table_StillOffDefaultA", a == kStillOff, std::to_string(a.size()) + " default A");
-    Check("Table_Count", sw::kCount == 15 && b.size() + a.size() == sw::kCount, std::to_string(sw::kCount));
+    Check("Table_Count", sw::kCount == 28 && b.size() + a.size() == sw::kCount, std::to_string(sw::kCount));
 
-    // 2. File names: evr-on-<name> / evr-off-<name> for the nine, no off file for the five, veilnet's observe file.
+    // 2. File names: evr-on-<name> / evr-off-<name> for a default-B feature, no off file for the others, veilnet's observe file.
     bool names = true;
     std::string bad;
     for (const sw::Feature& f : sw::kTable) {
@@ -81,17 +83,17 @@ int main() {
     Check("Decide_UnknownIsA", !u.stageB && u.why == sw::Why::kUnknown);
 
     // 4. Decide over a real folder (the access() path the runtime uses).
-    char tmpl[] = "/tmp/evrsw.XXXXXX";
+    char tmpl[] = "tmp/evrsw.XXXXXX";
     const char* dir = mkdtemp(tmpl);
     bool real = dir != nullptr;
     if (real) {
         const std::string root = dir;
-        const std::string offF = root + "/evr-off-social", onF = root + "/evr-on-party";
+        const std::string offF = root + "/evr-off-social", onF = root + "/evr-on-maps";
         std::FILE* f1 = std::fopen(offF.c_str(), "w");
         std::FILE* f2 = std::fopen(onF.c_str(), "w");
         if (f1) std::fclose(f1);
         if (f2) std::fclose(f2);
-        real = !sw::Decide(root, "social").stageB && sw::Decide(root, "party").stageB &&
+        real = !sw::Decide(root, "social").stageB && sw::Decide(root, "maps").stageB &&
                sw::Decide(root, "friends").stageB && !sw::Decide(root, "invite").stageB;
         unlink(offF.c_str());
         unlink(onF.c_str());
@@ -103,9 +105,10 @@ int main() {
     const std::string s = sw::SummaryWith(Files());
     Check("Summary_NoFile",
           s.rfind("stage B: resources (default), createjoin (default), cosmetics (default), wording (default), "
-                  "updates (default), earlyquit (default), social (default), friends (default), regions (default); "
-                  "stage A: invite (no on-file), party (no on-file), cdn (no on-file), packages (no on-file), "
-                  "veilnet (no on-file), station (no on-file)",
+                  "updates (default), earlyquit (default), social (default), friends (default), regions (default), login (default); "
+                  "stage A: invite (no on-file), cdn (no on-file), friendspanel (no on-file), changeconfig (no on-file), scriptpatches (no on-file), queue (no on-file), packages (no on-file), "
+                  "veilnet (no on-file), combat (no on-file), maps (no on-file), station (no on-file), profiler (no on-file), pipelines (no on-file), nullbuffers (no on-file), gameheap (no on-file), fullview (no on-file), "
+                  "sharpmenu (no on-file), settingspage (no on-file)",
                   0) == 0,
           s);
     const std::string t = sw::StageText("friends", sw::DecideWith(*sw::Find("friends"), Files("evr-off-friends"))) +

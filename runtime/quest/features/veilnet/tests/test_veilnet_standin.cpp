@@ -136,7 +136,7 @@ void StandInWords(const vn::Targets& t, uint32_t want[6][4]) {
     for (int i = P::kNetGameServer; i < 6; ++i) std::memcpy(want[i], t.fn[i], 16);
 }
 std::string TempDir() {
-    char d[] = "/tmp/vnXXXXXX";
+    char d[] = "tmp/vnXXXXXX";
     return mkdtemp(d) ? d : "";
 }
 void Touch(const std::string& p) {

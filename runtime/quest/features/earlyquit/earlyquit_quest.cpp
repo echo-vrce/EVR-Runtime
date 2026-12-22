@@ -11,6 +11,10 @@
 
 #include "features/earlyquit/earlyquit_core.h"
 #include "features/earlyquit/earlyquit_pins.h"
+#include "evr/actors.h"
+#include "evr/events.h"
+#include "features/actors/actors_quest.h"
+#include "features/scripts/script_patches.h"
 #include "crash/guard.h"
 #include "hook/hook.h"
 #include "log/log.h"
@@ -38,6 +42,41 @@ std::atomic<bool> g_atlasReported{false};
 std::atomic<int> g_lastActive{-1};
 using DispatchFn = void (*)(void*, uint64_t);
 std::atomic<DispatchFn> g_dispatch{nullptr};
+
+// The tablet notice and the FIND MATCH bar (lockout_rules.h); only with evr-on-scriptpatches.
+std::atomic<bool> g_noticePending{false}, g_lockoutSeen{false}, g_barRestoring{false};
+std::atomic<uint64_t> g_barOnAt{0}, g_barSpace{0};
+
+uint64_t NowMs() {
+    timespec t{};
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return static_cast<uint64_t>(t.tv_sec) * 1000 + static_cast<uint64_t>(t.tv_nsec) / 1000000;
+}
+
+void OnButton(uint64_t, uint64_t event) {
+    const auto* w = reinterpret_cast<const uint64_t*>(event);
+    if (!IsNoticeButton(w[evr::event_layout::kSymbolOffset / 8], w[evr::event_layout::kComponentOffset / 8]) ||
+        !g_noticePending.exchange(false))
+        return;
+    scriptpatches::SetNoticePending(false);  // before the game runs the button's own step home
+    log::Log("earlyquit notice dismissed");
+}
+
+void OnBarActor(uint64_t space, uint64_t actor, bool on) {
+    if (actor != kBarActor || g_barRestoring.load()) return;
+    if (on) return g_barOnAt.store(NowMs());
+    if (BarBounced(g_lockoutSeen.load(), g_barOnAt.exchange(0), NowMs())) g_barSpace.store(space);
+}
+
+void RedrawBar() {
+    const uint64_t space = g_barSpace.exchange(0);
+    if (space == 0 || !actors::SpaceLoaded(space)) return;
+    g_barRestoring = true;
+    int on = 0;
+    for (const uint64_t a : kBarActors) on += evr::SetActorEnabled(space, a, true) ? 1 : 0;
+    g_barRestoring = false;
+    log::Log("earlyquit: the find-match bar went off right after it came on: %d of 3 actors back on", on);
+}
 
 inline Ret Orig(int id, EVR_EQ_ARGS) {
     void* f;
@@ -85,6 +124,10 @@ Ret DSetter(EVR_EQ_ARGS) {
     if (!b || !o.lockout.take) return r;
     uint64_t* flags = FlagsOf(netGame);
     ApplyOutcome(netGame, flags, o);
+    if (o.noticeDue && scriptpatches::On() && !g_noticePending.exchange(true)) {
+        scriptpatches::SetNoticePending(true);
+        log::Log("earlyquit notice pending (%s)", o.lockout.running ? "lockout" : "early quit");
+    }
     if (o.newQuit && flags != nullptr) {
         g_atlasReported.store(true);
         log::Log("earlyquit warning from Atlas (%d -> %d)", before.quitsBefore, quits);
@@ -106,6 +149,7 @@ Ret DExpression(EVR_EQ_ARGS) {
     int64_t secs = 0;
     std::memcpy(&secs, out + field::kOutSeconds, 8);
     const bool active = g_stageB.load() ? FixExpressionOutput(out) : CountdownActive(secs);
+    if (active) g_lockoutSeen = true;
     if (g_lastActive.exchange(active ? 1 : 0) != (active ? 1 : 0))
         log::Log("earlyquit countdown %s (%lld s left)%s", active ? "on" : "off", static_cast<long long>(secs),
                  g_stageB.load() ? "" : " [stage A: the stock output stays false]");
@@ -177,6 +221,10 @@ InstallResult InstallAt(const Targets& t, bool stageB) {
     out.stageB = stageB;
     g_stageB.store(stageB);
     if (stageB) PatchMask(t.maskWord, out);
+    if (stageB && scriptpatches::On()) {
+        evr::OnComponentEvent(&OnButton);
+        evr::OnActorEnabled(&OnBarActor);
+    }
     log::Log("earlyquit installed observers=%d/3 stage=%s flags_mask=%d redispatch=%d", out.observers,
              stageB ? "B" : "A", out.flagsPatched ? 1 : 0, out.redispatch ? 1 : 0);
     return out;
@@ -218,6 +266,8 @@ InstallResult Install(void* libr15, uint64_t bias, const std::string& root) {
 
 void OnFrame() {
     if (!g_stageB.load()) return;
+    RedrawBar();
+    scriptpatches::SetQuitReported(g_atlasReported.load());
     void* netGame = g_netGame.load();
     if (netGame == nullptr) return;
     uint64_t* flags = FlagsOf(netGame);

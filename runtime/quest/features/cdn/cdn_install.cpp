@@ -1,9 +1,22 @@
-// The CDN feature's entry point (cdn_quest.h): Install = observers (stage A) + Start (stage B, off by default).
-#include <chrono>
+// The CDN feature's order of work (cdn_quest.h).
+//
+// Start (the loader's thread, before libr15 is there) reads the switch and lets a thread of its own read the packs: put
+// the last downloads in use, merge the manifests, register the textures. The game's first open of a file that a pack may
+// replace waits for that thread (cdn_redirect.cpp). HookGame swaps the opens as soon as libr15 is in memory.
+#include <dlfcn.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <ctime>
+#include <exception>
 #include <thread>
 
-#include "cdn_pinned_keys.h"  // generated from keys/cdn_pinned.txt (README.md, the integrator's lines): kCdnPinnedText
+#include "features/cdn/cdn_content_quest.h"
 #include "features/cdn/cdn_quest.h"
+#include "features/cdn/cdn_redirect.h"
+#include "features/combat/content_switch.h"
+#include "features/maps/maps_quest.h"
+#include "game/switches.h"
 #include "platform/platform.h"
 
 namespace evr::quest::cdn {
@@ -12,51 +25,119 @@ namespace {
 using evr::Log;
 using evr::LogLevel;
 
-constexpr auto kRefresh = std::chrono::minutes(10);  // cdn_pc.cpp kRefreshMs
-constexpr auto kRetry = std::chrono::minutes(1);     // cdn_pc.cpp kRetryMs
+std::atomic<bool> g_on{false};
+std::atomic<unsigned> g_frames{0};
+Settings g_settings;  // set by Start, before g_on
 
-void Worker(Client* c) {
-    for (;;) std::this_thread::sleep_for(c->Refresh() ? kRefresh : kRetry);
+constexpr unsigned kGoodAfterFrames = 600;  // about 8 s of the game's loop: the menu's level has loaded
+
+/// The loader's update channel, "" while not known.
+std::string LoaderChannel() {
+    using Fn = std::size_t (*)(unsigned char*, std::size_t);
+    void* loader = ::dlopen("libevr_loader.so", RTLD_NOW | RTLD_NOLOAD);
+    const auto fn = loader == nullptr ? nullptr : reinterpret_cast<Fn>(::dlsym(loader, "EvrUpdateChannel"));
+    if (loader != nullptr) ::dlclose(loader);  // it stays: the app links it
+    unsigned char b[32] = {};
+    const std::size_t n = fn == nullptr ? 0 : fn(b, sizeof b);
+    return n > 0 && n <= sizeof b ? std::string(reinterpret_cast<char*>(b), n) : std::string();
+}
+
+/// A season flag of the player's own (test builds): the combat layer then mounts its own Christmas package.
+bool OwnSeason(const std::string& files) {
+    for (const char* season : {"xmas", "hall", "summ"})
+        if (::access((files + "/afk/season." + season).c_str(), F_OK) == 0) return true;
+    return false;
+}
+
+void Prepare(const std::string& root) {
+    InUse u;
+    PackCounts n;
+    try {
+        const std::string files = root.substr(0, root.rfind('/'));  // <media>/files
+        const bool go = BeginStart(g_settings);
+        std::vector<Pack> packs = Prepare(g_settings);
+        if (OwnSeason(files))
+            for (auto it = packs.begin(); it != packs.end();) {
+                if (it->content != kChristmasId) {
+                    ++it;
+                    continue;
+                }
+                Log(LogLevel::Info, "[EVR.CDN] %s left off: files/afk has a season flag of its own", it->path.c_str());
+                it = packs.erase(it);
+            }
+        if (go) {
+            const std::time_t now = std::time(nullptr);
+            std::tm day{};
+            ::localtime_r(&now, &day);
+            const bool textures = switches::Decide(root, "resources").stageB;
+            u = BuildInUse(packs, files + kDataBelowFiles, g_settings.privateDir + "/served", day.tm_mon + 1, day.tm_mday,
+                           switches::Decide(root, "friendspanel").stageB);
+            if (textures && !u.data.empty()) n = ServePacks(packs, root);
+            if (!u.christmas.plan.empty()) maps::UseChristmas(u.christmas.plan, u.christmas.key, u.christmas.from, u.christmas.to);
+            if (!textures) Log(LogLevel::Warning, "[EVR.CDN] no textures and items: the resources feature does not serve");
+        }
+    } catch (const std::exception&) {
+        Log(LogLevel::Warning, "[EVR.CDN] out of memory or a bad file: no pack is used");
+        u = InUse{};
+    }
+    const std::size_t files = u.data.size(), side = u.side.size(), packs = u.packs.size();
+    if (SetInUse(std::move(u)))
+        Log(LogLevel::Info, "[EVR.CDN] ready: %zu packs, %zu data files, %zu side files, %zu textures, %zu items, %zu fixes", packs,
+            files, side, n.textures, n.items, n.fixes);
 }
 
 }  // namespace
 
 void Start(const std::string& root) {
-    // Three switches (lane Q2): evr-on-cdn, a cdn_base, and the registry serving (evr-on-resources).
-    std::string base, why;
-    if (!ReadAllSwitches(root, &base, &why)) {
-        Log(LogLevel::Info, "[EVR.CDN] off: %s; nothing registered, no request sent", why.c_str());
+    const std::string data = evr::DataDir();
+    if (data.empty() || root.rfind('/') == std::string::npos) return Log(LogLevel::Warning, "[EVR.CDN] off: no data folder");
+    g_settings = ReadSettings(root, data);
+    g_settings.loaderChannel = &LoaderChannel;
+    if (!combat::Wanted(root, "combat")) g_settings.unwanted.insert("combat");
+    if (!combat::Wanted(root, "maps")) g_settings.unwanted.insert(kChristmasId);
+    if (!switches::Decide(root, "cdn").stageB || !g_settings.on) {
+        if (Unlist(g_settings)) Log(LogLevel::Info, "[EVR.CDN] off: the loader stops using the packs from the next start");
+        Log(LogLevel::Info, "[EVR.CDN] off (%s)", g_settings.on ? "no evr-on-cdn" : "config.json \"cdn\": false");
         return;
     }
-    std::vector<evr_cdn::PinnedKey> keys = evr_cdn::ParsePinned(kCdnPinnedText);
-    if (keys.empty()) {
-        Log(LogLevel::Info, "[EVR.CDN] off: no CDN key pinned in this build");
-        return;
-    }
-    if (evr::DataDir().empty()) {  // a relative cache path would land in the process's working folder
-        Log(LogLevel::Warning, "[EVR.CDN] off: the data folder is not set (evr::SetDataDir); no request sent");
-        return;
-    }
-    Settings s;
-    s.dir = evr::DataDir() + "/cdn";
-    s.base = base;
-    s.keys = std::move(keys);
-    // The Bearer: PC uses evr_social::Token() (POST <apiservice_host>/evr/runtime/token with the game config's login,
-    // social_pc.cpp:298-321). Quest the same since lane B14: features/social's Token (SetTokenSource); "" without
-    // evr-on-social, then the index is asked for without one.
-    s.token = TokenSource();
-    s.hand_over = true;  // every verified file to the resources registry (cdn_quest.h)
-    s.root = root;       // the local-file rule: res-<type>-<name>.bin there wins
-    evr::MakeDirs(s.dir + "/files");
-    Log(LogLevel::Info, "[EVR.CDN] on: base %s, %zu pinned keys, cache %s", base.c_str(), s.keys.size(), s.dir.c_str());
-    auto* c = new Client(std::move(s));  // lives for the process, as the PC worker's state does
-    c->Boot();
-    std::thread(Worker, c).detach();
+    g_on.store(true);
+    std::thread([root] { Prepare(root); }).detach();
+    HookRuntimeOpens();
+}
+
+void HookVrapi() {
+    if (g_on.load()) HookRuntimeOpens();
+}
+
+void HookGame() {
+    if (!g_on.load()) return;
+    HookGameOpens();
+    HookRuntimeOpens();  // the loader may have brought in another one since
 }
 
 void Install(const std::string& root, void* libr15, std::uint64_t bias) {
     InstallObservers(root, libr15, bias);
-    Start(root);
+    if (!g_on.load()) return;
+    HookRuntimeOpens();
+    InstallTerminal(libr15, bias, root);
+    StartDownloads(g_settings);
+}
+
+void UseContent(const char* id, bool use) {
+    if (!g_on.load()) return;
+    SetWanted(id, use);
+    std::thread([] { StartIsGood(g_settings); }).detach();
+}
+
+void OnFrame() {
+    if (!g_on.load(std::memory_order_relaxed)) return;
+    if (g_frames.load(std::memory_order_relaxed) < kGoodAfterFrames && ++g_frames == kGoodAfterFrames) {
+        std::thread([] { StartIsGood(g_settings); }).detach();
+        const Opens o = Served();
+        Log(o.manifest ? LogLevel::Info : LogLevel::Warning, "[EVR.CDN] the game runs; opened from the packs: %llu%s", o.served,
+            o.manifest ? "" : "; NOT the merged manifest");
+    }
+    TerminalFrame();
 }
 
 }  // namespace evr::quest::cdn

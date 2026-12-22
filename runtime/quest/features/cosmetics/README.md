@@ -125,7 +125,8 @@ lane P1's scripts; the card script's asset name `ui_cst_inf_item_panel` is from 
 
 ## Remainder (not done here)
 - Stage B is written and compiled but never run: it waits for the headset lane's stage A lines to agree with the table.
-- Card text colour (PC `CardSendHook`) not ported: the Quest script differs in shape and has no 0.855 literal.
+- Card text colour: ported 2026-12-21 behind `evr-on-scriptpatches`. The rarity getter is `expression_2eeb386c_condition` (+0x408b0), the
+  grey default `execute_node_5b70d02f` (its 0.855 is a `mov`/`movk`, so the word search above missed it). Not seen in the game yet.
 - Release chassis records: needs a Quest resource transform (item-list rewrite) first.
 - Element types holding rgb at +0x78: types 1-3 kept from PC (INFERRED); Quest's SetColor has a 7-way switch that
   was not decoded case by case (only the +0x78/+0x7c/+0x80 store case was READ).

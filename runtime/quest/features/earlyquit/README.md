@@ -111,15 +111,10 @@ No hook is shared with another folder: none of the 3 targets is in game/pins.h o
 5. Order: stage A; then stage B; if stage B misbehaves, `evr-nohook-EqFlagsCB` first (it changes the most menus), then
    `evr-nohook-EqExpression`.
 
-## What is not ported, and what it waits for
-- The tablet notice node, the FIND MATCH bar nodes, the EARLY QUIT card, the menu-page node (lockout_rules.h:75-185):
-  x86 byte patches in four Windows script libraries. Waits for the Quest builds of those script libraries (where they
-  load from, their arm64 code) and a static read of each node; NOT FOUND in the read copies.
-- The notice button listener and the FIND MATCH bar bounce workaround (lockout_pc.cpp:257-295): they exist only to
-  serve the patches above; they would need callbacks from game/'s SendComponentEvent and EnableActor/DisableActor
-  hooks plus a call to EnableActor. Waits for the notice/bar patches.
-- `NoticeDue` is computed (Outcome.noticeDue) but drives nothing yet, for the same reason.
-- Confirmation in the running game of: the setter's thread, "CR15NetGame::Update clears bit 45", the expression's
-  callers. Waits for the headset lane (check list above).
+## Inside the script libraries (2026-12-21, needs `evr-on-scriptpatches`)
+The tablet notice, the FIND MATCH bar's two bit-1 tests, the menu's EARLY QUIT page and card, the notice's buttons and the bar that
+goes off right after it came on: all as on PC. The words and their checks are in `../scripts/script_patches.cpp`. The Quest's scripts
+keep their node names, so each PC node was found by name (`dfb343f6` is the same node) or by what it reads. Tested on the store
+APK's own scripts on the emulator; not tried on a headset.
 
 Facts from reference trees: none used (all from EVR-Runtime's PC code and the game binary).

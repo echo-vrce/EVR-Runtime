@@ -244,6 +244,9 @@ struct Event {
 };
 
 /// One player's party. Every method runs under the caller's lock; actions return the requests to send.
+/// The line under a friend's name on the tablet. The game cuts it at a '|'.
+inline const char* FriendStatusText(bool online) { return online ? "Online" : "Offline"; }
+
 class Party {
  public:
   void SetSelf(std::uint64_t accountId) {

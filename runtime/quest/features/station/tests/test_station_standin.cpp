@@ -60,7 +60,7 @@ protected:
 };
 
 std::string TempDirWith(const std::vector<std::string>& files) {
-    char dir[] = "/tmp/st1-XXXXXX";
+    char dir[] = "tmp/st1-XXXXXX";
     if (!mkdtemp(dir)) return "";
     for (const auto& f : files) {
         FILE* fp = std::fopen((std::string(dir) + "/" + f).c_str(), "w");

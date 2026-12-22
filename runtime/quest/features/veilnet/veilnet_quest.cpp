@@ -65,6 +65,37 @@ guard::Site s_dData("veilnet.deliver.data");
 guard::Site s_sData("veilnet.send.data");
 guard::Site s_hash("veilnet.hashcheck");
 guard::Site s_pin("veilnet.pins");
+guard::Site s_flush("veilnet.flush");
+
+// Stage B: the bridge, the netgame the frame saw, and CBroadcaster::Send (called, not hooked, unless observing).
+std::atomic<const Bridge*> g_bridge{nullptr};
+std::atomic<uint64_t> g_ng{0};
+std::atomic<SendFn> g_send{nullptr};
+std::atomic<uint32_t> g_strangers{0};
+bool g_observe = false;  // set before the hooks
+
+// A VeilNet message: true when it is the bridge's (the game then never sees it, as on PC: it has no listener for it).
+bool ToBridge(uint64_t imp, uint64_t sender, uint64_t data, uint64_t size) {
+    const Bridge* b = g_bridge.load(std::memory_order_acquire);
+    if (b == nullptr) return false;
+    const uint64_t ours = g_imp.load(std::memory_order_relaxed);
+    unsigned char p[16];
+    if (ours != 0 && imp == ours && sender != kPeerSelf && g_haveServer.load(std::memory_order_relaxed) &&
+        sender == g_serverPeer.load(std::memory_order_relaxed) && size == sizeof p &&
+        guard::Read(s_dData, data, p, sizeof p)) {
+        b->deliver(p);
+    } else {
+        const uint32_t n = g_strangers.fetch_add(1) + 1;
+        if (n <= 5) {
+            char line[200];
+            std::snprintf(line, sizeof line, "veilnet message dropped: %s (%u so far)",
+                          sender == kPeerSelf ? "our own" : imp != ours ? "another connection's"
+                          : size != sizeof p ? "not 16 bytes" : "not from the server", n);
+            Emit(line);
+        }
+    }
+    return true;
+}
 
 uint64_t NowNs() {
     timespec ts{};
@@ -88,7 +119,8 @@ void Ours(const char* dir, uint64_t data, uint64_t size, guard::Site& site) {
 Ret DDeliver(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
     g_dCalls.fetch_add(1, std::memory_order_relaxed);
     const uint64_t imp = g_imp.load(std::memory_order_relaxed);
-    if (imp != 0 && a0 == imp) {
+    if (!g_observe) {
+    } else if (imp != 0 && a0 == imp) {
         const int k = g_dTypes.Add(a1);
         if (k >= 0 && k < kFirstDistinctDelivered) {
             const bool fromServer = g_haveServer.load(std::memory_order_relaxed) &&
@@ -100,12 +132,15 @@ Ret DDeliver(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, ui
     }
     if (a1 == kVeilNetType) {
         g_dOurs.fetch_add(1, std::memory_order_relaxed);
-        Ours("deliver", a4, a5, s_dData);
+        if (g_observe) Ours("deliver", a4, a5, s_dData);
+        if (ToBridge(a0, a3, a4, a5)) return Ret{0, 0};
     }
     void* f;
     while ((f = g_origDeliver) == nullptr) {
     }
-    return reinterpret_cast<DeliverFn>(f)(a0, a1, a2, a3, a4, a5, a6, a7);
+    const Ret r = reinterpret_cast<DeliverFn>(f)(a0, a1, a2, a3, a4, a5, a6, a7);
+    if (imp != 0 && a0 == imp) Flush();
+    return r;
 }
 
 // CBroadcaster::Send(handle, type, mode, data, size, extra, extra_len, dest, channel, key, weight).
@@ -147,6 +182,7 @@ bool GatesReadable(uint64_t ng) {
 }
 
 void Summaries(uint64_t now) {
+    if (!g_observe) return;
     const bool every = g_every.load();
     uint64_t last = g_lastSummary.load();
     if (last == 0) return g_lastSummary.store(now);
@@ -159,6 +195,47 @@ void Summaries(uint64_t now) {
 }
 
 }  // namespace
+
+void SetBridge(const Bridge* b) { g_bridge.store(b, std::memory_order_release); }
+
+bool Current(uint64_t* imp, uint64_t* type, uint64_t* level) {
+    if (!g_lastValid) return false;
+    *imp = g_last.imp ? g_imp.load(std::memory_order_relaxed) : 0;
+    *type = g_last.gatesCalled ? g_last.type : 0;
+    *level = g_last.gatesCalled ? g_last.level : 0;
+    return true;
+}
+
+// PC FlushOverGame: under the game's own lock (a u32, 0 -> 1, released with a store: CR15NetGame::Broadcast<T>
+// 0x012650c8), which is only tried. Held elsewhere, the packets wait. To Server(ng), as the game's own sends go.
+void Flush() {
+    const Bridge* b = g_bridge.load(std::memory_order_acquire);
+    const SendFn send = g_send.load(std::memory_order_acquire);
+    if (b == nullptr || send == nullptr || !b->waiting()) return;
+    const uint64_t ng = g_ng.load(std::memory_order_relaxed), want = g_handle.load(std::memory_order_relaxed);
+    if (ng == 0 || want == 0 || !g_haveServer.load(std::memory_order_relaxed)) return;
+    // Read again: the frame's look is up to a second old and the connection may be gone.
+    uint64_t handle = 0, imp = 0, lockAt = 0;
+    uint32_t word = 0;
+    if (!guard::Read(s_flush, ng + P::kHandleInNetGame, &handle, 8) || handle != want ||
+        !guard::Read(s_flush, handle, &imp, 8) || imp != g_imp.load(std::memory_order_relaxed) ||
+        !guard::Read(s_flush, ng + P::kLockInNetGame, &lockAt, 8) || lockAt == 0 || (lockAt & 3) != 0 ||
+        !guard::Read(s_flush, lockAt, &word, 4))
+        return;
+    uint32_t* const lock = reinterpret_cast<uint32_t*>(lockAt);
+    bool got = false;
+    for (int i = 0; i < 2000 && !got; ++i) {
+        uint32_t zero = 0;
+        got = __atomic_compare_exchange_n(lock, &zero, 1u, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+    }
+    if (!got) return;
+    unsigned char p[32][16];
+    const int n = b->take(p, 32);
+    const uint64_t dest = g_serverPeer.load(std::memory_order_relaxed);
+    for (int i = 0; i < n; ++i)
+        send(handle, kVeilNetType, 0, reinterpret_cast<uint64_t>(p[i]), sizeof p[i], 0, 0, dest, ~0ull, ~0ull, 1.0f);
+    __atomic_store_n(lock, 0u, __ATOMIC_RELEASE);
+}
 
 void OnFrame(void* r15game) {
     if (!g_installed.load(std::memory_order_acquire)) return;
@@ -190,6 +267,7 @@ void OnFrame(void* r15game) {
         }
     }
     g_handle.store(s.handle ? h : 0, std::memory_order_relaxed);
+    g_ng.store(s.ng ? ng : 0, std::memory_order_relaxed);
     g_imp.store(s.imp ? imp : 0, std::memory_order_relaxed);
     g_serverPeer.store(s.server, std::memory_order_relaxed);
     g_haveServer.store(s.gatesCalled, std::memory_order_relaxed);
@@ -233,6 +311,9 @@ InstallResult InstallAt(const Targets& t, const uint32_t want[6][4], uint64_t bi
         }
     }
     r.pinsOk = true;
+    const Bridge* const bridge = g_bridge.load(std::memory_order_acquire);
+    g_observe = bridge == nullptr || evr::quest::switches::Decide(root, "veilnet").stageB;
+    if (bridge) g_send.store(reinterpret_cast<SendFn>(t.fn[P::kBcastSend]), std::memory_order_release);
     g_bias = bias;
     for (int i = 0; i < 4; ++i) g_gate[i].store(reinterpret_cast<GetFn>(t.fn[P::kNetGameServer + i]));
     Emit("veilnet pins 6/6 ok (dlsym = bias + vaddr, first 16 bytes = VN1's)");
@@ -240,6 +321,7 @@ InstallResult InstallAt(const Targets& t, const uint32_t want[6][4], uint64_t bi
     void* volatile* const origs[P::kHooked] = {&g_origDeliver, &g_origSend};
     for (int i = 0; i < P::kHooked; ++i) {
         const char* label = P::kPins[i].label;
+        if (i == P::kBcastSend && !g_observe) continue;  // the bridge calls it; nothing to watch
         if (FileExists(root + "/evr-nohook-" + label)) {
             std::snprintf(b, sizeof b, "veilnet hook %s skipped (evr-nohook-%s present)", label, label);
             Emit(b);
@@ -261,16 +343,20 @@ InstallResult InstallAt(const Targets& t, const uint32_t want[6][4], uint64_t bi
         ++r.hooks;
     }
     g_installed.store(true, std::memory_order_release);
-    std::snprintf(b, sizeof b,
-                  "veilnet installed stage=A hooks=%d/2: observe only (sends nothing, registers no listener, takes no "
-                  "lock); the netgame look needs the R15GameUpdate hook",
-                  r.hooks);
+    if (bridge)
+        std::snprintf(b, sizeof b, "veilnet installed stage=B hooks=%d: VeilNet over the game's own connection (evr-on-combat)",
+                      r.hooks);
+    else
+        std::snprintf(b, sizeof b,
+                      "veilnet installed stage=A hooks=%d/2: observe only (sends nothing, registers no listener, takes no "
+                      "lock); the netgame look needs the R15GameUpdate hook",
+                      r.hooks);
     Emit(b);
     return r;
 }
 
 InstallResult Install(void* libr15, uint64_t bias, const std::string& root) {
-    if (!evr::quest::switches::Decide(root, "veilnet").stageB) {  // evr-observe-veilnet, default off (game/switches.h)
+    if (g_bridge.load(std::memory_order_acquire) == nullptr && !evr::quest::switches::Decide(root, "veilnet").stageB) {  // evr-observe-veilnet, default off (game/switches.h)
         Emit("veilnet off (no evr-observe-veilnet in the EVR folder): no pin read, no hook");
         return InstallResult{};
     }
@@ -310,6 +396,7 @@ void ResetForTest() {
     g_handle.store(0);
     g_haveServer.store(false);
     g_lastValid = false;
+    g_strangers.store(0);
 }
 
 }  // namespace evr::quest::veilnet

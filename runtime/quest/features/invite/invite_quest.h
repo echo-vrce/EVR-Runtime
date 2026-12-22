@@ -58,6 +58,10 @@ void OnMetricLog(uint64_t line, uint64_t length);
 /// game/ DR15GameUpdate when x1 == 0, with x0 (the CR15Game): starts a queued join on the game-loop thread.
 void OnFrame(void* cr15Game);
 
+/// wording's SetText detour: the summary page writes "<notset>" again each time it is shown (after CLOSE on the share
+/// page); while a created code is held, that is the code. nullptr = keep the text.
+const char* FilterText(uint64_t item, const char* text);
+
 /// Test helpers: requests sent so far; wait until no worker is running.
 int RequestsForTest();
 void WaitIdleForTest();

@@ -1,5 +1,8 @@
 # features/station: the equipment station's blank boxes (lane ST1, stages A and B)
 
+**Not needed with the CDN's EchoCombat pack:** its station script has PC's layout (`runtime/tools/quest_packs/combat_libs.py`), and
+the pins below do not match it, so this stands down. It is for the older evr-quest APK.
+
 ## What the owner saw
 2026-12-21T03:37Z, worn, the fixed game app (evr-quest-2.apk, Ducky's VeilNet module on), our Rust server v0.7.8:
 "there are blank boxes at the end of each list".

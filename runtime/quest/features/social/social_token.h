@@ -16,6 +16,7 @@
 
 namespace evr::quest::social {
 
+constexpr std::uint64_t kTokenNoRouteRetryMs = 600000;  // a server without the route
 constexpr std::uint64_t kTokenRetryMs = 60000;  // social_pc.cpp
 constexpr std::uint64_t kTokenMarginS = 120;    // social_pc.cpp
 constexpr std::size_t kMaxTokenBytes = 8192;
@@ -64,6 +65,11 @@ struct HttpReply {
 };
 using HttpFn = std::function<HttpReply(const std::string& url, const std::string& jsonBody, std::size_t maxBytes)>;
 
+/// Whether a refusal comes from a server without /evr/runtime/token. Such a server answers for any unknown path:
+/// Nakama's "Auth token or HTTP key required" (code 16) under /api, "Upgrade header required" at the root, or 404.
+/// Atlas itself answers "invalid credentials" to a wrong password.
+bool NoTokenRoute(const HttpReply& reply);
+
 enum class TokenEvent {
     kNone,          // nothing new to say
     kCached,        // a valid cached token was returned
@@ -71,6 +77,7 @@ enum class TokenEvent {
     kNoCredentials, // no base or no credentials: "" (retry window starts)
     kIssued,        // a new token was issued
     kRequestFailed, // non-200 or unreachable
+    kNotOnServer,   // the server has no /evr/runtime/token: no friends, invites or party names there
     kReplyUnreadable,
 };
 const char* TokenEventName(TokenEvent e);
@@ -81,6 +88,8 @@ public:
     /// Blocking (HTTP). `nowMs` a monotonic clock. Returns "" when there is no token; `*event` what happened.
     std::string Get(std::uint64_t nowMs, const std::string& base, const std::string& discordId,
                     const std::string& password, const HttpFn& http, TokenEvent* event, long* httpStatus);
+    /// The token if there is a valid one, "" otherwise and while a request runs. Never waits: for the game's thread.
+    std::string Ready(std::uint64_t nowMs);
     std::uint64_t ExpiresAtMs() const { return expiresAtMs_; }
     void Clear();
 

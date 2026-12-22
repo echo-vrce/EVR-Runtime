@@ -13,6 +13,11 @@
 #include <string>
 
 #include "crash/crash.h"
+#include "features/cdn/cdn_quest.h"
+#include "features/gameheap/gameheap_quest.h"
+#include "features/login/login_quest.h"
+#include "features/settingspage/settingspage_quest.h"
+#include "features/sharpmenu/sharpmenu_quest.h"
 #include "game/game.h"
 #include "hook/hook.h"
 #include "log/log.h"
@@ -138,7 +143,19 @@ extern "C" __attribute__((visibility("default"))) int EvrRuntimeStart(const char
     else log::Log("hook self-check FAILED: %s; installing nothing", why.c_str());
     if (!ok) return 1;
     MaybeHttpSelftest(root);
+    login::Prepare(root, pkg, v.c_str());  // before libr15 loads: the default config.json, the stored session
+    settingspage::Prepare(root);  // before game::Start reads which content packs are wanted
+    sharpmenu::Prepare(root);  // before the VrApi library starts OpenXR
+    gameheap::Prepare(root);
     game::Start(root);  // M2..M7 on its own thread: libr15 is not loaded yet when the loader runs
     crash::MaybeTestCrash(root, 30000);  // TEST-ONLY: evr-test-crash + evr-test-ok, a deliberate fault after 30 s
     return 0;
+}
+
+// The loader calls this once the VrApi library in use is loaded, on the thread that loads the game's libraries.
+extern "C" __attribute__((visibility("default"))) void EvrRuntimeVrapiReady() {
+    cdn::HookVrapi();
+    settingspage::HookVrapi();
+    sharpmenu::HookVrapi();
+    gameheap::LibraryReady();  // this comes once more after libr15.so, before the game's thread exists
 }

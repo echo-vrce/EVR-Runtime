@@ -4,6 +4,7 @@
 #include <string>
 
 #include "evr/core.h"
+#include "features/profiler/stopwatch.h"
 #include "platform/evr_http_quest.h"
 
 namespace evr {
@@ -15,6 +16,7 @@ HttpReply Http(const char* method, const std::string& url, const std::string& be
   std::uint8_t* body = nullptr;
   std::size_t bodyLen = 0;
   char err[256] = {};
+  quest::profiler::Scope timed(quest::profiler::kHttp);
   const int ok = evr_http_request(method, url.c_str(), bearer.c_str(),
                                   reinterpret_cast<const std::uint8_t*>(payload.data()), payload.size(), maxBytes,
                                   &status, &body, &bodyLen, err, sizeof(err));

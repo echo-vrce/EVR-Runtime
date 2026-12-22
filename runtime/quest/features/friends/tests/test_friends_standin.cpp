@@ -178,7 +178,7 @@ TEST(FriendsStandIn, SizeCapRespected) {
 TEST(FriendsStandIn, InstallGateEndToEnd) {
     StandIn s;
     s.Answer(200, kRoster);
-    const std::string root = "/tmp/evrq-p2-root";
+    const std::string root = "tmp/evrq-p2-root";
     std::system(("rm -rf " + root + " && mkdir -p " + root).c_str());
     std::ofstream(root + "/evr-look-friends").put('\n');  // since 2026-12-21 the default is stage B (game/switches.h): this test SAYS stage A
     InstallResult a = Install(root, 0);
@@ -213,7 +213,7 @@ TEST(FriendsStandIn, InstallGateEndToEnd) {
 TEST(FriendsStandIn, BaseFromSocialUnlessOwnFileExists) {
     StandIn s;
     s.Answer(200, kRoster);
-    const std::string root = "/tmp/evrq-b14-friends-root";
+    const std::string root = "tmp/evrq-b14-friends-root";
     std::system(("rm -rf " + root + " && mkdir -p " + root).c_str());
     std::ofstream(root + "/evr-on-friends").put('\n');
     SetBaseSource(nullptr);

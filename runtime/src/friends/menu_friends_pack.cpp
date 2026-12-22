@@ -17,6 +17,7 @@
 #include "friends/evr_compat.h"
 #include "friends/friends_panel_platform.h"
 #include "friends/menu_friends_profile.h"
+#include "party/party_invite.h"
 #include "social/social.h"
 
 namespace nevr_menu_friends_pack {
@@ -127,11 +128,11 @@ std::uint64_t SenderOf(std::uint64_t space, std::uint64_t sender) {
   return owner;
 }
 
-// Hands one party invite to a worker (evr_social::InviteToParty logs the outcome); false when the friend is gone.
+// Hands one party invite to a worker (it makes the party first; evr_social::InviteToParty logs the outcome); false when the friend is gone.
 bool InviteId(std::uint64_t id) {
   const evr_social::Friend* f = evr_social::Friends().Find(id);
   if (f == nullptr) return false;
-  std::thread([userId = f->userId] { evr_social::InviteToParty(userId); }).detach();
+  std::thread([userId = f->userId] { evr_party::InviteFriendToParty(userId); }).detach();
   return true;
 }
 
@@ -187,6 +188,19 @@ void OnRowClicked(std::uint32_t row, std::uint64_t event) {
 void MarkPackageAdded() { S().added.store(true); }
 
 bool PackageAdded() { return S().added.load(); }
+
+void ForgetShown() {
+  State& s = S();
+  for (auto* texts : {&s.shownNames, &s.shownStatuses, &s.shownMarks})
+    for (std::string& t : *texts) t.clear();
+  s.shownInviteText = "INVITE FRIENDS";  // what the canvas starts with
+  {
+    std::lock_guard<std::mutex> lock(s.selectMutex);
+    s.selectMode = false;
+    s.selected.clear();
+  }
+  s.textsDirty.store(true);
+}
 
 void OnComponentEvent(std::uint64_t space, std::uint64_t event) noexcept {
   if (event == 0 || !PackageAdded()) return;

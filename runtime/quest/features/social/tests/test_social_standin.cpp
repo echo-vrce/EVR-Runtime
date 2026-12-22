@@ -88,7 +88,7 @@ StandIn& Server() {
 }
 
 std::string Dir(const char* name) {
-    const std::string d = std::string("/tmp/evr-social-") + name + "-" + std::to_string(getpid());
+    const std::string d = std::string("tmp/evr-social-") + name + "-" + std::to_string(getpid());
     std::string cmd = "mkdir -p " + d;
     EXPECT_EQ(std::system(cmd.c_str()), 0);
     return d;
@@ -149,6 +149,45 @@ TEST(SocialStandIn, LoginFileExchangesOnceThenCaches) {
     EXPECT_EQ(AccountId(), 42u);
 }
 
+TEST(SocialStandIn, TheGamesThreadNeverMakesTheRequest) {
+    const std::string d = Dir("gamethread");
+    Put(d + "/evr-on-social", "");
+    Put(d + "/evr-social-service", "http://127.0.0.1:" + std::to_string(Server().port) + "/");
+    Put(d + "/evr-social-login", "42\ntest-pw\n");
+    Install(d, 0);
+    const int before = Server().requests;
+    std::string first = "x", asked, then;
+    std::thread game([&] {
+        GameThread();
+        first = Token();
+        const int after = Server().requests;
+        std::thread([&] { asked = Token(); }).join();
+        then = Token();
+        EXPECT_EQ(after, before);
+    });
+    game.join();
+    EXPECT_EQ(first, "");
+    EXPECT_EQ(asked, "standin-token-0001");
+    EXPECT_EQ(then, "standin-token-0001");
+    EXPECT_EQ(Server().requests, before + 1);
+}
+
+TEST(SocialStandIn, TokenNowNeverMakesTheRequestOnAnyThread) {
+    const std::string d = Dir("tokennow");
+    Put(d + "/evr-on-social", "");
+    Put(d + "/evr-social-service", "http://127.0.0.1:" + std::to_string(Server().port) + "/");
+    Put(d + "/evr-social-login", "42\ntest-pw\n");
+    Install(d, 0);
+    const int before = Server().requests;
+    std::string first = "x";
+    std::thread([&] { first = TokenNow(); }).join();  // not the thread GameThread named
+    EXPECT_EQ(first, "");
+    EXPECT_EQ(Server().requests, before);
+    EXPECT_EQ(Token(), "standin-token-0001");
+    EXPECT_EQ(TokenNow(), "standin-token-0001");
+    EXPECT_EQ(Server().requests, before + 1);
+}
+
 TEST(SocialStandIn, SwitchWithoutSourceSendsNothing) {
     const std::string d = Dir("none");
     Put(d + "/evr-on-social", "");
@@ -201,7 +240,7 @@ TEST(SocialGameConfig, PathFromTheLoaderRoot) {
     EXPECT_EQ(GameConfigPathFromRoot("/sdcard/Android/media/com.readyatdawn.afk/files/EVR"),
               "/sdcard/Android/media/com.readyatdawn.afk/config.json");
     EXPECT_EQ(GameConfigPathFromRoot("/sdcard/Android/media/p/files/EVR/"), "/sdcard/Android/media/p/config.json");
-    EXPECT_EQ(GameConfigPathFromRoot("/tmp/elsewhere"), "");
+    EXPECT_EQ(GameConfigPathFromRoot("tmp/elsewhere"), "");
 }
 
 TEST(SocialGameConfig, GoodConfigExchangesWithItsOwnLogin) {

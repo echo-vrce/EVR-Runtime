@@ -194,7 +194,7 @@ TEST(EarlyQuitStandIn, LoginCountIsNotANewQuit) {
 }
 
 TEST(EarlyQuitStandIn, InstallGateFollowsTheSwitchFile) {
-    char dir[] = "/tmp/eqXXXXXX";
+    char dir[] = "tmp/eqXXXXXX";
     ASSERT_NE(mkdtemp(dir), nullptr);
     EXPECT_TRUE(eq::Install(nullptr, 0, dir).stageB);  // no file: stage B (game/switches.h, 2026-12-21)
     const std::string look = std::string(dir) + "/evr-look-earlyquit";  // since 2026-12-21 the default is stage B (game/switches.h): this test SAYS stage A

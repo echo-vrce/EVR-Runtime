@@ -2,7 +2,8 @@
 //!
 //!   evr-sign keygen <out.key>                 writes a secret key, prints `LABEL PUBKEY_B64` line for keys/pinned.txt
 //!   evr-sign build --key <k> --label K1 --version 0.1.0 --channel stable --dir <release dir>
-//!                  --base-url <url> --title <t> [--notes <file>] [--days 30] --out <upload dir>
+//!                  --base-url <url> --title <t> [--notes <file>] [--days 30] [--pinned keys/pinned.txt] --out <upload dir>
+//!                  --pinned: refuse a key that is not the one pinned under --label (no loader would take the release)
 //!
 //!   evr-sign cdn --key <k> --label K1 --spec <cdn.json> --serial N [--days 30] --out <cdn root>
 //!                  writes <out>/index.signed.json and <out>/files/<sha256>, which Atlas serves as-is from its
@@ -78,6 +79,12 @@ fn main() {
         Some("build") => {
             let raw = B64.decode(fs::read_to_string(req(&a, "--key")).unwrap().trim()).unwrap();
             let sk = SigningKey::from_bytes(&raw.try_into().unwrap_or_else(|_| die("bad key")));
+            if let Some(p) = arg(&a, "--pinned") {
+                let want = format!("{} {}", req(&a, "--label"), B64.encode(sk.verifying_key().to_bytes()));
+                if !fs::read_to_string(&p).unwrap_or_default().lines().any(|l| l.trim() == want) {
+                    die(&format!("this signing key is not the {} key of {p}", req(&a, "--label")));
+                }
+            }
             let dir = std::path::PathBuf::from(req(&a, "--dir"));
             let base = req(&a, "--base-url").trim_end_matches('/').to_string();
             let days: u64 = arg(&a, "--days").map_or(30, |d| d.parse().unwrap());

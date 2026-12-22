@@ -116,19 +116,34 @@ One launch each, in this order, removing each file after:
    and `carries the stock text of 'header' / 'news' / 'left' / 'right'`. Settles the event symbols, the text item ids,
    and (words2 low 16 bits) the sender index needed to port EventSender.
 4. **`evr-on-updates` + `evr-on-resources`:** the card moves to (-3.6, 1.31, 4.4) at 0.6 size (`updates card ... served`
-   x3). Texts change only while the loader reports an update (none without net-update, so expect stock texts) and
-   `updates: 600 passes after install: boot ok -> 0`.
+   x3). Texts change only while the loader reports an update (none without net-update, so expect stock texts).
+   `start good after 600 passes: loader says 0` comes from game.cpp, whatever this feature does.
 Display-only except the loader call on an UPDATE click (stage B, needs an offer, needs a net-update loader): never
 run that against a real feed. Kill: `evr-off-updates`.
 
-## 5. What is not ported, and what each waits for
-- Card hidden when there is no update, panel opening by itself: wait for Quest `SetActorEnabled` / `ActorIndex` /
-  `SendComponentEvent` (the space's actor table offsets on Quest; step 3's words give the sender index to start).
-- The pop-up-sender check: same; the open->click window stands in (INFERRED safe: other pop-ups' clicks outside
-  that window are untouched, tested; a different pop-up opened INSIDE the window would be rewritten).
-- Texts written proactively (progress while the panel stays open): waits for a Quest UI text writer (`PostUiText`).
-- The card's pose relative to FRIENDS: waits for friends' level edits on Quest (section "main finding").
-- A relaunch on Quest exits the app (READ lib.rs:295-305): the next launch promotes the staged update.
+## 5. Since then (2026-12-21): what the PC has, the Quest has
+Sections 1 to 4 are the record of the first port; where they differ from this section, this section holds.
+- **Card hidden without an update**: `features/actors` (the Quest's `evr/actors.h` and `evr/events.h`) finds the card in the menu's
+  actor table and turns it off, again when the game turns it on. With an update it is shown.
+- **The panel opens by itself** 180 frames after the menu shows, for an update the player did not skip; tried up to 5 times until
+  the pop-up writes its texts.
+- **Sender check**: only clicks of the news pop-up count. If a sender cannot be read, a click counts only while our panel is open.
+- **The open panel follows the download**, also inside one file (the loader reports every 64 KB).
+- **The release's own picture**: `news/ui_mnu_news_latest.astc` of the installed version (ASTC 8x8 sRGB, 2048 x 1024, 12 mips, 699,104
+  bytes, made by `runtime/tools/make_news_texture.py` without other tools). Another size: the stock picture stays.
+- **RESTART NOW** starts the game again and ends this process (the loader, JNI).
+- The loader has the feed check and the download built in (`net-update` is on by default since the kit).
+- Beta testers who signed in by code get the beta channel too: the loader uses the stored session for Atlas's
+  `/evr/runtime/channel`. On the very first start nobody is signed in yet, so that one start is `stable`.
+
+Measured in the emulator (2026-12-21, real patched store game, release build of the loader with a throwaway key): no update, no
+network, foreign signature, 404, damaged and missing file then a good retry, progress, restart by itself, new number, a version
+that crashes (left after two starts, for the last good one or the app's own), a runtime Android cannot load, the workflow's own
+output of a release where only PC code had changed, the beta channel after a sign-in by code, and the public feed over HTTPS.
+The emulator never draws a menu: there a test runtime pressed the buttons.
+
+Tests: `tests/test_updates_quest.cpp` (22) and `features/actors/tests` (8), arm64 programs. Not seen in a headset yet: everything
+on this list that is drawn or clicked, the card's place beside FRIENDS, and the restart.
 
 ## Sources (facts, not code)
 EVR-Runtime's own PC files (base). echo-symbols (type and event names; MIT code, data under its LICENSE-DATA). The pack

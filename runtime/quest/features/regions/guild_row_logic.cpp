@@ -24,6 +24,7 @@ static_assert(sizeof(kGuildHintText) == sizeof(gr::kHint), "hint text equals gui
 
 std::atomic<CanvasNameFn> g_name{nullptr};
 std::atomic<CanvasSetTextFn> g_setText{nullptr};
+std::atomic<EnableListenerFn> g_listener{nullptr};
 std::atomic<bool> g_guildRow{false};      // stage B: the game hid the AI row (no AI in this type): it is the GUILD row
 std::atomic<int> g_guildPick{0};          // the GUILD row's pick: an index into the guild list (main first)
 std::atomic<int> g_picked{-1};            // the row's value index the game looked up last (logged only)
@@ -71,6 +72,7 @@ bool IsRowElement(std::uint64_t name, std::uint32_t id) {
 }  // namespace
 
 std::uint64_t FilterEnable(std::uint64_t canvasWord, std::uint64_t idWord, std::uint64_t onWord) {
+    if (const EnableListenerFn listener = g_listener.load(std::memory_order_acquire)) listener(canvasWord, idWord, onWord);
     const auto id = static_cast<std::uint32_t>(idWord);
     if (!IsRowId(id) || StageNow() == 0) return onWord;  // every other element: untouched, nothing read
     void* canvas = reinterpret_cast<void*>(canvasWord);
@@ -173,6 +175,9 @@ bool SetCanvasText(void* canvas, std::uint32_t id, const char* text) {
     const CanvasSetTextFn set = g_setText.load();
     return canvas != nullptr && text != nullptr && set != nullptr && set(canvas, id, text) != 0;
 }
+
+bool CanSetCanvasText() { return g_setText.load() != nullptr; }
+void SetEnableListener(EnableListenerFn fn) { g_listener.store(fn, std::memory_order_release); }
 
 void SetClockForTest(ClockFn clock) { g_clock.store(clock != nullptr ? clock : &SteadyMs); }
 

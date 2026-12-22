@@ -13,7 +13,8 @@
 //                            POST <evr-social-service>/evr/runtime/token exactly as on PC;
 //   3. the game's config.json (`<media>/<pkg>/config.json`): apiservice_host + the discordid/password of
 //                            loginservice_host, the same exchange (social_pc.cpp:72-96, :313-342);
-//   4. `evr-social-gametoken` (an empty file) -> the token the GAME holds after its own login (the environment global
+//   4. the web session of features/login (SetSessionSource): a fresh install's source, no password anywhere;
+//   5. `evr-social-gametoken` (an empty file) -> the token the GAME holds after its own login (the environment global
 //                            CNSLoggedInUserAccessToken, F1's candidate); not known to be accepted by the service.
 // The service base for every feature: `evr-social-service`, else the game config's apiservice_host.
 // No function here logs a token, a password, an address or an account id.
@@ -46,8 +47,20 @@ InstallResult Install(const std::string& root, std::uint64_t libr15Bias, const s
 /// Tests only: every file Install reads goes through `reader` (nullptr = the platform's ReadFile).
 void SetFileReaderForTest(std::string (*reader)(const std::string&));
 
-/// Worker threads only (it may block on HTTP): a valid token or "". The friends folder's SetTokenSource takes this.
+/// The player's web session (features/login: a code entered at echovrce.com/device), used when no file and no config
+/// password gives a token. Both are called often and must not block. Set once, before Install.
+void SetSessionSource(std::string (*token)(), std::uint64_t (*account)());
+
+/// A valid token or "". It may block on HTTP, except on the game's thread (GameThread): there only a token that is
+/// ready is given. The friends folder's SetTokenSource takes this.
 std::string Token();
+
+/// The same, but it never waits for a request, on any thread. For everything the game calls: it runs its menu scripts on
+/// its task threads too, and its main thread waits for those (Quest 3, 2026-12-22: 112 ms every minute).
+std::string TokenNow();
+
+/// The calling thread draws the game: a request there cost a 97 ms frame every minute (Quest 3, 2026-12-22).
+void GameThread();
 
 /// The base URL from evr-social-service, "" when absent (or stage B off).
 std::string ServiceBase();

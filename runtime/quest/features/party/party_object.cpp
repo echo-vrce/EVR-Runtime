@@ -17,6 +17,7 @@
 
 #include "features/party/party_invites.h"
 #include "log/log.h"
+#include "party/party_invite.h"
 #include "party/party_rules.h"
 #include "social/social.h"
 
@@ -78,6 +79,7 @@ Party* g_partyPtr = new Party;  // never destroyed (detached worker)
 void* g_broadcaster = nullptr;
 std::uint64_t g_loginPeer = 0;
 bool g_haveLogin = false;
+std::uint64_t g_loginNumber = 0;  // the account number of the game's own login (LoginSuccess), 0 = not seen
 std::vector<Message> g_outbox;
 std::map<std::uint64_t, std::string> g_names;
 std::set<std::string> g_interned;
@@ -323,6 +325,20 @@ void InviteFriend(std::uint64_t target) {
 }
 void S_SendInvite(void*, std::uint64_t target) { InviteFriend(target); }
 
+// The friends panel's invite outside a party (party_invite.h).
+bool MakeParty() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    EnsureSelf();
+    if (g_party.Self() == 0) return false;
+    Queue(g_party.Create(), "create (friends panel invite)");
+    return true;
+}
+bool HaveParty() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return g_party.InParty() && !g_party.Busy();
+}
+constexpr PartyMaker kPartyMaker{&MakeParty, &HaveParty};
+
 std::uint64_t S_Initialize(void* self, std::uint32_t maxUsers, const void* callbacks) {
     if (callbacks != nullptr)
         std::memcpy(Obj(self) + kCallbacksAt, callbacks, kCallbackCount * kCallbackStride);
@@ -390,11 +406,13 @@ std::uint32_t S_MemberCount(void*) {
     std::lock_guard<std::mutex> lock(g_mutex);
     return static_cast<std::uint32_t>(g_party.MemberCount());
 }
-// PC replaces our own id by the game's login account number (GameAccountNumber, PC lobby offsets): not ported
-// (README "Could not port"). The Quest returns the party id.
+// The local member's id goes into the game's own requests (the lobby find's evr id), so it must be the number the game
+// logged in with, not the Discord id of the party protocol: Atlas closes the connection on a mismatch (seen on the PC,
+// party_pc.cpp S_MemberId). The local member is always index 0, also before the party id is known.
 std::uint64_t S_MemberId(void*, std::uint32_t index) {
     std::lock_guard<std::mutex> lock(g_mutex);
     EnsureSelf();
+    if (index == 0 && g_loginNumber != 0) return g_loginNumber;
     return g_party.MemberIdAt(index);
 }
 const char* S_MemberName(void*, std::uint32_t index) {
@@ -451,6 +469,10 @@ std::uint64_t S_FriendId(void*, std::uint32_t index) {  // Quest: in x0 (CNSISoc
 }
 const char* S_FriendName(void*, std::uint32_t index) { return evr_social::Friends().NameAt(index); }
 std::uint32_t S_FriendStatus(void*, std::uint32_t index) { return evr_social::Friends().OnlineAt(index) ? 2U : 0U; }
+const char* S_FriendStatusText(void*, std::uint32_t index) {
+    const evr_social::Roster& r = evr_social::Friends();
+    return index < r.Count() ? FriendStatusText(r.OnlineAt(index)) : "";
+}
 std::uint32_t S_FriendIsInvitable(void* self, std::uint32_t index) {
     const evr_social::Roster& r = evr_social::Friends();
     if (!r.OnlineAt(index) || index >= r.Count()) return 0;
@@ -602,6 +624,7 @@ void* V(F f) {
 
 void Build(const GameOps& ops) {
     g_ops = ops;
+    g_partyMaker = &kPartyMaker;
     void* slots[kQuestSlots] = {
         V(&S_NopU32U32),           // 0 SwapMembers
         V(&S_NopU32),              // 1 RemoveRemoteMember
@@ -656,7 +679,7 @@ void Build(const GameOps& ops) {
         V(&S_FriendId),            // 50 FriendId(index) -> x0
         V(&S_FriendName),          // 51 FriendName
         V(&S_FriendStatus),        // 52 FriendStatus: 2 online, 0 offline
-        V(&S_EmptyU32),            // 53 FriendStatusString
+        V(&S_FriendStatusText),    // 53 FriendStatusString
         V(&S_FriendIsInvitable),   // 54 FriendIsInvitable
         V(&S_ZeroU32),             // 55 FriendIsJoinable
         V(&S_ZeroU32),             // 56 FriendPartyId
@@ -694,6 +717,7 @@ void Build(const GameOps& ops) {
     g_broadcaster = nullptr;
     g_loginPeer = 0;
     g_haveLogin = false;
+    g_loginNumber = 0;
     g_memberWritten = false;
     ResetFields(g_object);
     Put32(g_object, kJoinPolicy, 3);
@@ -736,6 +760,10 @@ bool Dispatch(void* self, std::uint64_t symbol, std::uint64_t peer, const void* 
         g_broadcaster = self;
         g_loginPeer = peer;
         g_haveLogin = true;
+        // SNSLogInSuccess: session GUID (16 bytes), platform (8), account number (8)
+        g_loginNumber = 0;
+        if (data != nullptr && size >= 32) std::memcpy(&g_loginNumber, static_cast<const std::uint8_t*>(data) + 24, 8);
+        Log("party: login connection known, account number %s", g_loginNumber != 0 ? "read" : "NOT in the message");
         EnsureSelf();
         return false;
     }

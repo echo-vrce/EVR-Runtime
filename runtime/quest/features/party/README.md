@@ -1,10 +1,15 @@
 # features/party: parties on the Quest (lane Y1)
 
 ## Default (since 2026-12-21, game/switches.h)
-Unchanged: stage A by default; stage B only with `evr-on-party`. The decision is made in `runtime/quest/game/switches.h`.
+**On in every build, no switch** (the owner's rule, as on PC). Only missing pins keep it off (`party off: ...` in the log).
+The lines below that speak of stage A, stage B and `evr-on-party` are how it was built and tested before.
+- `MemberId(0)` is the login number from LoginSuccess (offset 24 of the message), so Atlas accepts it.
+- Without a session (`features/login`) invites and names are not requested; the game's own party messages still go out.
+- Measured off the headset: the 16 tests, and in the real game on an emulator `party on: social object ready, up to 10 members`.
+  Not tested: a party between two headsets, or a headset and a PC.
 
 
-PC original: `runtime/src/party/party_pc.cpp` (+ `party.h`, built only with `EVR_PARTY`) and the platform-free
+PC original: `runtime/src/party/party_pc.cpp` (+ `party.h`, built always) and the platform-free
 `runtime/src/party/party_rules.h`, which this folder uses UNCHANGED (`party/party_rules.h` on the include path).
 Labels: MEASURED (run by lane Y1, script in port-scratch/Y1/ named), READ (`path:line`),
 INFERRED, NOT FOUND. Libr15 = md5 2b58d424ad2be76fb2cc1b9a50004a77 (MEASURED, `verify_pins.sh`).
@@ -19,7 +24,7 @@ INFERRED, NOT FOUND. Libr15 = md5 2b58d424ad2be76fb2cc1b9a50004a77 (MEASURED, `v
 | CJson load 0x1405F0BD0 | member/party data in (`:217-221`) | `CJson::DecodeFrom(const char*, u64)` 0x00fa7e8c | x0 json, x1 text, x2 n -> w0 0 ok | name + signature (MEASURED `dis4.sh`: json_loadb, returns 0 / error id) |
 | CJson clear 0x1405ECE60 | (`:241-256`) | `CJson::Reset()` 0x00fa227c | x0 | name + signature (`dis1.sh`) |
 | CJson serialise 0x1405F1DC0 + block reset/destroy | our data out (`:223-239`) | `CJson::EncodeToCompact(char*, u64&, u32, const char*) const` 0x00fa7e64 -> EncodeTo 0x00fa7a38 | x0 json, x1 buf, x2 &size (in cap, out len), w3 0, x4 "" -> w0 0 ok | name + signature (MEASURED `dis1.sh`/`dis4.sh`); no CString block needed |
-| own-account reader 0x140618690 + lobby offsets (`:488-540`) | our MemberId = game's login number | NOT FOUND (not searched for lack of budget) | | not ported |
+| own-account reader 0x140618690 + lobby offsets (`:488-540`) | our MemberId = game's login number | not needed: read from LoginSuccess, offset 24 | | done |
 | CNSISocial slots (75, `:734-811`) | the object's vtable | `_ZTVN10NRadEngine10CNSISocialE` 0x0365e638, 76 slots | ids returned in x0 | MEASURED by symbol per slot (`dis1.sh`) |
 
 Object layout: the Quest base class `CNSISocial` writes the same offsets as the PC object (Initialize memcpy's
@@ -117,6 +122,4 @@ Run 2026-12-20T05:35:37Z:
    member). Two players (two headsets or a PC peer) are needed for invite/accept, join, member data, kick, pass.
 
 ## Could not port
-- `GameAccountNumber` (our MemberId as the game's login number, PC `:486-540`): waits for the Quest lobby/user
-  offsets; until then MemberId(self) is the party id, which Atlas refused on PC with "mismatched evr id".
 - Proof in the game: waits for the headset lane (check list). The delegate layout: waits for line 4.

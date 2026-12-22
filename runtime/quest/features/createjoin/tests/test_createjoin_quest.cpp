@@ -71,7 +71,7 @@ class CreateJoin : public ::testing::Test {
   std::string root;
   const std::uint64_t lvl = evr::Symbol64("mnu_master_lowspec");
   void SetUp() override {
-    char t[] = "/tmp/evrcjXXXXXX";
+    char t[] = "tmp/evrcjXXXXXX";
     root = mkdtemp(t);
     cj::ResetForTests();
     g_reg.clear();

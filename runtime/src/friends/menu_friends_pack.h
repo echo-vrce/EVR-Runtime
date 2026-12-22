@@ -32,6 +32,10 @@ bool PackageAdded();
 // (frame/tick.cpp).
 void OnFrame();
 
+// The menu's canvas was made again (its texts are the stock ones once more): the next OnFrame writes every text.
+// Game-loop thread.
+void ForgetShown();
+
 // Every component event the game sends passes here first (the SendComponentEvent hook, invite_choice_hook.cpp). Events
 // from the panel actor are logged once per distinct (symbol, component). A row's click opens that friend's profile (the
 // event is rewritten into the SUPPORT & SOCIAL card's click, menu_friends_profile.h); INVITE FRIENDS turns select mode

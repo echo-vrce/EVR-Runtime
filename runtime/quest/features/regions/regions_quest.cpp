@@ -35,6 +35,7 @@ struct State {
     std::string base;
     iv::HttpFn http;
     std::function<std::string()> token;
+    std::function<std::string()> tokenNow;  // never waits: what the game's threads ask
     std::function<std::string()> baseSource;  // features/social ServiceBase (lane B14), when kAddressFile is absent
     const char* addressFrom = "none";         // a name only: kAddressFile or "social"
     Live live;                                   // Atlas's last answer (empty labels = none yet)
@@ -184,6 +185,11 @@ void SetTokenSource(std::function<std::string()> source) {
     S().token = std::move(source);
 }
 
+void SetTokenNow(std::function<std::string()> source) {
+    std::lock_guard<std::mutex> lock(S().mutex);
+    S().tokenNow = std::move(source);
+}
+
 void SetBaseSource(std::function<std::string()> source) {
     std::lock_guard<std::mutex> lock(S().mutex);
     S().baseSource = std::move(source);
@@ -228,7 +234,7 @@ bool RowArmed() {
     {
         std::lock_guard<std::mutex> lock(S().mutex);
         if (S().stage < 2 || S().base.empty()) return false;
-        source = S().token;
+        source = S().tokenNow ? S().tokenNow : S().token;
     }
     return source && !source().empty();
 }
@@ -256,6 +262,7 @@ void ResetForTests() {
     S().stage = 0;
     S().base.clear();
     S().token = nullptr;
+    S().tokenNow = nullptr;
     S().baseSource = nullptr;
     S().addressFrom = "none";
     S().live = Live{};

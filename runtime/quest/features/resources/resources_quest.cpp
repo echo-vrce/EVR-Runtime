@@ -14,6 +14,7 @@
 
 #include "features/resources/resources_pins.h"
 #include "log/log.h"
+#include "game/libr15_builds.h"
 #include "game/switches.h"
 
 namespace evr::quest::resources {
@@ -156,7 +157,8 @@ int Install(void* libr15, uint64_t bias, const std::string& root, const std::str
     Target t;
     t.libr15_bias = bias;
     t.libr15_md5 = libr15_md5;
-    t.want_md5 = evr::quest::game::kLibr15Md5;
+    const evr::quest::game::Libr15Build* const known = evr::quest::game::FindLibr15(libr15_md5);
+    t.want_md5 = known ? known->md5 : nullptr;  // null: refused
     t.stub = reinterpret_cast<const uint32_t*>(bias + kStubVaddr);
     for (int i = 0; i < 4; ++i) t.stub_want[i] = kStubWords[i];
     t.callback = static_cast<const uint32_t*>(cb);

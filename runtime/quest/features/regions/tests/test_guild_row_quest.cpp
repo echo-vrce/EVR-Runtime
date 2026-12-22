@@ -63,7 +63,7 @@ class GuildRow : public ::testing::Test {
     return r;
   };
   void SetUp() override {
-    char tmpl[] = "/tmp/evr_guildrow_XXXXXX";
+    char tmpl[] = "tmp/evr_guildrow_XXXXXX";
     root = mkdtemp(tmpl);
     rg::ResetForTests();
     rg::ResetRowForTests();
@@ -111,6 +111,17 @@ TEST_F(GuildRow, StageAOnlyLooks) {
   EXPECT_EQ(rg::FilterText(0, gr::kStockHint), nullptr);
   EXPECT_EQ(rg::ChosenGuild(), "");
   EXPECT_TRUE(urls.empty());
+}
+
+TEST_F(GuildRow, TheGamesThreadsAskOnlyTheSourceThatNeverWaits) {
+  Arm(kSeveral);
+  static int waited, asked;
+  waited = asked = 0;
+  rg::SetTokenSource([] { return ++waited, std::string("tok"); });
+  rg::SetTokenNow([] { return ++asked, std::string("tok"); });
+  for (std::uint32_t e : gr::kRowElements) rg::FilterEnable(W(kRow), e, 0);
+  EXPECT_GT(asked, 0);
+  EXPECT_EQ(waited, 0);
 }
 
 TEST_F(GuildRow, StageBWithoutTokenOnlyLooks) {

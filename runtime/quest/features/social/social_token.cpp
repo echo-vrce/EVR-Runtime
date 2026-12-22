@@ -170,9 +170,16 @@ const char* TokenEventName(TokenEvent e) {
         case TokenEvent::kNoCredentials: return "no-credentials";
         case TokenEvent::kIssued: return "issued";
         case TokenEvent::kRequestFailed: return "request-failed";
+        case TokenEvent::kNotOnServer: return "not-on-this-server (no friends, invites or party names here)";
         case TokenEvent::kReplyUnreadable: return "reply-unreadable";
     }
     return "?";
+}
+
+bool NoTokenRoute(const HttpReply& reply) {
+    if (reply.status == 404) return true;
+    if (reply.status == 400) return reply.body.find("Upgrade header required") != std::string::npos;
+    return reply.status == 401 && reply.body.find("HTTP key required") != std::string::npos;
 }
 
 void TokenCache::Clear() {
@@ -180,6 +187,11 @@ void TokenCache::Clear() {
     access_.clear();
     expiresAtMs_ = 0;
     retryAtMs_ = 0;
+}
+
+std::string TokenCache::Ready(std::uint64_t now) {
+    std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+    return lock.owns_lock() && now < expiresAtMs_ ? access_ : std::string();
 }
 
 std::string TokenCache::Get(std::uint64_t now, const std::string& base, const std::string& discordId,
@@ -206,8 +218,9 @@ std::string TokenCache::Get(std::uint64_t now, const std::string& base, const st
     const HttpReply reply = http(base + "/evr/runtime/token", body.dump(), kTokenReplyMax);
     *httpStatus = reply.status;
     if (!reply.ok || reply.status != 200) {
-        retryAtMs_ = now + kTokenRetryMs;
-        *event = TokenEvent::kRequestFailed;
+        const bool noRoute = NoTokenRoute(reply);
+        retryAtMs_ = now + (noRoute ? kTokenNoRouteRetryMs : kTokenRetryMs);
+        *event = noRoute ? TokenEvent::kNotOnServer : TokenEvent::kRequestFailed;
         return "";
     }
     access_.clear();

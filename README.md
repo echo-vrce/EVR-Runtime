@@ -115,3 +115,7 @@ launches the game and prints `plugins\evr-runtime.log`. Manual test plans are in
 
 Releases are signed manifests: `evr-sign` builds them and the loader only accepts one signed by a key pinned in
 `keys/pinned.txt`. The branch, review and signing rules are in `docs/PLAN.md`.
+
+## Credits
+
+- [marshmallow-mia](https://github.com/marshmallow-mia): `echoApkPatch`, the source of the Quest texture resolution setting.

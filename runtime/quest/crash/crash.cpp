@@ -371,6 +371,9 @@ bool Installed() { return g_installed.load(); }
 
 void Reassert() {
     if (!g_installed.load() || g_reasserted.load()) return;
+    static std::mutex one;  // the start's watcher and the game's first frame
+    const std::lock_guard<std::mutex> hold(one);
+    if (g_reasserted.load()) return;
     struct sigaction cur {};
     if (sigaction(SIGSEGV, nullptr, &cur) != 0) return;
     const auto handlerOf = [](const struct sigaction& a) {
@@ -413,6 +416,18 @@ void StartSafety(const std::string& root, const std::string& logPath) {
         else std::snprintf(g, sizeof g, "guard on (stops a hook after %d faults)", guard::MaxFaults());
     }
     log::Log("%s, %s", crash.c_str(), g);
+    // The game's own handler comes seconds before its first frame, and a crash between the two left no line at all
+    // (Quest 3, 2026-12-22: three starts died there). So it is looked for from now on.
+    if (Installed()) std::thread([] {
+        for (int i = 0; i < 1200 && !g_reasserted.load(); ++i) {
+            usleep(50 * 1000);
+            struct sigaction cur {};
+            if (sigaction(SIGSEGV, nullptr, &cur) != 0) return;
+            if ((cur.sa_flags & SA_SIGINFO) != 0 && cur.sa_sigaction == &OnSignal) continue;
+            usleep(20 * 1000);  // it takes several signals: let it finish
+            Reassert();
+        }
+    }).detach();
 }
 
 bool MaybeTestCrash(const std::string& root, int delayMs) {

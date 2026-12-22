@@ -60,8 +60,8 @@ TEST(ConfigList, RunningConfigFirstThenTheOthers) {
 }
 
 TEST(ConfigList, UnsavedRunningConfigShowsItsServer) {
-  const auto rows = Layout(Three(), R"({"configservice_host":"ws://192.168.1.157:4280/config"})");
-  EXPECT_EQ(rows[0].name, "192.168.1.157:4280");
+  const auto rows = Layout(Three(), R"({"configservice_host":"ws://192.168.1.2:4280/config"})");
+  EXPECT_EQ(rows[0].name, "192.168.1.2:4280");
   EXPECT_EQ(Layout({}, "{}")[0].name, "UNSAVED CONFIG");
   EXPECT_EQ(rows[1].saved, 0);
   EXPECT_EQ(rows[3].saved, 2);  // four saved would not all fit: three under the running one

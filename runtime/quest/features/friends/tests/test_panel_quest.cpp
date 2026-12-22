@@ -1,0 +1,240 @@
+// The FRIENDS panel's Quest half (panel_quest.cpp) with the shared panel code, over stand-ins of the game: a canvas with
+// a vtable, the behaviour calls, the text writer, the registries. Order matters: the gate is asked once per process.
+#include <gtest/gtest.h>
+#include <unistd.h>
+
+#include <array>
+#include <cstring>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "evr/core.h"
+#include "evr/resources.h"
+#include "evr/symbol.h"
+#include "evr/ui_text.h"
+#include "features/friends/astc_encode.h"
+#include "features/friends/panel_quest.h"
+#include "features/resources/resources_core.h"
+#include "features/uitext/uitext_quest.h"
+#include "friends/friends_canvas.h"
+#include "friends/friends_panel_platform.h"
+#include "friends/menu_friends_pack.h"
+#include "social/social.h"
+
+namespace fq = evr::quest::friends;
+namespace np = nevr_friends_platform;
+
+namespace {
+
+constexpr std::uint64_t kPanelActor = 0x9E0BF5FE92ABA570ULL;
+
+evr_social::Roster g_roster;
+std::map<std::uint64_t, std::string> g_texts;  // what the panel's items show
+int g_posts = 0;
+
+struct Canvas {
+    void** vtable = nullptr;
+    std::uint32_t alive = 1;
+};
+std::uint32_t Valid(void* canvas, std::uint32_t pool) { return static_cast<Canvas*>(canvas)->alive && pool == 7; }
+std::array<void*, 0x240 / 8> g_vtable{};
+Canvas g_canvas, g_canvas2;
+Canvas* g_shownCanvas = nullptr;
+
+alignas(8) std::uint8_t g_behaviour[0x400];
+std::uint64_t g_applied = 0, g_element = 0;
+std::uint32_t ElementId(void*, std::uint32_t, std::uint64_t element) { return g_element = element, element == 0xdead ? ~0u : 3u; }
+void* FindBehavior(void*, std::uint64_t type, const void* id) {
+    std::uint64_t w[3];
+    std::memcpy(w, id, sizeof w);
+    EXPECT_EQ(w[0], (std::uint64_t{3} << 32) | 7);
+    EXPECT_EQ(w[1], 0u);
+    EXPECT_EQ(w[2], type);
+    EXPECT_EQ(type, nevr_friends_canvas::kDynLoadTexture);
+    return g_behaviour;
+}
+void Apply(void* b, std::uint64_t texture) {
+    EXPECT_EQ(b, g_behaviour);
+    g_applied = texture;
+}
+
+struct Registered {
+    std::uint64_t type, name;
+    std::uint32_t index;
+    evr::ResourceTransform fn;
+    void* user;
+};
+std::vector<Registered> g_transforms;
+
+void Frame() {
+    usleep(520 * 1000);  // the canvas is looked for twice a second, the roster read less often than every frame
+    fq::OnPanelFrame();
+}
+
+struct Click {
+    std::uint64_t names[4] = {1, kPanelActor, 2, 3};
+    std::uint8_t table[0x100] = {}, space[0x400] = {};
+    std::uint64_t event[5];
+    Click(const char* symbol, const char* component, std::uint64_t sender)
+        : event{evr::Symbol64(symbol), 0, sender, evr::Symbol64(component), ~0ull} {
+        const std::uint64_t n = reinterpret_cast<std::uint64_t>(names), cap = 4, t = reinterpret_cast<std::uint64_t>(table);
+        std::memcpy(table + 0x80, &n, 8);
+        std::memcpy(table + 0xa8, &cap, 8);
+        std::memcpy(space + 0x370, &t, 8);
+    }
+    void Send() { fq::OnComponentEvent(reinterpret_cast<std::uint64_t>(space), reinterpret_cast<std::uint64_t>(event)); }
+};
+
+std::string Text(const char* item) { return g_texts[evr::Symbol64(item)]; }
+
+}  // namespace
+
+namespace evr {
+void OnComponentEvent(void (*)(std::uint64_t, std::uint64_t)) {}
+UiTextResult PostUiText(std::uint64_t, std::uint64_t item, const std::string& text) {
+    ++g_posts;
+    g_texts[item] = text;
+    return UiTextResult::Queued;
+}
+bool RegisterResourceTransform(std::uint64_t, std::uint64_t, ResourceTransform, void*, const char*) { return true; }
+HttpReply Http(const char*, const std::string&, const std::string&, const std::string&, std::size_t) { return {}; }
+void Log(LogLevel, const char*, ...) {}
+}  // namespace evr
+namespace evr::quest::resources {
+bool RegisterQuestTransform(uint64_t type, uint64_t name, uint32_t index, evr::ResourceTransform fn, void* user, const char*) {
+    g_transforms.push_back({type, name, index, fn, user});
+    return true;
+}
+}  // namespace evr::quest::resources
+namespace evr::quest::uitext {
+CanvasRef FindCanvas(std::uint64_t actor) { return actor == kPanelActor ? CanvasRef{g_shownCanvas, 7} : CanvasRef{}; }
+}  // namespace evr::quest::uitext
+namespace evr_social {
+const Roster& Friends() { return g_roster; }
+std::string ServiceBase() { return ""; }
+std::string Token() { return ""; }
+void Remove(std::uint64_t) {}
+void RefreshSoon() {}
+std::uint64_t AccountId() { return 0; }
+RpcReply CallRpc(const std::string&, const std::string&) { return {}; }
+RpcReply InviteToParty(const std::string&) { return {}; }
+const char* PartyInviteLabel(const RpcReply&) { return ""; }
+}  // namespace evr_social
+
+class Panel : public ::testing::Test {
+ protected:
+    static void SetUpTestSuite() {
+        g_vtable[0x1d0 / 8] = reinterpret_cast<void*>(&Valid);
+        g_canvas.vtable = g_canvas2.vtable = g_vtable.data();
+        std::memset(g_behaviour, 1, sizeof g_behaviour);  // its customization system is there
+        g_roster.friends_ = {{11, "u1", "test_alpha", "", true}, {12, "u2", "test_bravo", "", false}};
+    }
+};
+
+TEST_F(Panel, ANothingWithoutThePictures) {
+    g_shownCanvas = &g_canvas;
+    fq::InstallPanelAt({&ElementId, &FindBehavior, &Apply});
+    Frame();
+    Click c("evt_friends_invite_btn_clicked", "play_btn", 0xFFFFFFFF0001ull);
+    c.Send();
+    EXPECT_EQ(g_posts, 0);
+    EXPECT_EQ(g_applied, 0u);
+}
+
+TEST_F(Panel, BRowsAreWrittenOnceAndAgainForANewCanvas) {
+    nevr_menu_friends_pack::MarkPackageAdded();
+    Frame();
+    EXPECT_EQ(Text("friend0_name"), "test_alpha");
+    EXPECT_EQ(Text("friend0_status"), "ONLINE");
+    EXPECT_EQ(Text("friend1_status"), "OFFLINE");
+    const int posts = g_posts;
+    Frame();
+    EXPECT_NE(g_applied, 0u);  // the placeholder, once the pictures were asked for
+    EXPECT_EQ(g_posts, posts);
+    g_shownCanvas = &g_canvas2;  // the menu after a match
+    g_texts.clear();
+    Frame();
+    EXPECT_EQ(Text("friend0_name"), "test_alpha");
+    g_shownCanvas = nullptr;  // in a match
+    const int before = g_posts;
+    g_roster.friends_[0].name = "test_other";
+    Frame();
+    EXPECT_EQ(g_posts, before);
+    g_shownCanvas = &g_canvas2;
+    Frame();
+    EXPECT_EQ(Text("friend0_name"), "test_other");
+}
+
+TEST_F(Panel, CInviteModeTicksRows) {
+    Click invite("evt_friends_invite_btn_clicked", "play_btn", 0xFFFFFFFF0001ull);
+    invite.Send();
+    Frame();
+    EXPECT_EQ(Text("play_text"), "CANCEL");
+    EXPECT_EQ(Text("friend0_mark"), "SELECT");
+    Click row("evt_friend0_btn_clicked", "friend0_btn", 0xFFFFFFFF0001ull);
+    row.Send();
+    Frame();
+    EXPECT_EQ(Text("friend0_mark"), "SELECTED");
+    EXPECT_EQ(Text("play_text"), "SEND INVITES (1)");
+    invite.Send();
+    Frame();
+    EXPECT_EQ(Text("play_text"), "INVITE FRIENDS");
+    Click other("evt_friends_invite_btn_clicked", "someone_elses", 0xFFFFFFFF0000ull);  // another actor's event
+    other.Send();
+    Frame();
+    EXPECT_EQ(Text("play_text"), "INVITE FRIENDS");
+}
+
+TEST_F(Panel, DARowClickOpensTheProfileThroughTheEventsWords) {
+    Click row("evt_friend0_btn_clicked", "friend0_btn", 0xFFFFFFFF0001ull);
+    const std::uint64_t symbol = row.event[0], component = row.event[3], space = row.event[1];
+    row.Send();
+    EXPECT_NE(row.event[0], symbol);
+    EXPECT_NE(row.event[3], component);  // game.cpp writes both words back
+    EXPECT_EQ(row.event[1], space);
+    Click empty("evt_friend4_btn_clicked", "friend4_btn", 0xFFFFFFFF0001ull);  // nobody in that row
+    const std::uint64_t was = empty.event[0];
+    empty.Send();
+    EXPECT_EQ(empty.event[0], was);
+}
+
+TEST_F(Panel, EPicturesAreAskedForOnlyFromALiveCanvas) {
+    EXPECT_EQ(np::FindPicture(kPanelActor, 1).behaviour, g_behaviour);
+    const std::uint64_t generation = np::FindPicture(kPanelActor, 1).generation;
+    EXPECT_NE(generation, 0u);
+    EXPECT_EQ(np::FindPicture(kPanelActor, 0xdead).behaviour, nullptr);
+    EXPECT_EQ(np::FindPicture(kPanelActor + 1, 1).behaviour, nullptr);
+    g_canvas2.alive = 0;
+    EXPECT_EQ(np::FindPicture(kPanelActor, 1).behaviour, nullptr);
+    g_canvas2.alive = 1;
+    void** const vtable = g_canvas2.vtable;
+    g_canvas2.vtable = reinterpret_cast<void**>(0x10);  // not a canvas any more
+    EXPECT_EQ(np::FindPicture(kPanelActor, 1).behaviour, nullptr);
+    g_canvas2.vtable = vtable;
+    std::memset(g_behaviour, 0, sizeof g_behaviour);  // no customization system yet
+    EXPECT_EQ(np::FindPicture(kPanelActor, 1).behaviour, nullptr);
+}
+
+TEST_F(Panel, FAPictureIsServedInTheTexturesOwnFormat) {
+    std::vector<std::uint8_t> rgba(np::kPictureSide * np::kPictureSide * 4, 200);
+    np::ServePicture(77, rgba, "test");
+    ASSERT_EQ(g_transforms.size(), 1u);
+    const Registered t = g_transforms[0];
+    EXPECT_EQ(t.type, 0x489BB35D53CA50E9ULL);
+    EXPECT_EQ(t.name, 77u);
+    EXPECT_EQ(t.index, 1u);
+    const std::vector<std::uint8_t> want = evr::quest::friends::astc::Encode(rgba, np::kPictureSide);
+    ASSERT_EQ(want.size(), 16u * 16 * 16);
+    const void* out = nullptr;
+    std::uint64_t size = 0;
+    ASSERT_TRUE(t.fn(nullptr, want.size(), &out, &size, t.user));
+    ASSERT_EQ(size, want.size());
+    EXPECT_EQ(std::memcmp(out, want.data(), size), 0);
+    EXPECT_FALSE(t.fn(nullptr, want.size() - 16, &out, &size, t.user));  // not the placeholder: the stock bytes stay
+    std::fill(rgba.begin(), rgba.end(), std::uint8_t{20});
+    np::ServePicture(77, rgba, "test");  // the slot again: no second registration
+    EXPECT_EQ(g_transforms.size(), 1u);
+    ASSERT_TRUE(t.fn(nullptr, want.size(), &out, &size, t.user));
+    EXPECT_NE(std::memcmp(out, want.data(), size), 0);
+}

@@ -99,6 +99,7 @@ uint64_t LocatePage() {
 
 // [addr, addr + n) inside one mapping of /proc/self/maps whose permissions include 'w'.
 bool Writable(uint64_t addr, uint64_t n) {
+    addr &= ~0ull >> 8;  // a heap pointer has a tag in its top byte, the list has not
     FILE* f = std::fopen("/proc/self/maps", "r");
     if (!f) return false;
     char line[512];

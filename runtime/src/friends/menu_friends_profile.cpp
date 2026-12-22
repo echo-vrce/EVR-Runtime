@@ -16,6 +16,7 @@
 #include "friends/evr_compat.h"
 #include "friends/friends_panel_platform.h"
 #include "friends/menu_friends_avatars.h"
+#include "party/party_invite.h"
 #include "social/social.h"
 
 namespace nevr_menu_friends_profile {
@@ -417,7 +418,7 @@ void OnPopupEvent(std::uint64_t event, std::uint64_t symbol) noexcept {
       Log(Level::Info, "[NEVR.MENU] friend profile invite account=%llu requested",
           static_cast<unsigned long long>(G().state.rosterId));
       std::thread([rosterId = G().state.rosterId, userId = f->userId] {
-        const evr_social::RpcReply reply = evr_social::InviteToParty(userId);
+        const evr_social::RpcReply reply = evr_party::InviteFriendToParty(userId);
         std::lock_guard<std::mutex> lock(G().mutex);
         if (G().state.rosterId != rosterId) return;
         G().state.leftLabel = evr_social::PartyInviteLabel(reply);
@@ -463,6 +464,12 @@ void OnFrame() {
       G().dirty.store(true);  // try again next frame
     }
   }
+}
+
+void ForgetShown() {
+  std::lock_guard<std::mutex> lock(G().mutex);
+  for (std::string& t : G().shown) t.clear();
+  if (G().state.rosterId != 0) G().dirty.store(true);
 }
 
 }  // namespace nevr_menu_friends_profile

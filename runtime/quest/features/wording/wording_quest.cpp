@@ -10,6 +10,8 @@
 #include <cstring>
 #include <string>
 
+#include "features/invite/invite_quest.h"
+#include "features/profiler/stopwatch.h"
 #include "features/regions/guild_hint.h"
 #include "features/updates/updates_quest.h"
 #include "features/wording/wording_logic.h"
@@ -40,6 +42,7 @@ std::atomic<uint64_t> g_calls{0}, g_matches{0};
 std::atomic<bool> g_stageB{false};
 
 Ret DSetText(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7) {
+    profiler::Scope timed(profiler::kTexts);
     const uint64_t n = ++g_calls;
     const char* text = reinterpret_cast<const char*>(a3);
     // Guard (lane CS1, crash/guard.h): every reader below (updates, regions, TextToPass, strlen) walks the game's text;
@@ -49,10 +52,12 @@ Ret DSetText(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, ui
         void* f;
         while ((f = g_orig) == nullptr) {
         }
+        timed.Stop();
         return reinterpret_cast<Fn>(f)(a0, a1, a2, a3, a4, a5, a6, a7);
     }
     if (const char* u = evr::quest::updates::FilterText(a2, text)) text = u;  // lane U1 (stage B only rewrites)
     if (const char* g = evr::quest::regions::FilterText(a2, text)) text = g;  // lane U3: the GUILD row's hint (stage B)
+    if (const char* c = evr::quest::invite::FilterText(a2, text)) text = c;  // the created invite code
     const char* ours = nullptr;
     const bool on = g_stageB.load(std::memory_order_relaxed);
     const char* pass = TextToPass(text, on, &ours);
@@ -73,6 +78,7 @@ Ret DSetText(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, ui
     void* f;
     while ((f = g_orig) == nullptr) {  // Install publishes the trampoline before the patch goes live
     }
+    timed.Stop();
     return reinterpret_cast<Fn>(f)(a0, a1, a2, reinterpret_cast<uint64_t>(pass), a4, a5, a6, a7);
 }
 

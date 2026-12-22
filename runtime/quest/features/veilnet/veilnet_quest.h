@@ -34,6 +34,22 @@ InstallResult InstallAt(const Targets& t, const uint32_t want[6][4], uint64_t bi
 // installed; does its work at most once a second (or every call with SetEveryCallForTest).
 void OnFrame(void* r15game);
 
+// Stage B (features/combat, evr-on-combat): VeilNet's messages go to the bridge instead of the game, which has no
+// listener for them, and the bridge sends through the same broadcaster. Set before Install: it then hooks BcastDeliver
+// even without evr-observe-veilnet (BcastSend stays unhooked: it is only called).
+struct Bridge {
+    // A VeilNet message on the game's own connection, from its server. Game thread.
+    void (*deliver)(const unsigned char* packet16);
+    // Something is waiting to be sent (any thread); and the packets, 16 bytes each, at most `max`. Game thread.
+    bool (*waiting)();
+    int (*take)(unsigned char (*packets)[16], int max);
+};
+void SetBridge(const Bridge* b);
+// The game's connection as OnFrame last saw it. Game thread. False before the first look.
+bool Current(uint64_t* imp, uint64_t* type, uint64_t* level);
+// Sends what waits, when the game's lock is free. Called after each delivery and by the bridge's owner once a frame.
+void Flush();
+
 // Tests.
 using LineSink = void (*)(const char* line);
 void SetLineSinkForTest(LineSink s);  // nullptr: log::Log (tag EVR)

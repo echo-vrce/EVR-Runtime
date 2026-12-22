@@ -31,6 +31,9 @@ void SetTokenSource(std::function<std::string()> source);
 /// at Install, so set it before Install. Unset or "": no request.
 void SetBaseSource(std::function<std::string()> source);
 
+/// Whether evr_lobby_poster has a picture (features/cdn): then the lobby's news board shows it. Set before Install.
+void SetPosterSource(bool (*has)());
+
 /// Game-loop thread, once per frame (the integrator calls it from the frame-tick detour, x1 == 0 pass): adopts the
 /// newest fetched roster into evr_social::Friends().
 void OnFrame();

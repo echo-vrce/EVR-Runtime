@@ -1,7 +1,9 @@
 # features/invite: CREATE GAME / JOIN VIA CODE -> Atlas invite codes, on Quest (lane E1, 2026-12-20)
 
 ## Default (since 2026-12-21, game/switches.h)
-Unchanged: stage A by default; stage B only with `evr-on-invite`. The decision is made in `runtime/quest/game/switches.h`.
+Off until `evr-on-invite` is in the EVR folder: it waits for a headset round.
+- The created code and its expiry are on the CREATE GAME page (`features/uitext`, texts shared with PC in `runtime/src/menu/invite_texts.h`).
+- The address and the token come from `features/login` and the game's config; `evr-invite-service` is only for tests.
 
 
 Port of `runtime/src/menu/invite_pc.cpp` (443 lines) with `runtime/src/menu/invite.h` (its `Result`/`Kind` types and
@@ -32,8 +34,8 @@ Quest numbers MEASURED on libr15 md5 2b58d424... (`nm -D -S`, `objdump -d` range
 | F1's candidate `CR15NetGame::BeginMultiplayerWithLobbyId(SUuid const&, u16)` 0x0128bf64 | | stores the id at netGame+0x70, team at +0x96, then builds settings and calls `CR15NetGame::BeginMultiplayer(settings)`; it does not touch the CR15Game route | x0 netGame, x1 &id, w2 team | name + signature; NOT called: the settled way is to stage on the CR15Game and call `CR15Game::BeginMultiplayer()`, which reaches it through route 3 with the game's own preparations (EnableGameSpace, RequireGameSpace, events: 0x1201dec-0x1201f5c) |
 | empty id (:139 compares with zero) | | the routing compares with 16 bytes behind the pointer at 0x0372adc8 (`adrp 0x372a000; ldr x1,[x1,#0xdc8]`); read at Install | | MEASURED (the slot); the bytes are read at run time, not assumed zero |
 | the game object pointer (:57) | | not needed: game/'s `DR15GameUpdate` x0 is the CR15Game (pins.h comment, `CR15Game::Update(this, u64)`) | | INFERRED from the mangled name |
-| menu PLAY event: home page 0x05ce113632359ce3, `evt_card_clicked`, PLAY element 0x35ec861316abbb34, local send 0x14050FB60 (:63-87) | join through the stock connecting screen | not ported (below) | | hashes: 0 literals in libr15, not in echo-symbols' Quest membership (MEASURED, `E1/hashes.py`) |
-| UI text: code item/actors, expires, INVITE LINK button and page (:213-269), clipboard (:244-253) | show the code | not ported (below) | | same hash check: 0 literals, not in the membership file |
+| menu PLAY event: home page 0x05ce113632359ce3, `evt_card_clicked`, PLAY element 0x35ec861316abbb34, local send 0x14050FB60 (:63-87) | join through the stock connecting screen | `evr::SendComponentEvent` (features/actors) | | hashes: 0 literals in libr15, not in echo-symbols' Quest membership (MEASURED, `E1/hashes.py`) |
+| UI text: code item/actors, expires, INVITE LINK button and page (:213-269), clipboard (:244-253) | show the code | `evr::SetUiText` (features/uitext); no clipboard | | same hash check: 0 literals, not in the membership file |
 
 Requests (PC :295-389 through `evr_social::CallRpc`; Quest `invite_logic.cpp CallRpc`): all `POST
 <address>/v2/rpc/<id>?unwrap`, `Authorization: Bearer <token>`, JSON body, 64 KiB reply cap, through `evr::Http`
@@ -100,17 +102,24 @@ Whoever owns the player's token on Quest calls `evr::quest::invite::SetTokenSour
    test (it sends, and it moves the player into a lobby).
 5. Order: 1, 2, 3; 4 only with the owner's word.
 
-## What is not ported, and what it waits for
-- Showing the code and the expiry on the wizard's pages, the SHARE CODE page, the 30/90-frame re-post (:213-276):
-  waits for a UI-text post API on Quest (features/wording owns the SetText hook) and the canvas/actor hashes on
-  Quest (0 literals in libr15; they are script data).
-- The clipboard copy (:244-253): Quest has no Windows clipboard; waits for a decision (none, or an Android one).
-- Joining through the menu's PLAY (the stock connecting screen) (:63-87, :147-169): waits for the menu space
-  (game/'s SendComponentEvent callback), the home page/PLAY hashes on Quest, and a local-send address; the port uses
-  the PC's own fallback, the direct begin.
-- `LocalExpiry` (:227-242, Windows time zones): not needed until the code is shown.
-- The SUuid byte layout on Quest is assumed to be the PC's GUID layout (INFERRED: same engine type); first join in the
-  game settles it.
-- The token source.
+## The pages and the join (2026-12-21, needs `evr-on-invite`)
+- Join, as on PC: the lobby is staged and the home page's own PLAY is pressed (`evt_card_clicked` to the home page
+  actor, element PLAY), so the player gets the stock connecting screen. No home page, or the stage still there after 90
+  frames: one direct `CR15Game::BeginMultiplayer()`, as before. The actor and the element are in Quest's
+  `mnu_master_lowspec` tables (MEASURED off the headset).
+- The code, `EXPIRES: ...` and the SHARE CODE page are written on every 10th frame for 30 frames after a create and for
+  90 frames after `evt_close_link_clicked`, because a page resets its texts when it is shown.
+- Tests (`invite_standin`, arm64 emulator, stand-in server on 127.0.0.1): the PLAY event's five words, taken -> no
+  second begin, not taken -> exactly one; texts written, rewritten after a reset, and then left alone.
+
+### What a headset round must show before this is on by default
+1. CREATE GAME: the page shows a 4-character code and an expiry, not `<notset>`; REGENERATE changes the code.
+2. A second player types it in JOIN VIA CODE and lands in the same lobby, through the connecting screen.
+3. The log has `the menu's PLAY took the staged lobby`, not `still there after PLAY`.
+The lobby id's byte layout is the PC's (INFERRED: same engine type); step 2 is what proves it.
+
+## What is not ported
+- The clipboard copy: a player in the headset cannot paste it anywhere, and Android refuses clipboard writes from an
+  app without window focus. The page's button says SHARE CODE and shows the code instead.
 
 Facts from reference trees: none used (EVR-Runtime's PC code, the game binary, lane F1's FOUND-F1.md 7e).

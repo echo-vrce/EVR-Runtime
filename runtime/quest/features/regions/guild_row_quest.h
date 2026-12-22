@@ -29,6 +29,9 @@ int InstallRow(void* libr15, std::uint64_t bias, const std::string& root);
 
 /// The Enable callback (features/cosmetics DEnable: canvas x0, SUIPrimitiveID w1, on w2): the `on` to hand the game.
 std::uint64_t FilterEnable(std::uint64_t canvas, std::uint64_t id, std::uint64_t on);
+/// Another feature's look at every Enable call, at any stage of this one (features/configswitch). Set once, at start.
+using EnableListenerFn = void (*)(std::uint64_t canvas, std::uint64_t id, std::uint64_t on);
+void SetEnableListener(EnableListenerFn fn);
 /// The LocLookup detour's logic, after the original returned (table x1, string id x2).
 void OnLookup(std::uint64_t table, std::uint64_t id);
 /// The frame pass (game.cpp, CR15Game::Update with x1 == 0): writes the row's texts when they are due.
@@ -41,9 +44,10 @@ std::string CodeForShownRegion();
 /// into the row and into the SHARE INVITE page's 4th row (guild_row.h kShareLabelElement / kShareValueElement on the
 /// picker canvas), because the game puts the AI row's stock texts back there. Any thread. Nothing in stage A.
 void NoteCreated();
-/// 0.10.6 regions.h SetCanvasText: CUICanvasInstance::SetText through the pointer InstallRow resolved (for the PC's
-/// CHANGE CONFIG, not ported yet). False for a null canvas or text, or before the setter is known. Game-loop thread.
+/// 0.10.6 regions.h SetCanvasText: CUICanvasInstance::SetText through the pointer InstallRow resolved (for
+/// features/configswitch). False for a null canvas or text, or before the setter is known. Game-loop thread.
 bool SetCanvasText(void* canvas, std::uint32_t id, const char* text);
+bool CanSetCanvasText();  // the setter is known
 
 /// Where a canvas instance's ASSET id lives on Quest (lane B13): `*(*(canvas + 0x08) + 0x38)`. +0x08 is the
 /// CUICanvasResource that CUICanvasInstance::Load stores (READ libr15 0x01a62960 `str x8, [x21, #0x8]`), +0x38 the

@@ -13,6 +13,7 @@
 // It takes another route first when (+0x8520 & 0xF) && [+0x8528], or when the id at +0x8530 is not all zero, so we
 // stage nothing then. All of it runs on the game-loop thread.
 #include "menu/invite.h"
+#include "menu/invite_texts.h"
 #include "menu/regions.h"
 
 #include <windows.h>
@@ -211,19 +212,7 @@ long long ExpirySeconds(const std::string& s) {
   return 0;
 }
 
-// The wizard's code fields: the "-----" text item of the INVITE CODE row (canvas 0a8654ced24a070b, on two actors)
-// and of the CURRENT INVITE CODE panel (canvas 49e9b1982a63fcd1); the EXPIRES line (canvas 7f603e5c8d5b4798).
-constexpr std::uint64_t kCodeItem = 0x35e290123dfa9c72;
-constexpr std::uint64_t kCodeActors[] = {0xa9bd0cb4e6f2004c, 0xe28a9b96434eeff4, 0xfab58d7fa959be3b};
-constexpr std::uint64_t kExpiresActor = 0x0ec8e16986ef88c8, kExpiresItem = 0xd38c12d22d3552eb;
-// The INVITE LINK button (98be8277516da28c, ui_mnu_button) and the page it opens (actor c3f9f167b2a06043, canvas
-// 8df8f57b922442b1). The stock page points at a dead graph.echo.games link; we make it the SHARE CODE page.
-constexpr std::uint64_t kLinkButton = 0x98be8277516da28c, kButtonText = 0xc8c33e482e7606a4;  // "text"
-constexpr std::uint64_t kLinkPage = 0xc3f9f167b2a06043;
-constexpr std::uint64_t kLinkTitle = 0xa8452de53657bd6e, kLinkBody = 0xf9a947a0638c030d, kLinkText = 0x3657cd7405999810,
-                        kLinkNote = 0xf9a947a0638c030e;
 constexpr std::uint64_t kCloseLink = evr::Symbol64("evt_close_link_clicked");
-
 
 // "2026-11-17T21:31:36Z" -> "11-17 22:31" in the player's local time; "" when it does not read.
 std::string LocalExpiry(const std::string& iso) {
@@ -255,18 +244,7 @@ void CopyToClipboard(const std::string& text) {
 
 void ShowCode() {
   const Result r = Last();
-  if (r.kind != Kind::Create) return;
-  const std::string code = r.ok ? r.code : "ERROR: " + r.error;
-  for (std::uint64_t actor : kCodeActors) evr::PostUiText(actor, kCodeItem, code);
-  if (!r.ok) return;
-  const std::string expires = LocalExpiry(r.expiresAt);
-  if (!expires.empty()) evr::PostUiText(kExpiresActor, kExpiresItem, "EXPIRES: " + expires);
-  evr::PostUiText(kLinkButton, kButtonText, "SHARE CODE");
-  evr::PostUiText(kLinkPage, kLinkTitle, "SHARE CODE");
-  evr::PostUiText(kLinkPage, kLinkBody, "Players pick JOIN VIA CODE on the main menu and type this code.");
-  evr::PostUiText(kLinkPage, kLinkText, r.code);
-  evr::PostUiText(kLinkPage, kLinkNote,
-                  expires.empty() ? "Copied to your clipboard." : "Copied to your clipboard. Expires " + expires + ".");
+  for (const PageText& t : CreateTexts(r, LocalExpiry(r.expiresAt), true)) evr::PostUiText(t.actor, t.item, t.text);
 }
 
 // After CLOSE on the share page the summary page comes back and writes <notset> again: write the code for a while.

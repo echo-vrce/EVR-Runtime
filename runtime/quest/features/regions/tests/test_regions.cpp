@@ -148,7 +148,7 @@ class Regions : public ::testing::Test {
     return r;
   };
   void SetUp() override {
-    char tmpl[] = "/tmp/evr_regions_XXXXXX";
+    char tmpl[] = "tmp/evr_regions_XXXXXX";
     root = mkdtemp(tmpl);
     rg::ResetForTests();
   }

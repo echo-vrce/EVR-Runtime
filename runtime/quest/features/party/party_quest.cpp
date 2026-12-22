@@ -19,7 +19,6 @@
 #include "features/party/party_pins.h"
 #include "features/social/social_quest.h"
 #include "log/log.h"
-#include "game/switches.h"
 #include "module/module.h"
 #include "party/party_rules.h"
 #include "social/social.h"
@@ -29,8 +28,6 @@ namespace {
 
 using ull = unsigned long long;
 namespace P = evr::quest::party::pins;
-
-constexpr const char* kSwitchFile = "evr-on-party";
 
 std::atomic<bool> g_active{false};
 std::uint64_t g_bias = 0, g_textLo = 0, g_textHi = 0;
@@ -233,7 +230,7 @@ std::uint64_t SelfId() { return evr::quest::social::AccountId(); }
 bool ResolvePins(std::uint64_t bias) {
     void* h = dlopen("libr15.so", RTLD_NOW | RTLD_NOLOAD);
     if (!h) {
-        log::Log("party: no handle on libr15; stage B unavailable");
+        log::Log("party: no handle on libr15; parties off");
         return false;
     }
     for (int i = 0; i < P::kPartyPinCount; ++i) {
@@ -242,7 +239,7 @@ bool ResolvePins(std::uint64_t bias) {
         std::uint32_t w = 0;
         if (!p || reinterpret_cast<std::uint64_t>(p) != bias + pin.vaddr || !SafeRead(bias + pin.vaddr, &w, 4) ||
             w != pin.first) {
-            log::Log("party pin %s %s (want libr15+0x%llx): stage B unavailable", pin.label,
+            log::Log("party pin %s %s (want libr15+0x%llx): parties off", pin.label,
                      !p ? "NOT FOUND" : w != pin.first ? "first word differs" : "at another address",
                      static_cast<ull>(pin.vaddr));
             return false;
@@ -251,13 +248,13 @@ bool ResolvePins(std::uint64_t bias) {
     }
     void* vt = dlsym(h, P::kClientDataVtable);
     if (!vt || reinterpret_cast<std::uint64_t>(vt) != bias + P::kClientDataVtableVaddr) {
-        log::Log("party: SClientData vtable not where expected: stage B unavailable");
+        log::Log("party: SClientData vtable not where expected: parties off");
         return false;
     }
     std::uint64_t slot = 0;
     if (!SafeRead(bias + P::kClientDataVtableVaddr + 0x10 + 8 * P::kSendSlot, &slot, 8) ||
         slot != reinterpret_cast<std::uint64_t>(g_fn[P::kClientSend])) {
-        log::Log("party: SClientData vtable slot %zu is not Send: stage B unavailable", P::kSendSlot);
+        log::Log("party: SClientData vtable slot %zu is not Send: parties off", P::kSendSlot);
         return false;
     }
     return true;
@@ -299,20 +296,14 @@ InstallResult Install(const std::string& root, std::uint64_t libr15Bias, std::ui
     g_textLo = textLo;
     g_textHi = textHi;
     out.pins = ResolvePins(libr15Bias);
-    out.stageB = evr::quest::switches::Decide(root, "party").stageB;  // default A (game/switches.h)
     out.account = evr::quest::social::AccountId() != 0;
-    log::Log("party stage A: observers through game.cpp's Social and TcpRaise detours; pins %s",
+    log::Log("party: observers through game.cpp's Social and TcpRaise detours; pins %s",
              out.pins ? "ok 4/4" : "missing");
     g_obsOn = !FileExists(root + "/" + kObsOffFile);
     log::Log("party stock-social observers %s", g_obsOn.load() ? "on (vptr, callbacks, platform/room/count/host)"
                                                                 : "off (evr-nohook-partyobs present)");
-    if (!out.stageB) {
-        log::Log("party stage B off (no %s): nothing handed to the game, nothing sent", kSwitchFile);
-        return out;
-    }
-    if (!out.pins || !out.account) {
-        log::Log("party stage B: %s present but %s: nothing handed to the game, nothing sent", kSwitchFile,
-                 !out.pins ? "pins missing" : "no account id (social folder)");
+    if (!out.pins) {
+        log::Log("party off: the game's functions are not where expected; nothing handed to the game, nothing sent");
         return out;
     }
     GameOps ops;
@@ -326,7 +317,8 @@ InstallResult Install(const std::string& root, std::uint64_t libr15Bias, std::ui
     std::thread(Worker).detach();
     out.active = true;
     g_active = true;
-    log::Log("party stage B on: social object ready, up to %zu members", evr_party::kMaxMembers);
+    log::Log("party on: social object ready, up to %zu members, account id %s", evr_party::kMaxMembers,
+             out.account ? "known" : "not known yet (read again at each use)");
     return out;
 }
 

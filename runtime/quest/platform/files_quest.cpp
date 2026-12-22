@@ -1,4 +1,5 @@
 // Files, folders and the log for Android: CONTRACT.md § Files, § Paths, § Log.
+#include <algorithm>
 #include <cerrno>
 #include <cstdarg>
 #include <cstdio>
@@ -16,6 +17,7 @@
 #include <android/log.h>
 #endif
 
+#include "log/tap.h"
 #include "platform/platform.h"
 
 namespace evr {
@@ -37,6 +39,34 @@ bool WriteAll(int fd, const char* p, std::size_t n) {
     n -= static_cast<std::size_t>(w);
   }
   return true;
+}
+
+// The open log file. It stays open (opening it for every line cost the game thread two file-system calls a line) and is
+// opened again when the folder changed or the file was deleted. Past kLogMax the old file moves to evr-runtime.1.log,
+// but only at the first line of a process: the crash handler keeps its own descriptor on the file afterwards.
+constexpr off_t kLogMax = 8 * 1024 * 1024;
+int g_logFd = -1;        // under g_logMutex, as are the next two
+std::string g_logPath;
+bool g_logFull = false;
+
+int LogFile(const std::string& path) {
+  struct stat st {};
+  if (g_logFd >= 0 && path == g_logPath && ::fstat(g_logFd, &st) == 0 && st.st_nlink > 0) {
+    if (st.st_size < 4 * kLogMax) return g_logFd;
+    if (!g_logFull) {
+      static const char kFull[] = "(this log is full: later lines go to the Android log only)\n";
+      WriteAll(g_logFd, kFull, sizeof(kFull) - 1);
+    }
+    g_logFull = true;
+    return -1;
+  }
+  if (g_logFd >= 0) ::close(g_logFd);
+  if (path != g_logPath && ::stat(path.c_str(), &st) == 0 && st.st_size > kLogMax)
+    ::rename(path.c_str(), (path.substr(0, path.size() - 4) + ".1.log").c_str());
+  g_logFd = ::open(path.c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
+  g_logPath = path;
+  g_logFull = false;
+  return g_logFd;
 }
 }  // namespace
 
@@ -122,18 +152,19 @@ void Log(LogLevel level, const char* format, ...) {
 #else
   std::fprintf(stderr, "EVR %s %s\n", tag, line);
 #endif
+  if (const auto tap = quest::log::g_tap.load(std::memory_order_acquire)) tap(tag, line);
   const std::string dir = DataDir();
   if (dir.empty()) return;
   timeval tv {};
   ::gettimeofday(&tv, nullptr);
   tm t {};
   ::localtime_r(&tv.tv_sec, &t);
+  char out[2200];
+  const int n = std::snprintf(out, sizeof(out), "%02d:%02d:%02d.%03d %s %s\n", t.tm_hour, t.tm_min, t.tm_sec,
+                              static_cast<int>(tv.tv_usec / 1000), tag, line);
   std::lock_guard<std::mutex> lock(g_logMutex);
-  if (FILE* f = std::fopen((dir + "/evr-runtime.log").c_str(), "ab")) {
-    std::fprintf(f, "%02d:%02d:%02d.%03d %s %s\n", t.tm_hour, t.tm_min, t.tm_sec, static_cast<int>(tv.tv_usec / 1000),
-                 tag, line);
-    std::fclose(f);
-  }
+  const int fd = LogFile(dir + "/evr-runtime.log");
+  if (fd >= 0 && n > 0) WriteAll(fd, out, std::min(static_cast<std::size_t>(n), sizeof(out) - 1));
 }
 
 }  // namespace evr

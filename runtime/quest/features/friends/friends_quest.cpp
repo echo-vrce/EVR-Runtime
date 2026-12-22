@@ -57,6 +57,7 @@ using Fn = Ret (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, u
 #define EVR_F_PASS a0, a1, a2, a3, a4, a5, a6, a7
 
 void* volatile g_orig[P::kFriendsPinCount] = {};
+bool (*g_havePoster)() = nullptr;
 std::atomic<uint64_t> g_calls[P::kFriendsPinCount];
 
 inline Ret Orig(int id, EVR_F_ARGS) {
@@ -85,8 +86,12 @@ Ret DDynLoadInit(EVR_F_ARGS) {
 // LoadAndApplyTexture(this, CSymbol64 texture): the PC's SetTexture.
 Ret DDynLoadApply(EVR_F_ARGS) {
     const uint64_t n = ++g_calls[P::kLoadAndApplyTexture];
+    const uint64_t prim = Word(a0 + P::kBehaviourPrimitive);
+    if (a1 == P::kNewsTexture && prim != ~0ULL && P::TextureFor(Word(prim), a1, g_havePoster != nullptr && g_havePoster()) != a1) {
+        a1 = P::kLobbyPoster;
+        log::Log("friends: the lobby's news board shows evr_lobby_poster");
+    }
     if (n <= 64 || n % 500 == 0) {
-        const uint64_t prim = Word(a0 + P::kBehaviourPrimitive);
         log::Log("friends DynLoadApply #%llu behaviour=0x%llx texture=0x%016llx prim.word0=0x%016llx custom=0x%llx",
                  static_cast<ull>(n), static_cast<ull>(a0), static_cast<ull>(a1),
                  static_cast<ull>(prim == ~0ULL ? ~0ULL : Word(prim)),
@@ -191,6 +196,8 @@ void Worker() {
 }
 
 }  // namespace
+
+void SetPosterSource(bool (*has)()) { g_havePoster = has; }
 
 InstallResult Install(const std::string& root, uint64_t libr15Bias) {
     InstallResult out;

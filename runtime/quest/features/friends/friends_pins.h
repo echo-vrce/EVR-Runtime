@@ -67,6 +67,19 @@ constexpr Confidence kConfidence[kFriendsPinCount] = {kNameSignature, kNameSigna
 // Offsets inside a CR15DynLoadTextureBehavior (MEASURED in the two entries above).
 constexpr uint64_t kBehaviourCanvas = 0x48;         // CUICanvasInstance*
 constexpr uint64_t kBehaviourPrimitive = 0x50;      // SUI2Primitive* (PC: the element record, name in its first word)
+// The lobby's news board. The server names the menu's UPDATE picture for it, except to clients it knows as EVR-Runtime.
+constexpr uint64_t kNewsBoard = 0xe32dc7d3d48e43b5;    // the board's element (the UPDATE card's is 0x82eea8bd15a151b9)
+constexpr uint64_t kNewsTexture = 0x4bc2590a55dc5b9e;  // ui_mnu_news_latest
+constexpr uint64_t kLobbyPoster = 0x85c8a8ec5d6c774a;  // evr_lobby_poster
+/// The texture an element is to load.
+constexpr uint64_t TextureFor(uint64_t element, uint64_t texture, bool havePoster) {
+    return havePoster && element == kNewsBoard && texture == kNewsTexture ? kLobbyPoster : texture;
+}
+static_assert(TextureFor(kNewsBoard, kNewsTexture, true) == kLobbyPoster);
+static_assert(TextureFor(kNewsBoard, kNewsTexture, false) == kNewsTexture);
+static_assert(TextureFor(0x82eea8bd15a151b9, kNewsTexture, true) == kNewsTexture);  // the menu keeps its card
+static_assert(TextureFor(kNewsBoard, 1, true) == 1);                                // a guild's own poster stays
+
 constexpr uint64_t kBehaviourCustomization = 0x60;  // non-zero once initialised
 constexpr uint64_t kBehaviourTexture = 0x68;        // the current texture name
 

@@ -1,118 +1,83 @@
-# EVR-Runtime on Quest: build, pack, install, check, way back
+# EVR-Runtime on Quest
 
-What this folder does: builds the Quest loader `libevr_loader.so` (crate `crates/evr-loader-quest`) and a stub
-runtime `evr-runtime.so` (`quest/stub/`, a placeholder until the real runtime in `runtime/quest/` replaces it), puts
-the loader into an existing signed build of the app, and installs it on a Quest over adb.
+How a player gets it: the installer app takes the player's own store APK, patches it on the headset with
+`evr-runtime-quest.zip` (the kit made here), signs it and installs it. After that the runtime updates itself from the
+UPDATES menu in the game. Nothing of Echo VR is in this repository, in the kit or in a release.
 
-All commands run on the build machine (Linux with Docker, adb, `zipalign`, `apksigner`), from the repo root.
-Where the user is not in the docker group, prefix the scripts with `DOCKER="sudo docker"`.
+| Folder | What |
+|---|---|
+| `build.sh` | builds every library of the kit, no Docker |
+| `kit/` | `make_table.py` (byte table), `make_kit.py` (the zip), `check_kit.py` (kit against an APK), `release.sh`, `guard.py`, `check_release.py` (CI) |
+| `vrapi/` | our `libvrapi.so` (`stage.c`) and the VrApi-on-OpenXR library behind it (`shim/`, MIT) |
+| `checkelf.py` | page alignment of a built library |
+| `../runtime/quest/` | the runtime itself; `../crates/evr-loader-quest` the loader; `../runtime/quest/ovrplatform` the stand-in for Meta's platform library |
 
-## 1. Toolchain image (once)
+## How it gets into the game
 
-```sh
-bash quest/docker/fetch-ndk.sh                 # NDK r27c zip next to the Dockerfile, sha256-checked
-docker build -t evrq-ndk quest/docker          # Rust 1.88 + aarch64-linux-android + cargo-ndk 3.5.4, NDK, cmake, ninja, patchelf
-```
+The game loads `libvrapi.so`. Ours needs `libevr_loader.so`, so the loader starts before the game's `libr15.so` is there.
 
-## 2. Build
+- **Loader**: takes the installed version in `<EVR folder>/versions/<v>/` if there is a good one, else the runtime from the APK
+  (`libevr_runtime.so`). A version that does not reach the game twice is left again. It checks every file against the signed manifest.
+- **`libvrapi.so`** never changes. It passes every VrApi call on: to the `libvrapi.so` of a content pack in use (EchoCombat's)
+  when there is one, else to `libevr_vrapi.so`, the OpenXR one.
+- **EVR folder**: `/sdcard/Android/media/<package>/files/EVR`. Files there win over the APK. Uninstalling the game deletes it.
 
-```sh
-bash quest/build.sh      # -> target/quest/libevr_loader.so, evr-runtime.so, evr-runtime.stripped.so (arm64-v8a)
-```
+## Build
 
-`evr-runtime.so` is the real runtime from `runtime/quest` (CMake, tests off; see `runtime/quest/README.md`), with the
-platform layer (`runtime/quest/platform`) and the features (`runtime/quest/features/cosmetics`, `.../wording`)
-linked in; `build.sh` builds its Rust HTTP library (`crates/evr-http-quest`) first, and writes both the runtime with
-symbols (`evr-runtime.so`, for reading crash frames) and `evr-runtime.stripped.so`: PUSH THE STRIPPED ONE as
-`<EVR folder>/evr-runtime.so` (the loader copies the file on every start). Measured 2026-12-20T00:0xZ (lane B6):
-rc=0, 9,499,376 bytes unstripped (md5 3058cc20), 2,434,600 stripped (md5 5077f3aa).
-Switch files in the EVR folder (each read once at start, no rebuild): `evr-disable`, `evr-nohook-<label>`,
-`evr-selftest-http` (one HTTPS GET of example.com, logged; without the file no request is made), per feature
-`evr-on-<feature>` (stage B) and `evr-off-<feature>` (the feature off). The C stub
-in `quest/stub/` is no longer built; it stays as the smallest possible runtime for testing the loader alone.
-The runtime is NOT inside the APK: installing a new runtime is one `adb push` (section 4), no repack, no reinstall.
+Needs Rust with the `aarch64-linux-android` target, cargo-ndk 4.1.2, NDK 30.0.16248370, CMake, Ninja, Python 3, git. Linux or Git Bash.
 
-Kill switch (no reinstall): `adb shell touch /sdcard/Android/media/com.readyatdawn.afk/files/EVR/evr-disable` makes
-the runtime log `[EVR] disabled by file` and install nothing; `adb shell rm` that file to turn it back on. One hook
-alone: a file `evr-nohook-<label>` in the same folder (labels in `runtime/quest/game/pins.h`).
+    ANDROID_NDK_HOME=<ndk> quest/build.sh                       # -> target/quest/lib/*.so, target/quest/symbols/
+    EVR_RELEASE_BUILD=1 EVR_QUEST_HTTP_KEY=... quest/build.sh   # as players get it
 
-The update feed check (network) is OFF by default. Turn it on with `CARGO_FEATURES=net-update bash quest/build.sh`
-(it enables the loader's worker thread that checks the signed feed; the feed URL and channel come from
-`<root>/config.json` keys `feed` / `channel`, see `crates/evr-loader-quest/src/lib.rs`).
+A local build also loads an unsigned `<EVR folder>/evr-runtime.so` (adb push), a release build never does.
+`EVR_QUEST_HTTP_KEY` is the community server's HTTP key for the sign-in code. It is never in git.
 
-## 3. Pack and sign
+## Kit
 
-```sh
-bash quest/pack.sh [in.apk] [out.apk]
-#   default in : ~/evrq/out/online-n1.apk   (only read, never changed)
-#   default out: target/quest/evr-quest.apk
-#   KS / KS_PASS env: keystore and its pass file (default ~/evrq/keys/echovrce-quest.{jks,pass})
-```
+    python -I quest/kit/make_table.py --base <store.apk> --reference <working test build.apk> --out table.json
+    python    quest/kit/make_kit.py   --libs target/quest/lib --table table.json --version <v> --channel beta --out <folder>
+    python -I quest/kit/check_kit.py  <folder>/evr-runtime-quest.zip <store.apk>
 
-How the loader gets into the process: `pack.sh` adds `lib/arm64-v8a/libevr_loader.so` to the APK and one DT_NEEDED
-entry `libevr_loader.so` to `libopenxr_loader.so` (with patchelf, then `quest/checkelf.py` checks the PT_LOAD
-alignment). The app's Java code loads `libvrapi.so`, which needs `libopenxr_loader.so`, which now needs the loader: so
-the loader's ELF constructor runs before `libr15.so` is loaded. `libopenxr_loader.so` is not pinned by anything
-(Ducky's `libvrapi.so` pins only `libr15.so`'s md5), so `libr15.so` and `libvrapi.so` stay byte-identical.
-The APK is then zipaligned (`-p`, page-aligned .so) and signed with `apksigner --ks-pass file:` (the same key as the
-installed build, so it updates in place).
+The byte table says which bytes of the game's libraries change (offset, old, new). It is made from Echo's files and from other
+people's patches, so it is NOT in git. The base for players is the original store APK, version 4987566, on the CDN as
+`quest/base/echostore.apk` (sha256 `21c7dc914dba2fa44f8daf019aedffa4a17e14186283ef05805217fc80d30eaf`). A table fits one APK; every base ends in the same `libr15.so`, which the runtime knows
+by its md5 (`runtime/quest/game/libr15_builds.h`). `patch.json` in the kit lists libraries to add and to replace with their
+sha256, the byte changes with the hashes before and after, and the permissions to add.
 
-## 4. Install, check, stop
+## Release
 
-```sh
-# adb on the build machine; the headset must show as "device" in `adb devices`.
-adb push target/quest/evr-quest.apk /data/local/tmp/evr-quest.apk     # push, then install: a streamed install hangs if the headset sleeps
-adb shell pm install -r /data/local/tmp/evr-quest.apk && adb shell rm /data/local/tmp/evr-quest.apk
-adb shell mkdir -p /sdcard/Android/media/com.readyatdawn.afk/files/EVR
-adb push target/quest/evr-runtime.stripped.so /sdcard/Android/media/com.readyatdawn.afk/files/EVR/evr-runtime.so
-# nobody wearing it: wake, fake the proximity sensor, dismiss the (non-secure) lock screen
-adb shell input keyevent KEYCODE_WAKEUP
-adb shell am broadcast -a com.oculus.vrpowermanager.prox_close
-adb shell wm dismiss-keyguard
-adb shell am start -n com.readyatdawn.afk/com.oculus.gles3jni.MainActivity
-adb logcat -d -s EVR:V                                            # only our tag
-adb shell am force-stop com.readyatdawn.afk                       # every launch signs the owner in: keep it short
-adb shell am broadcast -a com.oculus.vrpowermanager.automation_disable   # restore the proximity sensor
-```
+`.github/workflows/release.yml`, for both channels. **Every release is for PC and Quest together, with the one number of
+`Cargo.toml`.** A change for PC only still builds the Quest part again: its loader carries the new number, so every headset is
+offered the update and shows the same version as a PC (files that did not change are not downloaded again). If one half fails, is
+missing or has another number, nothing is published for either. These must be set in the GitHub repository (as repository
+secrets: the Quest job runs outside the `release`/`beta` environments):
 
-Expected log (measured 2026-12-20T04:12Z on a Quest 3, app com.readyatdawn.afk):
+| Setting | What |
+|---|---|
+| secret `EVR_QUEST_HTTP_KEY` | the community server's HTTP key: without it a new player could not sign in by code |
+| secret `QUEST_BYTE_TABLE` | the text of `table.json` made from the original store APK (about 17 KB, the limit is 48) |
+| secret `EVR_SIGNING_KEY` | as before, on the two environments; must be the key pinned as `RELEASE` in `keys/pinned.txt` |
 
-```
-[EVR] loader: loader start v0.10.3 pid <pid> pkg=com.readyatdawn.afk root=/sdcard/Android/media/com.readyatdawn.afk/files/EVR net-update=false
-[EVR] loader: copied .../files/EVR/evr-runtime.so -> /data/data/com.readyatdawn.afk/files/evr/evr-runtime.so (9992 bytes)
-[EVR] runtime 0.10.3-stub started pkg=com.readyatdawn.afk libr15 base=0x7382a0d000 size=58533176 md5=2b58d424ad2be76fb2cc1b9a50004a77
-```
+The first job step names a missing secret before anything is built. `kit/release.sh` puts the Quest part together, `guard.py`
+refuses any file that is not our own build, and `check_release.py` looks at everything that would be uploaded: both platforms in
+one signed manifest, one number everywhere (manifest, loader, kit), every file as listed, the players' key pinned and the
+developers' not. `python -I quest/kit/test_release.py` tests all of that on made-up files. The publish steps were run on a PC with
+a throwaway key and a stand-in for GitHub (beta, stable, with and without update art); the workflow itself has not run on GitHub.
 
-With the real runtime (measured 2026-12-20T04:25Z, lane B3), after the two loader lines:
+## Tests
 
-```
-[EVR] runtime dev (build 0.10.3) started pkg=com.readyatdawn.afk root=/sdcard/Android/media/com.readyatdawn.afk/files/EVR
-[EVR] hook self-check ok (hooked=1013 (want 1013) original=13 (want 13) after=13 (want 13) detour_runs=1 near)
-[EVR] loader: runtime /data/data/com.readyatdawn.afk/files/evr/evr-runtime.so start -> 0
-[EVR] libr15 base=0x737b029000 size=58533176 md5=2b58d424ad2be76fb2cc1b9a50004a77 build-id=b243509c08ce677aeb95fa348016949b3fc45230 path=/data/app/...
-[EVR] symbols 9/9
-[EVR] hook AddPackage ok at libr15+0x2543238 (near)        ... one line per hook
-[EVR] hooks 9/9 installed
-[EVR] frame 1 (CR15Game::Update arg=0)                     ... then AddPackage / event / actor / text lines
-```
+    bash quest/vrapi/test_stage.sh              # libvrapi.so on a device or emulator (variables: see the script)
+    bash runtime/quest/tests/run_device.sh      # every feature test on a device or emulator
 
-With the platform layer and stage 3 (measured 2026-12-20T04:50Z, lane B5), the runtime's first line is
-`[EVR] platform ok data=/data/data/com.readyatdawn.afk/files/evr/data write-test ok`, then as above with
-`symbols 13/13`, `friends pins 5/5 ok; ...`, `hooks 13/13 installed`, `io #1..#20`, `rate s=1..20 ...`.
+An Android emulator with ARM translation runs the real patched game up to the first VrApi call: the loader starts, `libr15.so` is
+recognised and all hooks go in. It has no OpenXR, so pictures, menus and matches need a headset.
 
-The main log buffer is 256 KiB and rotates within a minute: capture `adb logcat -v time -s EVR:V` in the background
-from BEFORE the launch (never the raw log: it carries the owner's password).
+## On a headset
 
-The loader looks for the runtime at `<root>/versions/<installed>/evr-runtime.so` (from `state.json`), else at
-`<root>/evr-runtime.so` (an adb drop), copies it into the app's private files dir (inferred, not tested: shared storage
-is mounted without exec, so the linker should not map a library from it) and dlopens it there. No runtime, a failed copy, a failed dlopen: logged, and the game goes on.
+Log: `adb logcat -v time -s EVR:V`, started before the game. Never save the unfiltered log: it can hold a password.
+Switches are empty files in the EVR folder: `evr-disable` turns the whole runtime off; the others are in `runtime/quest/README.md`.
 
-## 5. Way back
+## Older files
 
-```sh
-adb push ~/evrq/out/online-n1.apk /data/local/tmp/o.apk && adb shell pm install -r /data/local/tmp/o.apk && adb shell rm /data/local/tmp/o.apk
-adb shell md5sum "$(adb shell pm path com.readyatdawn.afk | sed s/package://)"   # bd2e9332... = online-n1.apk
-```
-
-Measured once (2026-12-20T04:2xZ): after that reinstall the installed base.apk md5 was bd2e9332 and the game ran.
-The stub left in `files/EVR` is harmless to that build (nothing loads it).
+`pack.sh`, `repack.py`, `docker/` and `stub/` are from before the kit: they put the loader into an existing patched build
+(`com.readyatdawn.afk`). Nothing here uses them any more, except that the older container tests still use the image.

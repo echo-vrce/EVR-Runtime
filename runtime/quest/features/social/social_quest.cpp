@@ -122,10 +122,21 @@ std::string GameToken(State& s) {
     return ParseTokenFile(std::string(buf, n));
 }
 
+std::atomic<int> g_gameThread{0};
+
 std::string DefaultReader(const std::string& path) { return evr::ReadFile(path); }
 std::string (*g_reader)(const std::string&) = &DefaultReader;  // tests count the game config's reads through this
+std::string (*g_sessionToken)() = nullptr;    // features/login; set once before any reader
+std::uint64_t (*g_sessionAccount)() = nullptr;
 
 }  // namespace
+
+void GameThread() { g_gameThread.store(gettid(), std::memory_order_relaxed); }
+
+void SetSessionSource(std::string (*token)(), std::uint64_t (*account)()) {
+    g_sessionToken = token;
+    g_sessionAccount = account;
+}
 
 void SetFileReaderForTest(std::string (*reader)(const std::string&)) { g_reader = reader ? reader : &DefaultReader; }
 
@@ -201,7 +212,8 @@ InstallResult Install(const std::string& root, std::uint64_t libr15Bias, const s
     return out;
 }
 
-std::string Token() {
+namespace {
+std::string TokenFrom(bool mayWait) {
     State& s = S();
     std::string fileToken, base, id, pw;
     const char* exchange = nullptr;
@@ -230,6 +242,7 @@ std::string Token() {
     if (exchange != nullptr) {
         TokenEvent ev;
         long status = 0;
+        if (!mayWait) return s.cache.Ready(NowMs());
         const std::string t = s.cache.Get(NowMs(), base, id, pw, PostJson, &ev, &status);
         {
             std::lock_guard<std::mutex> lock(s.mutex);
@@ -239,6 +252,13 @@ std::string Token() {
         }
         if (!t.empty()) {
             said(2, exchange, t.size());
+            return t;
+        }
+    }
+    if (exchange == nullptr && g_sessionToken != nullptr) {
+        const std::string t = g_sessionToken();
+        if (!t.empty()) {
+            said(4, "the player's web session", t.size());
             return t;
         }
     }
@@ -261,6 +281,10 @@ std::string Token() {
     }
     return "";
 }
+}  // namespace
+
+std::string Token() { return TokenFrom(g_gameThread.load(std::memory_order_relaxed) != gettid()); }
+std::string TokenNow() { return TokenFrom(false); }
 
 std::string ServiceBase() {
     std::lock_guard<std::mutex> lock(S().mutex);
@@ -268,8 +292,12 @@ std::string ServiceBase() {
 }
 
 std::uint64_t AccountId() {
-    std::lock_guard<std::mutex> lock(S().mutex);
-    return S().stageB ? S().account : 0;
+    {
+        std::lock_guard<std::mutex> lock(S().mutex);
+        if (!S().stageB) return 0;
+        if (S().account != 0) return S().account;
+    }
+    return g_sessionAccount != nullptr ? g_sessionAccount() : 0;
 }
 
 }  // namespace evr::quest::social

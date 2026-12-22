@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub mod channel;
+pub mod loose;
 pub mod session;
 pub use session::{Phase, Session, Status};
 
@@ -78,6 +79,8 @@ pub enum Decision {
 
 pub struct Updater {
     pub cfg: Config,
+    /// The version built into the app itself (Quest: the APK's baseline). Nothing up to it is offered or loaded. PC: none.
+    pub baseline: Option<Version>,
 }
 
 fn now() -> u64 {
@@ -85,20 +88,40 @@ fn now() -> u64 {
 }
 
 fn get(url: &str) -> Result<Vec<u8>, Error> {
+    fetch(url, 512 << 20, 30, &mut |_| {})
+}
+
+/// `secs` is for the whole request. `progress(bytes so far)`.
+fn fetch(url: &str, max: u64, secs: u64, progress: &mut dyn FnMut(u64)) -> Result<Vec<u8>, Error> {
     let r = ureq::get(url)
         .set("User-Agent", "evr-runtime")
-        .timeout(std::time::Duration::from_secs(30))
+        .timeout(std::time::Duration::from_secs(secs))
         .call()
         .map_err(|e| Error::Net(e.to_string()))?;
-    let mut buf = Vec::new();
-    std::io::Read::read_to_end(&mut r.into_reader().take(512 << 20), &mut buf)?;
-    Ok(buf)
+    let mut from = r.into_reader().take(max);
+    let (mut buf, mut part) = (Vec::new(), vec![0u8; 64 << 10]);
+    loop {
+        match from.read(&mut part) {
+            Ok(0) => return Ok(buf),
+            Ok(n) => {
+                buf.extend_from_slice(&part[..n]);
+                progress(buf.len() as u64);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(Error::Net(e.to_string())),
+        }
+    }
 }
 use std::io::Read as _;
 
 impl Updater {
     pub fn new(cfg: Config) -> Self {
-        Self { cfg }
+        Self { cfg, baseline: None }
+    }
+
+    pub fn with_baseline(mut self, v: Option<Version>) -> Self {
+        self.baseline = v;
+        self
     }
 
     fn state_path(&self) -> PathBuf {
@@ -139,7 +162,7 @@ impl Updater {
         let (manifest, build) = m::verify(&envelope, &p)?;
         let st = self.state();
         let v = manifest.version;
-        let have = st.pending.or(st.installed);
+        let have = st.pending.or(st.installed).max(self.baseline);
         if have.is_some_and(|h| v <= h) || st.bad.contains(&v) {
             return Ok(Decision::UpToDate);
         }
@@ -154,8 +177,24 @@ impl Updater {
     }
 
     /// Download every file, verify, and move the tree into `versions/`. `progress(done, total)` in bytes.
-    pub fn stage(&self, o: &Offer, mut progress: impl FnMut(u64, u64)) -> Result<PathBuf, Error> {
-        self.stage_with(o, &mut progress, |f| get(&f.url))
+    pub fn stage(&self, o: &Offer, progress: impl FnMut(u64, u64)) -> Result<PathBuf, Error> {
+        let progress = std::cell::RefCell::new(progress);
+        let done = std::cell::Cell::new(0);
+        let total = o.build.files.iter().chain(&o.manifest.changelog.images).map(|f| f.size).sum();
+        self.stage_with(
+            o,
+            &mut |d, t| {
+                done.set(d);
+                (progress.borrow_mut())(d, t)
+            },
+            |f| {
+                // One byte more than listed is enough to see that it is the wrong file. At least 30 s, and no less
+                // than 50 kB/s would need: a headset's Wi-Fi can be slow.
+                fetch(&f.url, f.size + 1, 30 + f.size / 50_000, &mut |n| {
+                    (progress.borrow_mut())(done.get() + n.min(f.size), total)
+                })
+            },
+        )
     }
 
     pub fn stage_with(

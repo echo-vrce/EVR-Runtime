@@ -12,7 +12,7 @@ used. No dependency beyond the NDK (or a plain AArch64 compiler for the tests). 
 | `hook/import_hook.*` | `HookImport(module, symbol, replacement, &original)` / `UnhookImport`: rewrites the module's GOT slots (`.rela.plt` JUMP_SLOT, `.rela.dyn` GLOB_DAT/ABS64). |
 | `module/module.*` | `Find` (base, size, path, executable segments), `Scan`/`ScanUnique` (masked pattern; `ScanUnique` fails on more than one match and says how many), `Identify` (md5 of the file, GNU build id). |
 | `log/log.*` | `Log(fmt, ...)`: Android log, tag `EVR`, every line starting `[EVR] `; stderr elsewhere (and on Android too when `EVR_LOG_STDERR` is set). |
-| `runtime_quest.cpp`, `selfcheck.S` | `evr-runtime.so`, exporting only `EvrRuntimeStart(const char* version)` (the loader's signature, `crates/evr-loader-quest/src/lib.rs:152`). |
+| `runtime_quest.cpp`, `selfcheck.S` | `evr-runtime.so`, exporting `EvrRuntimeStart(const char* version)` and `EvrRuntimeVrapiReady()` (called by the loader's signature, `crates/evr-loader-quest/src/lib.rs:152`). |
 | `game/pins.h` | THE pins table: the known libr15 identity (md5, build id) and each hooked function's mangled name + `.dynsym` vaddr + size. |
 | `game/game.*` | The game thread: wait for libr15, identity check, resolve the pins with `dlsym` (cross-checked against the vaddr), install the pass-through hooks. |
 | `CMakeLists.txt` | `evr-runtime.so` + the test programs. |
@@ -80,7 +80,7 @@ SetText, SetItemRarity, SetRarity and SetColor itself; they moved to the feature
 ### Switch files (the EVR folder; `game/switches.h`, since 2026-12-21)
 The runtime logs it once at start: `features stage B: <name> (default|on-file), ...; stage A: <name> (off-file|look-file|no on-file), ...`. Off beats look beats on. `evr-disable` still turns the whole runtime off first.
 
-| feature | default | back to stage A (`evr-look-<name>` for each of the nine, and) | turn on | note |
+| feature | default | back to stage A (`evr-look-<name>` for each default-B one, and) | turn on | note |
 |---|---|---|---|---|
 | resources | B (level 2, serve) | `evr-off-resources` (off entirely, as before) | `evr-on-resources` (no change) | `evr-observe-resources` = level 1 instead |
 | createjoin | B | `evr-off-createjoin` (off entirely, as before) | `evr-on-createjoin` (no change) | |
@@ -91,17 +91,28 @@ The runtime logs it once at start: `features stage B: <name> (default|on-file), 
 | social | B | `evr-off-social` (stage A, new) | `evr-on-social` (no change) | sends: token exchange |
 | friends | B | `evr-off-friends` (stage A, new) | `evr-on-friends` (no change) | sends: roster |
 | regions | B | `evr-off-regions` (off entirely, as before) | `evr-on-regions` (no change) | sends: Atlas |
-| invite | A | - | `evr-on-invite` | unchanged |
-| party | A | - | `evr-on-party` | unchanged |
-| cdn | A | - | `evr-on-cdn` | unchanged |
+| login | B | `evr-off-login` (off entirely) | `evr-on-login` (no change) | sends: device code, token renewal |
+| party | always on | - | - | no switch, as on PC |
+| scripts, uitext | always on | - | - | scripts from outside the APK; text into menus |
+| invite | A | - | `evr-on-invite` | sends: Atlas |
+| cdn | A | - | `evr-on-cdn` | downloads: posters, cosmetics, content packs |
+| combat | A | - | `evr-on-combat` | needs cdn |
+| maps | A | - | `evr-on-maps` | the Christmas lobby; needs cdn |
+| station | A | - | `evr-on-station` | `evr-observe-station` = look only |
 | packages | A | - | `evr-on-packages` | the AddPackage hook: kills the Christmas lobby |
 | veilnet | A | - | `evr-observe-veilnet` | look only; `evr-on-veilnet` decides nothing today |
+| profiler | A | - | `evr-on-profiler` | names the cause of every slow frame, files in `EVR/profiler` (`features/profiler`) |
+| pipelines | A | - | `evr-on-pipelines` | keeps the compiled shader pipelines for the next start |
+| nullbuffers | A | - | `evr-on-nullbuffers` | zeros in the buffer slots a draw leaves empty (GPU page faults) |
+| fullview | A | - | `evr-on-fullview` | models that vanish in view: the culling view holds both eyes |
+| sharpmenu | A | - | `evr-on-sharpmenu` | the headset sharpens the menu's image |
+| settingspage | A | - | `evr-on-settingspage` | the page EVR-Runtime in the settings menu |
 
 Test switches (`evr-test-*`, `evr-nohook-<label>`, `evr-selftest-http`, `evr-off-crashlog`, `evr-off-guard`) are not in the table and keep their meaning. Tools: `tools/season_check.sh` clears every switch file before its launch, so with no argument it now measures the DEFAULT (the nine at stage B); `stageA` as its second argument lays the nine `evr-look-` files (every feature at stage A, the old no-file folder). `tools/worn_check.sh` reads the recorder only and touches no switch file.
 
 ## Build
 
-Android (the `evrq-ndk` image on the build machine, NDK r27c):
+Everything for the kit, without Docker: `quest/build.sh` (`quest/README.md`). Only the runtime:
 
     cmake -S runtime/quest -B build-quest -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
@@ -111,6 +122,9 @@ Android (the `evrq-ndk` image on the build machine, NDK r27c):
 The version comes from the workspace `Cargo.toml`. `-DEVR_QUEST_TESTS=OFF` builds only the runtime.
 
 ## Tests
+
+All feature tests on a device or an emulator, no Docker: `tests/run_device.sh` (what it needs is at its top; game tables for
+two of them: `tests/make_tables.py`, never commit its output). The engine tests in a container:
 
 Container (any AArch64 host with Docker, e.g. an Apple-silicon Mac), image pinned by digest:
 

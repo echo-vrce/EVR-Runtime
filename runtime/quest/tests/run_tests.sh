@@ -57,7 +57,7 @@ users=0; missing=""
 for n in $(sed -n 's/^    {"\([a-z]*\)", \(true\|false\),.*/\1/p' game/switches.h); do
     if grep -rqF "Decide(root, \"$n\")" features game; then users=$((users + 1)); else missing="$missing $n"; fi
 done
-echo "switch table users: $users/15${missing:+ (missing:$missing)}"
+echo "switch table users: $users/20${missing:+ (missing:$missing)}"
 echo "switches_test rc=$r5"
 [ $r1 -eq 0 ] && [ $r2 -eq 0 ] && [ $r3 -eq 0 ] && [ $r4 -eq 0 ] && [ $m1 -ne 0 ] && [ $m2 -ne 0 ] && [ $r5 -eq 0 ] &&
-    [ $m3 -eq 1 ] && [ $users -eq 15 ]
+    [ $m3 -eq 1 ] && [ $users -eq 20 ]

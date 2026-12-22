@@ -35,7 +35,7 @@ Before ReadBefore(const std::uint8_t* netGame);
 struct Outcome {
     Lockout lockout;        // take / expiry / running
     bool newQuit = false;   // Atlas counted a new early quit (not the login count)
-    bool noticeDue = false; // the PC's tablet notice would be pending (not ported: README)
+    bool noticeDue = false; // the tablet has a notice to show
 };
 Outcome Decide(const Before& b, std::int64_t stamp, std::int64_t expiry, std::int32_t earlyQuits, std::int64_t now);
 
