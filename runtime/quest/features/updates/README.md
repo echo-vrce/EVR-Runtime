@@ -61,7 +61,7 @@ CSymbol64 constants (checked in the four Quest tables MEASURED `consts.out`; ech
 | open relay 0x08324e714b4a21aa | :137 | yes: actor data x2, page x7 |
 | open key 0x6cfc99d2a9bda0df | :138 | NOT FOUND in the 4 tables (a script key; scripts not read) |
 | evt_news_info_clicked 0xfb75d76107e450d8 | :136 | name confirmed by echo-symbols hash_lookup; in the game NOT yet seen |
-| evt_left/right_btn_clicked, headertext, bodytext1, lefttext, righttext | :139-160 | NOT FOUND in the 4 tables (script/canvas symbols: settle on the headset, check list) |
+| evt_left/right_btn_clicked, headertext, bodytext1, lefttext, righttext | :139-160 | in the pop-up's script (libf5a7322adb1df807.so). bodytext1 is written with SetText(SAssetElement), past our SetText hook: we write it again after opening |
 | text 0xc8c33e482e7606a4 | :156 | yes: page x15 |
 Resources edited: the three tables above, level mnu_master_lowspec. Requests: **the feature sends none itself**. The
 PC panel fetches nothing; the loader checks the feed at launch (READ `updates_pc.cpp:11-13`). On Quest the loader's feed

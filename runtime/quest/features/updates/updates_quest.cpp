@@ -117,6 +117,9 @@ constexpr std::uint64_t kLeftClicked = evr::Symbol64("evt_left_btn_clicked");
 constexpr std::uint64_t kRightClicked = evr::Symbol64("evt_right_btn_clicked");
 constexpr std::uint64_t kSwallowed = evr::Symbol64("evt_evr_updates_handled");
 constexpr int kPollFrames = 10;
+// The pop-up's script writes its news line with SetText(SAssetElement) (the game's translated texts), which FilterText never
+// sees, and it writes after the open event: ours is written again until the script is done (PC: kRewriteFrames, 90).
+constexpr int kRewriteFrames = 180;
 constexpr std::uint64_t kOpenRelay = 0x08324E714B4A21AAULL;  // who sends the open event when the card is clicked (as PC)
 constexpr std::uint64_t kOpenKey = 0x6CFC99D2A9BDA0DFULL;
 constexpr int kFindFrames = 60;       // looking for the menu while it is not loaded
@@ -146,6 +149,7 @@ bool g_haveStatus = false;
 up::Texts g_texts;
 int g_poll = 0;
 std::atomic<bool> g_panelOpen{false};
+std::atomic<int> g_rewrite{0};  // frames left of kRewriteFrames
 PostText g_post = nullptr;
 std::string g_shown[kItemCount];  // game-loop thread: what was written last; empty: the filter's text or the stock one
 
@@ -179,7 +183,10 @@ void Act(up::Action a, const std::string& version) {
 void WriteChanged(const up::Texts& t) {
   if (g_post == nullptr) return;
   const bool open = g_panelOpen.load();
+  const bool again = g_rewrite.load() > 0;
+  if (again) g_rewrite -= kPollFrames;
   for (std::size_t i = 0; i < kItemCount; ++i) {
+    if (again && kItems[i].actor == kPopup) g_shown[i].clear();
     if (kItems[i].actor == kPopup ? !open : g_space == 0) {
       g_shown[i].clear();
       continue;
@@ -371,6 +378,7 @@ void OnComponentEvent(std::uint64_t space, std::uint64_t event) {
         g_panelOpen.load() ? 1 : 0, stage == 2 ? 'B' : 'A');
   if (k == 0) {
     g_panelOpen = true;
+    g_rewrite = kRewriteFrames;
     g_poll = 0;
     return;
   }
@@ -409,6 +417,7 @@ void ResetForTests() {
   g_texts = up::Texts{};
   g_poll = 0;
   g_panelOpen = false;
+  g_rewrite = 0;
   g_post = nullptr;
   g_space = 0;
   g_find = g_menuFrames = g_openTries = 0;

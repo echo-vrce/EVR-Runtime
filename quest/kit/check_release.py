@@ -46,6 +46,7 @@ def main():
     man = json.loads(json.loads((up / "manifest.signed.json").read_text())["manifest"])
     check(man["version"] == a.version, f"the manifest says {man['version']}, not {a.version}")
     check(man["channel"] == a.channel, f"the manifest is for {man['channel']}, not {a.channel}")
+    check(man["changelog"]["notes"], "no changelog: the UPDATES pop-up would have nothing to say")
     builds = {b["platform"]: {f["path"]: f for f in b["files"]} for b in man["builds"]}
     check(sorted(builds) == ["pc", "quest"], f"a release needs a PC and a Quest build, this one has: {sorted(builds)}")
     pc, quest = builds.get("pc", {}), builds.get("quest", {})

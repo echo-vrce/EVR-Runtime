@@ -45,6 +45,7 @@ struct State {
     std::vector<std::string> written;            // the labels of the last served table (CodeForShownRegion)
     std::atomic<bool> wake{false};               // the GUILD row's pick changed: next round now
     std::atomic<int> requests{0};
+    std::atomic<long> refused{0};  // the status of the last answer without a list
     std::atomic<int> logged{0};  // bits: 1 seen ok, 2 seen refused, 4 served, 8 none yet, 16 no-send, 32 not stock
     std::atomic<bool> registered{false};
 };
@@ -206,7 +207,12 @@ bool RefreshOnce() {
     }
     const iv::Rpc r = Call("invite/regions", RegionsRequest(ChosenGuild()));
     Live live;
-    if (!r.ok || !ReadRegions(r.body, &live)) return false;
+    if (!r.ok || !ReadRegions(r.body, &live)) {
+        if (r.sent && S().refused.exchange(r.status) != r.status)  // each new status once: the picker keeps what it had
+            Log("regions: Atlas gave no region list: status=%ld %s", static_cast<long>(r.status), r.error.c_str());
+        return false;
+    }
+    S().refused = 0;
     std::size_t guilds;
     {
         std::lock_guard<std::mutex> lock(S().mutex);
@@ -271,6 +277,7 @@ void ResetForTests() {
     S().written.clear();
     S().wake = false;
     S().requests = 0;
+    S().refused = 0;
     S().logged = 0;
 }
 

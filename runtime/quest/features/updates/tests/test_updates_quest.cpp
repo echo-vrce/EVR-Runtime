@@ -247,9 +247,14 @@ TEST_F(Updates, OpenPanelFollowsTheDownload) {
   Send("evt_news_info_clicked");
   frames();
   EXPECT_EQ(g_written[evr::Symbol64("righttext")], "DOWNLOADING 10%");
+  // The pop-up's script writes its news line past FilterText, some frames after the open event: ours comes back.
+  g_written[evr::Symbol64("bodytext1")] = "Check out the Echo VR Mission Logs";
+  frames();
+  EXPECT_EQ(g_written[evr::Symbol64("bodytext1")].rfind("10%", 0), 0u) << g_written[evr::Symbol64("bodytext1")];
+  for (int i = 0; i < 10; ++i) frames();
   const int before = g_writes;
   frames();
-  EXPECT_EQ(g_writes, before);  // unchanged texts are not written again
+  EXPECT_EQ(g_writes, before);  // later, unchanged texts are not written again
   percent(55);
   frames();
   EXPECT_EQ(g_written[evr::Symbol64("righttext")], "DOWNLOADING 55%");

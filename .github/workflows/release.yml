@@ -22,6 +22,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: The release's changelog   # first: old notes stop the release before anything is built
+        shell: bash
+        run: python -I runtime/tools/release_notes.py runtime/news/notes.txt "$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
       - run: cargo test --workspace --locked
 
   build-pc:
@@ -205,11 +208,12 @@ jobs:
           bash quest/kit/release.sh quest-libs byte-table.json "${{ steps.v.outputs.version }}" \
             "${{ steps.v.outputs.channel }}" rel upload
           rm -f byte-table.json
+          python -I runtime/tools/release_notes.py runtime/news/notes.txt "${{ steps.v.outputs.version }}" notes.out
           printf '%s' "$EVR_SIGNING_KEY" > signing.key
           ./tools/evr-sign.exe build --key signing.key --label RELEASE --version "${{ steps.v.outputs.version }}" \
             --channel "${{ steps.v.outputs.channel }}" --commit "$GITHUB_SHA" --dir rel \
             --base-url "$REPO_URL/releases/download/${{ steps.v.outputs.tag }}" \
-            --title "EVR-Runtime ${{ steps.v.outputs.tag }}" --pinned keys/pinned.txt --out upload
+            --title "EVR-Runtime ${{ steps.v.outputs.tag }}" --notes notes.out --pinned keys/pinned.txt --out upload
           rm -f signing.key
       - name: Both platforms, one version
         run: |

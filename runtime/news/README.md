@@ -1,4 +1,10 @@
-# Update art
+# What the UPDATES card shows
+
+`notes.txt` is the changelog in the UPDATES pop-up: the version on the first line, then one line per change, together at
+most 72 plain characters. Write it anew with every version number: a release whose notes are for another version stops
+before anything is built (`runtime/tools/release_notes.py`).
+
+## Update art
 
 `update.png` is the picture on the main menu's UPDATES card for the next release. Replace it (2:1, ideally
 2048 x 1024) in the commit you release with: the release workflow turns it into `news/ui_mnu_news_latest.dds` beside

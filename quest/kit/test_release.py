@@ -34,7 +34,7 @@ def expect(what, got, good, text=""):
     print(("ok   " if ok else "FAIL ") + what + ("" if ok else f"\n     exit {got[0]}\n{got[1]}"))
 
 
-def sign(up, rel, version=V, channel="beta", platforms=("pc", "quest")):
+def sign(up, rel, version=V, channel="beta", platforms=("pc", "quest"), notes=("a change",)):
     """What evr-sign build writes, without a signature: check_release.py leaves that to evr-sign."""
     builds = []
     for plat in platforms:
@@ -46,7 +46,7 @@ def sign(up, rel, version=V, channel="beta", platforms=("pc", "quest")):
                 shutil.copy(p, up / name)
                 files.append({"path": path, "url": "https://x/" + name, "sha256": sha(p.read_bytes()), "size": p.stat().st_size})
         builds.append({"platform": plat, "files": files})
-    man = {"version": version, "channel": channel, "builds": builds}
+    man = {"version": version, "channel": channel, "changelog": {"title": "t", "notes": list(notes), "images": []}, "builds": builds}
     (up / "manifest.signed.json").write_text(json.dumps({"manifest": json.dumps(man), "sigs": []}))
 
 
@@ -117,6 +117,7 @@ released("the manifest has another number", False, "the manifest says 9.8.6", ve
 released("the manifest is for another channel", False, "not beta", channel="stable")
 released("the kit has another number", False, "the kit says 9.8.6", patch("version", "9.8.6"))
 released("the kit is for another channel", False, "the kit is for stable", patch("channel", "stable"))
+released("no changelog", False, "no changelog", notes=())
 released("no kit", False, "nobody could install", lambda up: (up / KIT).unlink())
 released("the kit's checksum is another file's", False, "sha256 does not fit", lambda up: (up / (KIT + ".sha256")).write_text("0 x"))
 released("a library changed after signing", False, "not as listed", lambda up: (up / "quest__evr-runtime.so").write_bytes(ELF))
