@@ -282,6 +282,7 @@ void Worker() {
                 MarkAsked(w.unnamed);
             } else {
                 retryAt = tick + 15;
+                NamesFailed();
                 log::Log("party names not fetched status=%ld error=%s", r.status, r.error.c_str());
             }
         }

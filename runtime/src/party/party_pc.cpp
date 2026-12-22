@@ -660,8 +660,9 @@ std::uint32_t S_FriendIsInvitable(void* self, std::uint32_t index) {
 
 // An invite is hidden from the game until its sender is named (or kInviteNameWaitMs passed): the game
 // reads a sender's name as soon as the invite count goes up, and keeps that name. Caller holds g_mutex.
+bool g_namesDown = false;  // the last names request failed: waiting for a sender's name would be for nothing
 bool InviteShown(const Invite& inv) {
-  if (g_names.find(inv.senderId) != g_names.end()) return true;
+  if (g_namesDown || g_names.find(inv.senderId) != g_names.end()) return true;
   const std::uint64_t now = GetTickCount64();
   const std::uint64_t seen = g_inviteSeen.emplace(inv.partyId, now).first->second;
   return now - seen >= kInviteNameWaitMs;
@@ -710,7 +711,7 @@ void S_AcceptInvite(void*, std::int32_t index) {
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     const Invite* inv = VisibleInvite(index);
-    if (inv == nullptr || g_party.Busy()) return;
+    if (inv == nullptr) return;
     party = inv->partyId;
   }
   if (!Gate(kCbInviteAccepted)) {
@@ -757,6 +758,7 @@ void S_Update(void* self, const void*) {
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     EnsureSelf();
+    Queue(g_party.Tick(GetTickCount64()), "accept invite (it waited)");
     const std::vector<Member> members = g_party.Members();
     SyncObject(self, members);
     LoadReceived(self, members);
@@ -1031,6 +1033,7 @@ void Worker() {
       if (r.ok) {
         ApplyNames(r.body);
         std::lock_guard<std::mutex> lock(g_mutex);
+        g_namesDown = false;
         for (const std::uint64_t id : unnamed) {
           const auto it = g_names.find(id);
           Log(LogLevel::Info, "[EVR.PARTY] name for %llu: %s", (unsigned long long)id,
@@ -1039,6 +1042,10 @@ void Worker() {
         for (const std::uint64_t id : unnamed) g_names.emplace(id, "");  // asked once; unknown stays PLAYER
       } else {
         namesRetryAt = now + 15000;
+        {
+          std::lock_guard<std::mutex> lock(g_mutex);
+          g_namesDown = true;
+        }
         Log(LogLevel::Info, "[EVR.PARTY] names not fetched status=%ld error=%s", r.status, r.error.c_str());
       }
     }

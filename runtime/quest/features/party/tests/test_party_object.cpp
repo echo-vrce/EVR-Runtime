@@ -276,6 +276,24 @@ TEST(PartyObject, NoAccountIdMeansNothingQueued) {
     EXPECT_EQ(QueuedCount(), 0u);
 }
 
+TEST(PartyObject, TheInvitePopupClosesWithoutAnAccountId) {
+    for (const std::size_t slot : {std::size_t{74}, std::size_t{75}}) {  // accept, decline
+        Fresh();
+        g_self = 0;
+        Login();
+        const auto count = [] { return Slot<std::uint32_t (*)(void*)>(71)(Object()); };
+        Dispatch(g_broadcaster, sym::kInviteNotify, kPeer, Two(kParty, 0x5555).data(), 16);
+        EXPECT_EQ(count(), 0u);  // the sender's name is on its way
+        NamesFailed();
+        ASSERT_EQ(count(), 1u);  // no name will come: shown at once
+        Slot<void (*)(void*, std::uint32_t)>(slot)(Object(), count() - 1);  // the popup's own index
+        EXPECT_EQ(count(), 0u);
+        Frame();
+        ASSERT_EQ(g_sent.size(), 1u);
+        EXPECT_EQ(g_sent[0].symbol, sym::kInviteResponse);
+    }
+}
+
 TEST(PartyObject, SomeoneInTheLobbyIsInvitedByAccountNumber) {
     Fresh();
     Login();

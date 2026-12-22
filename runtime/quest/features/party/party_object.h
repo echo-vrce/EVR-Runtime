@@ -63,6 +63,8 @@ struct Work {
     std::vector<std::uint64_t> unnamed; // party ids without a name yet
 };
 Work WaitForWork(int timeoutMs);
+/// The names request failed: invites are shown at once, without waiting for a name.
+void NamesFailed();
 void ApplyNames(const std::string& rpcBody);
 void MarkAsked(const std::vector<std::uint64_t>& ids);
 

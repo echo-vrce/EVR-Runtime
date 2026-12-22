@@ -341,19 +341,63 @@ class Party {
     return {Standard(sym::kJoin, selfUuid_, partyId)};
   }
 
-  /// Accepts the invite the game lists at `index`: Atlas joins its party (the reply is a join's).
+  /// Accepts the invite the game lists at `index`: Atlas joins its party (the reply is a join's). The game's popup stays
+  /// up while the invite is listed, so an answer always takes it off the list: our own id is not needed (Atlas knows the
+  /// session), and while another request runs the join waits for it (Tick).
   std::vector<Message> AcceptInvite(std::size_t index) {
     const Invite* inv = InviteAt(index);
-    if (inv == nullptr || self_ == 0 || Busy()) return {};
+    if (inv == nullptr) return {};
     const Invite taken = *inv;
     RemoveInvite(index);
+    if (Busy()) {
+      acceptNext_ = taken;
+      return {};
+    }
+    return Accept(taken);
+  }
+
+  /// Once per frame, `nowMs` a monotonic clock. Ends a request the server never answered (kReplyWaitMs), then sends the
+  /// accept that waited for it.
+  std::vector<Message> Tick(std::uint64_t nowMs) {
+    const int doing = creating_ ? 1 : joiningParty_ != 0 ? 2 : leaving_ ? 3 : 0;
+    if (doing != waitingFor_ || joiningParty_ != waitingParty_) {
+      waitingFor_ = doing;
+      waitingParty_ = joiningParty_;
+      waitingSince_ = nowMs;
+    } else if (doing != 0 && nowMs - waitingSince_ >= kReplyWaitMs) {
+      if (doing == 1) {
+        creating_ = false;
+        createLate_ = true;
+        pendingInvites_.clear();
+        pendingAccounts_.clear();
+        Push(EventKind::kCreateFailed);
+      } else if (doing == 2) {
+        const std::uint64_t late = joiningParty_;
+        EndJoin();
+        joinLate_ = late;
+        Push(EventKind::kJoinFailed, GameJoinFailure(1));
+      } else {
+        ClearParty();
+        Push(EventKind::kLeft);
+      }
+    }
+    if (acceptNext_.partyId == 0 || Busy()) return {};
+    const Invite next = acceptNext_;
+    acceptNext_ = Invite{};
+    return next.partyId == partyId_ ? std::vector<Message>{} : Accept(next);
+  }
+
+ private:
+  std::vector<Message> Accept(const Invite& taken) {
     StartJoin(taken.partyId, taken.senderId);
     return {Targeted(sym::kInviteResponse, selfUuid_, PlayerUuid(taken.senderId), 1)};
   }
 
+ public:
+
   std::vector<Message> DismissInvite(std::size_t index) {
     const Invite* inv = InviteAt(index);
-    if (inv == nullptr || self_ == 0) return {};
+    if (inv == nullptr) return {};
     const std::uint64_t sender = inv->senderId;
     RemoveInvite(index);
     return {Targeted(sym::kInviteResponse, selfUuid_, PlayerUuid(sender), 0)};
@@ -400,7 +444,8 @@ class Party {
   void Lost() {
     const bool had = partyId_ != 0 || joiningParty_ != 0;
     ClearParty();
-    creating_ = false;
+    creating_ = createLate_ = false;
+    acceptNext_ = Invite{};
     pendingInvites_.clear();
     pendingAccounts_.clear();
     if (had) Push(EventKind::kLeft);
@@ -417,8 +462,8 @@ class Party {
     switch (symbol) {
       case sym::kCreateSuccess:
         if (!two) return false;
-        if (!creating_) return true;
-        creating_ = false;
+        if (!creating_ && !(createLate_ && partyId_ == 0 && !Busy())) return true;
+        creating_ = createLate_ = false;
         ClearParty();
         if (self_ == 0) SetSelf(b);
         partyId_ = a;
@@ -434,7 +479,7 @@ class Party {
         return true;
       case sym::kJoinSuccess: {
         if (!two) return false;
-        if (joiningParty_ == 0 || a != joiningParty_) return true;
+        if (a == 0 || (a != joiningParty_ && (a != joinLate_ || Busy()))) return true;
         std::vector<Member> learned;
         learned.swap(joinMembers_);
         JsonText partyData = joinPartyData_;
@@ -449,7 +494,8 @@ class Party {
       }
       case sym::kJoinFailure: {
         if (n < 9) return false;
-        if (joiningParty_ == 0 || a != joiningParty_) return true;
+        // Atlas names no party (0) when it no longer has the invite that was accepted.
+        if (joiningParty_ == 0 || (a != 0 && a != joiningParty_)) return true;
         EndJoin();
         Push(EventKind::kJoinFailed, GameJoinFailure(p[8]));
         return true;
@@ -469,7 +515,7 @@ class Party {
       case sym::kKickNotify:
         if (!two) return false;
         if (a != partyId_ || partyId_ == 0) return true;
-        if (b == self_) {
+        if (b == self_ || (symbol == sym::kKickNotify && LearnSelf(b))) {
           ClearParty();
           Push(symbol == sym::kKickNotify ? EventKind::kKicked : EventKind::kLeft);
         } else if (RemoveMember(b)) {
@@ -480,7 +526,7 @@ class Party {
         if (!two) return false;
         if (a != partyId_ || partyId_ == 0 || b == owner_) return true;
         owner_ = b;
-        if (!HasMember(b)) AddMember(b, nullptr);
+        if (!LearnSelf(b) && !HasMember(b)) AddMember(b, nullptr);
         Push(EventKind::kHostChanged);
         return true;
       case sym::kLockNotify:
@@ -563,6 +609,13 @@ class Party {
   }
 
  private:
+  static constexpr std::uint64_t kReplyWaitMs = 10000;
+  /// While our own id is unknown, a kick or a new leader that is none of the members is us.
+  bool LearnSelf(std::uint64_t id) {
+    if (self_ != 0 || id == 0 || FindMember(id) >= 0) return false;
+    SetSelf(id);
+    return true;
+  }
   void Push(EventKind k, std::uint32_t v = 0, std::uint64_t id = 0) { events_.push_back(Event{k, v, id}); }
   int FindMember(std::uint64_t id) const {
     for (std::size_t i = 0; i < members_.size(); ++i)
@@ -588,6 +641,7 @@ class Party {
     joinInviter_ = inviter;
     joinMembers_.clear();
     joinPartyData_.reset();
+    joinLate_ = 0;
   }
   void EndJoin() { StartJoin(0, 0); }
   void ClearParty() {
@@ -611,6 +665,12 @@ class Party {
   int lockSent_ = -1;  // the lock request in flight (-1: none)
   std::uint64_t joiningParty_ = 0;
   std::uint64_t joinInviter_ = 0;
+  std::uint64_t joinLate_ = 0;   // a join given up on: its success may still come
+  bool createLate_ = false;      // likewise a create
+  Invite acceptNext_;            // accepted while another request ran
+  int waitingFor_ = 0;           // Tick: the request in flight (0 none, 1 create, 2 join, 3 leave) and since when
+  std::uint64_t waitingParty_ = 0;
+  std::uint64_t waitingSince_ = 0;
   std::vector<Member> joinMembers_;
   JsonText joinPartyData_;
   std::vector<Member> members_;  // everyone but us

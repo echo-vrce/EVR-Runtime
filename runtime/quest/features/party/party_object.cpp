@@ -500,7 +500,8 @@ std::uint64_t NowMs() {
                                           std::chrono::steady_clock::now().time_since_epoch())
                                           .count());
 }
-bool Named(std::uint64_t id) { return g_names.find(id) != g_names.end(); }
+bool g_namesDown = false;  // the last names request failed: waiting for a sender's name would be for nothing
+bool Named(std::uint64_t id) { return g_namesDown || g_names.find(id) != g_names.end(); }
 
 std::uint32_t S_InviteCount(void*) {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -521,7 +522,7 @@ void S_AcceptInvite(void*, std::int32_t index) {
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         const Invite* inv = g_inviteGate.Visible(g_party, index, &Named, NowMs());
-        if (inv == nullptr || g_party.Busy()) return;
+        if (inv == nullptr) return;
         party = inv->partyId;  // accept takes the invite the popup showed
     }
     if (!Gate(kCbInviteAccepted)) {
@@ -561,6 +562,7 @@ void S_Update(void* self, const void*) {
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         EnsureSelf();
+        Queue(g_party.Tick(NowMs()), "accept invite (it waited)");
         const std::vector<Member> members = g_party.Members();
         SyncObject(self, members);
         LoadReceived(self, members);
@@ -727,6 +729,7 @@ void Build(const GameOps& ops) {
     g_party = Party();
     g_outbox.clear();
     g_names.clear();
+    g_namesDown = false;
     g_inviteQueue.clear();
     g_broadcaster = nullptr;
     g_loginPeer = 0;
@@ -786,6 +789,8 @@ bool Dispatch(void* self, std::uint64_t symbol, std::uint64_t peer, const void* 
         if (!g_party.Feed(symbol, static_cast<const std::uint8_t*>(data), static_cast<std::size_t>(size),
                           static_cast<std::uint64_t>(std::time(nullptr))))
             Log("party reply 0x%016llx unreadable (%llu bytes)", static_cast<ull>(symbol), static_cast<ull>(size));
+        else if (symbol == sym::kInviteNotify)
+            Log("party invite arrived; own id %s", g_party.Self() != 0 ? "known" : "not known");
         return true;
     }
     return false;
@@ -825,7 +830,16 @@ Work WaitForWork(int timeoutMs) {
     return w;
 }
 
+void NamesFailed() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_namesDown = true;
+}
+
 void ApplyNames(const std::string& body) {
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_namesDown = false;
+    }
     const nlohmann::json j = nlohmann::json::parse(body, nullptr, false);
     if (!j.is_object() || !j.contains("names") || !j["names"].is_object()) return;
     std::lock_guard<std::mutex> lock(g_mutex);

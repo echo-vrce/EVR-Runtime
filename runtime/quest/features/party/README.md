@@ -8,6 +8,10 @@ The lines below that speak of stage A, stage B and `evr-on-party` are how it was
   for the whole run, so no invite went out (seen on a headset 2026-12-22, fixed in 0.11.1).
 - The tablet names a player in the lobby who is no friend by account number: invited with the game's own
   `SNSPartyInviteRequest` once the party exists (0.11.1; not yet tried between two players).
+- An invite is answered with or without an account id, and an answer always takes it off the list: the game's popup stays up while
+  the list has one (its script asks `InviteCount`, answers index count - 1). A create, join or leave with no reply ends after 10 s; an
+  accept made meanwhile waits for it. A failed names request shows the invite at once, not after 3 s. Reported between two headsets
+  2026-12-22 (popup would not close); tested with stand-ins, not yet between two players.
 - Without a session (`features/login`) invites and names are not requested; the game's own party messages still go out.
 - Measured off the headset: the 16 tests, and in the real game on an emulator `party on: social object ready, up to 10 members`.
   Not tested: a party between two headsets, or a headset and a PC.
