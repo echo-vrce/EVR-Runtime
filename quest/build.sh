@@ -5,6 +5,7 @@
 # cargo-ndk, CMake, Ninja, Python 3, git. Works on Linux and in Git Bash.
 #   ANDROID_NDK_HOME=<ndk> quest/build.sh
 #   EVR_RELEASE_BUILD=1      release loader: no DEV key, no unsigned runtime drop
+#   EVR_CHANNEL=beta         the channel until a server says otherwise; default stable
 #   EVR_QUEST_HTTP_KEY=...   the community server's HTTP key (never in git); optional: without it no website sign-in code
 #   OPENXR_SDK=<folder>      an OpenXR-SDK checkout; default: OPENXR_TAG from GitHub, once
 #   NINJA=<ninja>            when it is not on the PATH

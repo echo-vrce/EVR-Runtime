@@ -8,7 +8,7 @@
 //! 2. `GET <apiservice_host>/evr/runtime/channel` (Bearer) -> `{"channel":"stable"}` or `{"channel":"beta","feed":"<url>"}`
 //!
 //! A server that cannot be asked (nobody signed in, Atlas down, a server without the route) changes nothing: the last
-//! answer stays (`settle`), `stable` when there never was one. The manifest's own `channel` is
+//! answer stays (`settle`). With none so far it is the channel this build was released on (`EVR_CHANNEL`). The manifest's own `channel` is
 //! still checked against the channel chosen here, so a beta manifest is never taken on stable and the other way round.
 
 use std::time::Duration;
@@ -22,7 +22,33 @@ pub struct GameLogin {
     pub password: String,
 }
 
-/// The last beta answer, kept in a file of the loader's: which server gave it (hashed) and its feed.
+/// Where DevTest's releases are; Atlas names the same address to its testers.
+const BETA_FEED: &str = "https://github.com/echo-vrce/EVR-Runtime/releases/download/devtest/manifest.signed.json";
+
+/// The channel of a player no server has said anything about: the one of the build they installed. release.yml sets it;
+/// a build without it is stable. (0.11.2 took stable: a new install on a server that refuses the question had no content.)
+fn built_for() -> Channel {
+    match option_env!("EVR_CHANNEL") {
+        Some("beta") => Channel::Beta { feed: BETA_FEED.into() },
+        _ => Channel::Stable,
+    }
+}
+
+/// The channel whose CDN content this start uses (`EvrUpdateChannel`). A beta build always has beta's: what a server
+/// answers decides which updates are offered, never what the installed build contains. `own`: the player's config.json
+/// names the channel, and is taken at its word.
+pub fn content(updates: &str, own: bool) -> String {
+    content_for(&built_for(), updates, own)
+}
+
+fn content_for(build: &Channel, updates: &str, own: bool) -> String {
+    match build {
+        Channel::Beta { .. } if !own => "beta".into(),
+        _ => updates.into(),
+    }
+}
+
+/// The last answer, kept in a file of the loader's: which server gave it (hashed) and its feed, empty for stable.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Kept {
     server: String,
@@ -33,35 +59,50 @@ fn server_id(base: &str) -> String {
     crate::loose::sha256_hex(base.trim_end_matches('/').to_ascii_lowercase().as_bytes())[..16].to_string()
 }
 
+fn keep(file: &std::path::Path, k: &Kept) {
+    let tmp = file.with_extension("tmp");
+    if let Ok(b) = serde_json::to_vec(k) {
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(&tmp, b).and_then(|_| std::fs::rename(&tmp, file));
+    }
+}
+
 /// This start's channel, and a line for the log. `answer`: None when nobody could ask. Only the server that made this
 /// player a beta tester can end it: CHANGE CONFIG to a server that refuses the question, or knows no testers, took every
 /// Quest pack away with the channel (0.11.1, 2026-12-22).
 pub fn settle(file: &std::path::Path, base: Option<&str>, answer: Option<Result<Channel, String>>) -> (Channel, &'static str) {
+    settle_for(built_for(), file, base, answer)
+}
+
+fn settle_for(
+    build: Channel,
+    file: &std::path::Path,
+    base: Option<&str>,
+    answer: Option<Result<Channel, String>>,
+) -> (Channel, &'static str) {
     let kept = std::fs::read(file).ok().and_then(|b| serde_json::from_slice::<Kept>(&b).ok());
-    let kept = kept.filter(|k| k.feed.starts_with("https://") || k.feed.starts_with("http://"));
+    let kept = kept.filter(|k| k.feed.is_empty() || k.feed.starts_with("https://") || k.feed.starts_with("http://"));
     let server = server_id(base.unwrap_or(""));
     match (answer, kept) {
         (Some(Ok(Channel::Beta { feed })), _) => {
-            let tmp = file.with_extension("tmp");
-            if let Ok(b) = serde_json::to_vec(&Kept { server, feed: feed.clone() }) {
-                if let Some(dir) = file.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                let _ = std::fs::write(&tmp, b).and_then(|_| std::fs::rename(&tmp, file));
-            }
+            keep(file, &Kept { server, feed: feed.clone() });
             (Channel::Beta { feed }, "beta (Atlas)")
         }
-        (Some(Ok(Channel::Stable)), Some(k)) if k.server != server => {
+        (Some(Ok(Channel::Stable)), Some(k)) if k.server != server && !k.feed.is_empty() => {
             (Channel::Beta { feed: k.feed }, "beta (kept: another server's tester)")
         }
         (Some(Ok(Channel::Stable)), _) => {
-            let _ = std::fs::remove_file(file);
+            keep(file, &Kept { server, feed: String::new() });
             (Channel::Stable, "stable (Atlas)")
         }
-        (Some(Err(_)), Some(k)) => (Channel::Beta { feed: k.feed }, "beta (kept: could not ask Atlas)"),
-        (None, Some(k)) => (Channel::Beta { feed: k.feed }, "beta (kept: nobody is signed in yet)"),
-        (Some(Err(_)), None) => (Channel::Stable, "stable (could not ask Atlas)"),
-        (None, None) => (Channel::Stable, "stable (nobody is signed in yet)"),
+        (_, Some(k)) if k.feed.is_empty() => (Channel::Stable, "stable (kept: Atlas not asked)"),
+        (_, Some(k)) => (Channel::Beta { feed: k.feed }, "beta (kept: Atlas not asked)"),
+        (_, None) => match build {
+            Channel::Stable => (Channel::Stable, "stable (this build's: Atlas not asked)"),
+            beta => (beta, "beta (this build's: Atlas not asked)"),
+        },
     }
 }
 
@@ -270,7 +311,7 @@ mod tests {
         let f = dir.join("channel.json");
         let beta = || Channel::Beta { feed: "https://x/devtest/manifest.signed.json".into() };
         let (a, b) = (Some("http://a:1"), Some("http://b:1"));
-        let of = |base, answer| settle(&f, base, answer).0;
+        let of = |base, answer| settle_for(Channel::Stable, &f, base, answer).0;
         assert_eq!(of(a, Some(Err("401".into()))), Channel::Stable, "never answered");
         assert_eq!(of(None, None), Channel::Stable);
         assert_eq!(of(a, Some(Ok(beta()))), beta());
@@ -283,7 +324,23 @@ mod tests {
         assert_eq!(of(a, None), Channel::Stable);
         std::fs::write(&f, b"not json").unwrap();
         assert_eq!(of(a, None), Channel::Stable);
+        // A beta build that no server has said anything about; a server's own "stable" goes before it, and stays.
+        let _ = std::fs::remove_file(&f);
+        let of = |base, answer| settle_for(beta(), &f, base, answer).0;
+        assert_eq!(of(b, Some(Err("401".into()))), beta());
+        assert_eq!(of(None, None), beta());
+        assert_eq!(of(a, Some(Ok(Channel::Stable))), Channel::Stable);
+        assert_eq!(of(a, Some(Err("down".into()))), Channel::Stable);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn content_belongs_to_the_build() {
+        let beta = Channel::Beta { feed: "https://x".into() };
+        assert_eq!(content_for(&beta, "stable", false), "beta", "whatever the server answered");
+        assert_eq!(content_for(&beta, "stable", true), "stable");
+        assert_eq!(content_for(&Channel::Stable, "beta", false), "beta");
+        assert_eq!(content_for(&Channel::Stable, "stable", false), "stable");
     }
 
     #[test]

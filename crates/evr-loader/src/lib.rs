@@ -100,7 +100,7 @@ fn relaunch() {
 
 /// The (feed, channel) Atlas gave this boot; unset until the worker has asked.
 static RESOLVED: OnceLock<(String, String)> = OnceLock::new();
-/// The channel this boot's feed check uses, once decided (`EvrUpdateChannel`).
+/// The channel whose content this boot uses, once decided (`EvrUpdateChannel`).
 static CHANNEL: OnceLock<String> = OnceLock::new();
 
 fn updater(lc: &LocalConfig) -> Updater {
@@ -285,7 +285,7 @@ fn run() {
     let lc = local_config();
     resolve_channel(&lc);
     let u = updater(&lc);
-    let _ = CHANNEL.set(u.cfg.channel.clone());
+    let _ = CHANNEL.set(channel::content(&u.cfg.channel, lc.channel.is_some()));
     let r = match u.check() {
         Ok(Decision::Skipped(o)) if lc.show_skipped => Ok(Decision::Prompt(o)),
         r => r,

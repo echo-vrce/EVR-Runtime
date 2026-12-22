@@ -168,7 +168,7 @@ fn switch(file: &str) -> bool {
 
 /// The (feed, channel) Atlas gave this boot; unset until the worker has asked.
 static RESOLVED: OnceLock<(String, String)> = OnceLock::new();
-/// The channel this boot's feed check uses, once decided (`EvrUpdateChannel`).
+/// The channel whose content this boot uses, once decided (`EvrUpdateChannel`).
 static CHANNEL: OnceLock<String> = OnceLock::new();
 /// The runtime's optional EvrRuntimeVrapiReady.
 #[cfg(target_os = "android")]
@@ -248,12 +248,12 @@ fn run() {
     let lc = local_config();
     if switch("evr-off-updates") {
         log("updates off by file (evr-off-updates): the feed is not asked");
-        let _ = CHANNEL.set(feed_and_channel(&lc, None).1);
+        let _ = CHANNEL.set(channel::content(&feed_and_channel(&lc, None).1, lc.channel.is_some()));
         return session().set_checked(Ok(Decision::UpToDate));
     }
     resolve_channel(&lc);
     let u = updater(&lc);
-    let _ = CHANNEL.set(u.cfg.channel.clone());
+    let _ = CHANNEL.set(channel::content(&u.cfg.channel, lc.channel.is_some()));
     let r = match u.check() {
         Ok(Decision::Skipped(o)) if lc.show_skipped => Ok(Decision::Prompt(o)),
         r => r,

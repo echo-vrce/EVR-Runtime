@@ -29,6 +29,7 @@ jobs:
     runs-on: windows-latest
     env:
       EVR_RELEASE_BUILD: "1"   # the players' hid.dll pins only the RELEASE key (crates/evr-loader/build.rs)
+      EVR_CHANNEL: ${{ github.ref_name == 'Main' && 'stable' || 'beta' }}   # until a server says otherwise (crates/evr-updater/src/channel.rs)
     steps:
       - uses: actions/checkout@v4
       - run: cargo build --release --locked --workspace
@@ -66,6 +67,7 @@ jobs:
     timeout-minutes: 45
     env:
       EVR_RELEASE_BUILD: "1"   # the players' loader pins only the RELEASE key and takes no unsigned runtime
+      EVR_CHANNEL: ${{ github.ref_name == 'Main' && 'stable' || 'beta' }}   # until a server says otherwise (crates/evr-updater/src/channel.rs)
       NDK: "30.0.16248370"
     steps:
       - uses: actions/checkout@v4

@@ -593,6 +593,11 @@ void Work(const Settings& settings) {
   for (const std::string& path : ignored) Log(LogLevel::Info, "[EVR.CDN] %s ignored: not a name this build knows", path.c_str());
   for (const char* d : {"\\store", "\\packs"}) MakeDirs(Dir() + d);
   State s = LoadState();
+  // As on Quest: a folder without files (pc/prod/ until the first stable content) never takes anything away.
+  if (files.empty()) {
+    Log(LogLevel::Info, "[EVR.CDN] %s lists no files: the %zu here stay", folder.c_str(), s.wanted.size());
+    return;
+  }
   s.wanted.clear();
   for (const WantedFile& w : files) s.wanted[w.path] = w.sha256;
   Clean(&s);
