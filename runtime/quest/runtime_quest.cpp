@@ -13,6 +13,7 @@
 #include <string>
 
 #include "crash/crash.h"
+#include "crash/freeze.h"
 #include "features/cdn/cdn_quest.h"
 #include "features/gameheap/gameheap_quest.h"
 #include "features/login/login_quest.h"
@@ -137,6 +138,7 @@ extern "C" __attribute__((visibility("default"))) int EvrRuntimeStart(const char
     // "crash log on, guard on"; with evr-off-crashlog AND evr-off-guard nothing is installed and no line is logged.
     const std::string dataDir = DataDirBesideSelf();
     crash::StartSafety(root, dataDir.empty() ? "" : dataDir + "/evr-runtime.log");
+    freeze::Start(root, dataDir.empty() ? "" : dataDir + "/evr-runtime.log");
     std::string why;
     const bool ok = SelfCheck(&why);
     if (ok) log::Log("hook self-check ok (%s)", why.c_str());

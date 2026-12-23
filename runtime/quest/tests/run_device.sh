@@ -32,6 +32,7 @@ t() { # name sources...
 }
 $CC -O1 -Wall -Wextra -c runtime/quest/ovrplatform/identity.c -o "$OUT/identity.o" || exit 1
 t actors $F/actors/tests/test_actors_quest.cpp $F/actors/actors_quest.cpp $LOG
+t freeze runtime/quest/crash/tests/test_freeze.cpp runtime/quest/crash/freeze.cpp runtime/quest/crash/crash.cpp $LOG
 t identity runtime/quest/ovrplatform/tests/test_identity.cpp "$OUT/identity.o"
 t cosmetics $F/cosmetics/tests/test_cosmetics_quest.cpp "$OUT/libzstd.a"
 t createjoin $F/createjoin/tests/test_createjoin_quest.cpp $F/createjoin/createjoin_quest.cpp $LOG

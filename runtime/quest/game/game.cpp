@@ -51,6 +51,7 @@
 #include "features/settingspage/settingspage_quest.h"
 #include "features/sharpmenu/sharpmenu_quest.h"
 #include "crash/crash.h"
+#include "crash/freeze.h"
 #include "crash/guard.h"
 #include "game/event_write.h"
 #include "game/libr15_builds.h"
@@ -174,6 +175,7 @@ Ret DR15GameUpdate(EVR_ARGS) {  // (this, u64)
     if (a1 == 0) {
         namespace prof = evr::quest::profiler;
         prof::BeginPass(reinterpret_cast<void*>(a0));  // first: it closes the last frame's record (evr-on-profiler)
+        evr::quest::freeze::Beat();
         const uint64_t pass = g_passes.fetch_add(1, std::memory_order_relaxed) + 1;
         if (pass == 1) evr::quest::social::GameThread();
         if (pass == kGoodStartPasses) StartIsGood();

@@ -28,6 +28,7 @@ add_library(evr_quest_core STATIC
     module/module.cpp
     log/log.cpp
     crash/crash.cpp     # lane CS1: the [EVR.CRASH] handler (crash/crash.h)
+    crash/freeze.cpp    # where every thread was when the game froze (crash/freeze.h)
     crash/guard.cpp)    # lane CS1: the hook-read guard, header-only (crash/guard.h)
 target_include_directories(evr_quest_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 if(ANDROID)
