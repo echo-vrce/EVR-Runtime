@@ -10,7 +10,7 @@ What the Quest's shaders read (stock ones, taken apart) decides what is made:
   body    colour map x light, plus the red of the emissive map in the player's glow colour. No normal, metal or roughness map:
           the PC's shadows in the creases (its height/AO map) and a little of its normal map go into the colour map.
           Vertex colour: red = hit effects show here (the head), blue = 255 left hand, 127 right hand; green 0 keeps the glow
-          in the player's colour. Third texture place: the front view of the body, for moving glow patterns.
+          in the player's colour. Other texture places: the front view of the body, for moving glow patterns, and the player's decal.
   visor   the game's own glass material. Second texture place = where an emote is drawn.
 So a body is one draw with one 2048 colour map, as the game's own are: the PC's 13 materials of Jack become one picture.
 
@@ -67,7 +67,7 @@ CHASSIS = {
     "jack": dict(third=0x7029A59D8961CC8F, first=0x6204FCE0972B9054, base=S11, own_visor=True,
                  booster=0xACE3CD8F444FF05D, booster_tris=(1500, 800, 400, 130)),
 }
-BODY_TRIS = (9000, 5500, 3600, 2400, 1800)      # the game's own: 4200, 2500 .. 3500, 1300 .. 1950, 700 .. 850, 240 .. 300
+BODY_TRIS = (13000, 9000, 5000, 3200, 2200)     # the game's own: 4200, 2500 .. 3500, 1300 .. 1950, 700 .. 850, 240 .. 300
 VISOR_TRIS = (170, 110, 70, 40, 20)             # the game's own: 132, 96, 61, 31, 13
 ARM_TRIS, TORSO_TRIS = 15000, 3200              # the game's own: 7000 .. 7800, 2400 .. 2600
 ARM_JOINTS = set(range(20, 24)) | {26, 27} | set(range(29, 43)) | set(range(45, 85)) | set(range(101, 105)) | set(range(119, 125))
@@ -75,9 +75,16 @@ HEAD_JOINT = 24
 UNUSED_JOINTS = {0, 1, 2, 3, 4, 16, 25, 28, 50, 51, 52, 53, 54, 55, 56, 58, 69, 70, 71, 72, 73, 74}  # by all 66 of the Quest's bodies
 HIPS = 5
 HEAD_PRICE = 10.0                               # a head's shape counts this much more than the body's: people look at faces
+HAND_PRICE = 6.0                                # thin plates and cables: they tear long before a body's big faces do
 HANDS = {0: 255, 1: 127}                        # vertex blue: left (x > 0), right
+NO_DECAL = -2.5                                 # a texture place that shows nothing of the player's decal
 ICONS = (0x57C8BCCE0355AE83, 0xD61EB3DF90C1F617, 0xC4EF139859107C83, 0xD68D9470C69BB3C5)
 ICON_SIZE = 256
+
+
+def front_view(p):
+    """The body seen from the front, 0..1: the game's own places for its moving glow patterns"""
+    return np.c_[0.536 * p[:, 0] + 0.5, 0.997 - 0.536 * p[:, 1]]
 
 
 def check(ok, what):
@@ -178,7 +185,7 @@ class MeshList:
 
 
 def pack(decl, g):
-    """Streams for vertices g: pos, nrm, tan, uv0, uv1, uv2, colour, joints, weights"""
+    """Streams for vertices g: pos, nrm, tan, uv0 .. uv3, colour, joints, weights"""
     n = len(g["pos"])
     out = [np.zeros((n, s), np.uint8) for s in strides(decl)]
     snorm = lambda a: np.clip(np.round(a * 32767), -32767, 32767).astype("<i2")  # noqa: E731
@@ -190,7 +197,7 @@ def pack(decl, g):
         elif what == 3 and typ == 5:
             d = snorm(np.c_[g["tan"][:, :3], np.where(g["tan"][:, 3] < 0, -1.0, 1.0)])
         elif what == 4 and typ == 8:
-            d = g[{0: "uv0", 1: "uv1", 2: "uv2", 3: "uv0"}[number]].astype("<f4")
+            d = g[f"uv{number}"].astype("<f4")
         elif what == 4 and typ == 3:
             d = np.zeros((n, 2), "<u2")
         elif what == 1 and typ == 1:
@@ -952,22 +959,41 @@ class Maker:
     def hand(g):
         return Maker.share(g, set(range(29, 43)) | set(range(49, 85))) > 0.5
 
-    def vertices(self, g, uv, uv1=None):
-        """The rest of what a Quest vertex holds"""
+    def vertices(self, g, uv):
+        """The rest of what a Quest vertex holds; places() says which texture place is which"""
         p = g["pos"]
         colour = np.tile(np.array([0, 0, 0, 255], np.uint8), (len(p), 1))
         colour[self.share(g, [HEAD_JOINT]) > 0.5, 0] = 255
         hand = self.hand(g)
         colour[hand, 2] = np.where(p[hand, 0] > 0, HANDS[0], HANDS[1])
-        return dict(pos=p, nrm=g["nrm"], tan=g["tan"], uv0=uv, uv1=uv if uv1 is None else uv1,
-                    uv2=np.c_[0.536 * p[:, 0] + 0.5, 0.997 - 0.536 * p[:, 1]], colour=colour, joints=g["joints"], weights=g["weights"])
+        return dict(pos=p, nrm=g["nrm"], tan=g["tan"], uv0=uv,
+                    front=front_view(p), colour=colour, joints=g["joints"], weights=g["weights"])
+
+    @staticmethod
+    def places(mesh, i, v):
+        """v with its texture places 1..3 used as the game's own model in slot i uses them: the picture's places again, the
+        body's front view, or the places of the player's decal. Which is where differs between the game's models. The decal is
+        painted wherever its places lie within 0..1, so here they all lie outside, as nearly all do on the game's models"""
+        own = {e[4]: mesh.get(i, 4, e[4]) for e in mesh.slots[i]["decl"] if e[0] == 4 and e[2] == 8}
+        at, out = mesh.position(mesh.slots[i]), dict(v)
+        for k in (1, 2, 3):
+            if k not in own or f"uv{k}" in v:
+                continue
+            if np.abs(own[k] - own[0]).max() < 1e-3:
+                out[f"uv{k}"] = v["uv0"]
+            elif np.median(np.abs(own[k] - front_view(at))) < 0.03:
+                out[f"uv{k}"] = v["front"]
+            else:
+                out[f"uv{k}"] = np.full_like(v["uv0"], NO_DECAL)
+        del out["front"]
+        return out
 
     @staticmethod
     def fill(mesh, i, v, tris, draws=None):
         """Slot i drawn with vertices v (only those the triangles use, in the order they come)"""
         s = mesh.slots[i]
         tris = cache_order(tris)
-        v = dict(v, nrm=shaded(v["pos"], v["nrm"], tris))
+        v = Maker.places(mesh, i, dict(v, nrm=shaded(v["pos"], v["nrm"], tris)))
         used, first, back = np.unique(tris, return_index=True, return_inverse=True)
         rank = np.empty(len(used), np.int64)
         rank[np.argsort(first)] = np.arange(len(used))
@@ -1023,11 +1049,13 @@ class Maker:
         # third person
         base = c["base"]
         mesh = MeshList(self.base.read((A["CGMeshListResource"], base["model"])), self.base.read((A["CGMeshListResource#GPU"], base["model"])))
-        near = np.where(head(body3), HEAD_PRICE, price(body3)) * (1 + 9 * self.glowing(body3))
-        # from far away the whole figure counts, and fingers hardly do
+        near = np.where(head(body3), HEAD_PRICE, np.where(self.hand(body3), HAND_PRICE, 1) * price(body3)) * (1 + 9 * self.glowing(body3))
+        # from further away the whole figure counts, and from far away fingers hardly do
+        mid = np.where(head(body3), 1.5, np.where(self.hand(body3), 2.0, 1) * price(body3))
         far = np.where(head(body3), 1.5, np.where(self.hand(body3), 0.35, price(body3)))
         lods = self.decimate(f"{key}_third", body3, uv[:n3], metres[:n3], near, BODY_TRIS[:2])
-        lods += self.decimate(f"{key}_third_far", body3, uv[:n3], metres[:n3], far, BODY_TRIS[2:])
+        lods += self.decimate(f"{key}_third_mid", body3, uv[:n3], metres[:n3], mid, BODY_TRIS[2:3])
+        lods += self.decimate(f"{key}_third_far", body3, uv[:n3], metres[:n3], far, BODY_TRIS[3:])
         v = self.vertices(body3, uv[:n3])
         for i, t in zip(base["slots"], lods):
             self.fill(mesh, i, v, t)
@@ -1043,8 +1071,8 @@ class Maker:
             off = float(abs(X @ k - b).max())
             check(off < 0.6, f"the visor's emote places are no stretch of its picture places ({off:.2f})")
             print(f"  visor: emote places follow from the picture's within {off:.3f}", flush=True)
-            vis = self.vertices(g, g["uv"], np.c_[g["uv"], np.ones(len(g["uv"]))] @ k)
-            vis["uv2"], vis["colour"][:, 0] = g["uv"], 255
+            vis = self.vertices(g, g["uv"])
+            vis["uv1"], vis["colour"][:, 0] = np.c_[g["uv"], np.ones(len(g["uv"]))] @ k, 255
             lods = self.decimate(f"{key}_visor", g, g["uv"], np.full(len(g["pos"]), 0.3), np.ones(len(g["pos"])), VISOR_TRIS)
             for i, t in zip(base["visor"], lods):
                 self.fill(mesh, i, vis, t)
@@ -1067,7 +1095,7 @@ class Maker:
                 s = mesh.slots[i]
                 n, m = len(s["streams"][0]), s["tris"].size
                 s["draws"].insert(1, self.ranged(s["draws"][0], n, len(g["pos"]), m, g["tris"].size, index, entry))
-                s["streams"] = [np.concatenate(x) for x in zip(s["streams"], pack(s["decl"], v))]
+                s["streams"] = [np.concatenate(x) for x in zip(s["streams"], pack(s["decl"], self.places(mesh, i, v)))]
                 s["tris"] = np.concatenate([s["tris"], g["tris"] + n])
         self.model(c["third"], base["model"], mesh.write(), {base["body"]: body_mat}, extra, scene)
 
@@ -1093,7 +1121,6 @@ class Maker:
         lods = self.decimate(f"{key}_booster", g, None, at.metres[at.group], price(g), c["booster_tris"])
         v = self.vertices(g, at.texture_places())
         v["colour"][:] = (0, 0, 0, 255)
-        v["uv2"] = v["uv0"]
         for i, t in zip(BOOSTER["slots"], lods):
             self.fill(mesh, i, v, t)
         self.model(c["booster"], like, mesh.write(), {like: c["booster"]})
