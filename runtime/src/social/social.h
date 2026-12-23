@@ -15,20 +15,33 @@
 
 namespace evr_social {
 
+/// Where a friend is in the game (social/presence.h); kUnknown while offline or when Atlas does not say.
+enum class Where : std::uint8_t { kUnknown, kMenu, kLobby, kMatch };
+
 struct Friend {
   std::uint64_t id = 0;   // Symbol64 of the Nakama user id: the panel's key for a friend
   std::string userId;     // Nakama user id
   std::string name;       // display name, else username
   std::string avatarUrl;
   bool online = false;
+  Where where = Where::kUnknown;
 };
+
+/// The panel's groups, in its order.
+enum class Group : std::uint8_t { kLobby, kOnline, kOffline };
+inline Group GroupOf(const Friend& f) {
+  return !f.online ? Group::kOffline : f.where == Where::kLobby ? Group::kLobby : Group::kOnline;
+}
+inline const char* WhereText(Where w) {
+  return w == Where::kMenu ? "IN MENU" : w == Where::kLobby ? "IN LOBBY" : w == Where::kMatch ? "IN MATCH" : "";
+}
 
 class Roster {
  public:
   std::uint32_t Count() const { return static_cast<std::uint32_t>(friends_.size()); }
   std::uint32_t Online() const;
   const char* NameAt(std::uint32_t row) const { return row < Count() ? friends_[row].name.c_str() : ""; }
-  const char* StatusTextAt(std::uint32_t) const { return ""; }  // "ONLINE" / "OFFLINE" until presence carries more
+  const char* StatusTextAt(std::uint32_t row) const { return row < Count() ? WhereText(friends_[row].where) : ""; }
   bool OnlineAt(std::uint32_t row) const { return row < Count() && friends_[row].online; }
   bool IdAt(std::uint32_t row, std::uint64_t* id) const;
   std::uint64_t PartyIdAt(std::uint32_t) const { return 0; }

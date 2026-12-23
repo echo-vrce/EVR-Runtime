@@ -85,7 +85,7 @@ peer from LoginSuccess; payloads `party_rules.h`); `POST <base>/v2/rpc/party/inv
 - After `social::Install`: `evr::quest::party::Install(root, bias, textLo, textHi);` (libr15's r-x range).
 - `DSocial`: `Ret r = Orig(kSocial, EVR_PASS); r.x0 = evr::quest::party::OnSocialAccessor(r.x0); return r;`
 - `DTcpRaise`, before Orig: `if (evr::quest::party::OnTcpRaise(a0, a1, a2, a3, a4)) return Ret{0, 0};`
-- Frame detour, x1 == 0 pass: `evr::quest::party::OnFrame();` (and `friends::OnFrame()` before it).
+- Frame detour, x1 == 0 pass: `evr::quest::party::OnFrame(game);` (and `friends::OnFrame()` before it).
 - The Social hook must be installed before `CR15NetGame::Initialize` runs (it is called once there).
 - CMake: `add_library(evr_quest_party STATIC features/party/party_object.cpp features/party/party_quest.cpp)`,
   include dirs `runtime/quest runtime/include runtime/src` + nlohmann/json; link evr_quest_social, friends, log.

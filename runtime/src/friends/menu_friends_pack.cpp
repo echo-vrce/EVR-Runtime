@@ -3,78 +3,64 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <cctype>
 #include <cstring>
 #include <exception>
+#include <map>
 #include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
 
-#include <thread>
-
 #include "evr/symbol.h"
 #include "friends/evr_compat.h"
+#include "friends/friends_layout.h"
 #include "friends/friends_panel_platform.h"
 #include "friends/menu_friends_profile.h"
-#include "party/party_invite.h"
+#include "friends/menu_friends_recents.h"
 #include "social/social.h"
 
 namespace nevr_menu_friends_pack {
 namespace {
 
+namespace fl = nevr_friends_layout;
 using nevr_friends_platform::Level;
 using nevr_friends_platform::Log;
 
 // The panel actor: the main menu's SEASON INFO actor, which draws the panel canvas.
 constexpr std::uint64_t kPanelActor = 0x9E0BF5FE92ABA570ULL;
-constexpr std::uint32_t kRows = 5;
+constexpr std::uint32_t kRows = fl::kRows;
+constexpr std::uint32_t kRecents = fl::kRecents;
 constexpr std::size_t kNameChars = 32;    // the canvas reserves 33 bytes per name
-constexpr std::size_t kStatusChars = 16;  // and 17 per status
 constexpr std::uint64_t kCheckIntervalMs = 1000;
 
-constexpr std::array<std::uint64_t, kRows> kNameElements = {
-    evr::Symbol64("friend0_name"), evr::Symbol64("friend1_name"), evr::Symbol64("friend2_name"),
-    evr::Symbol64("friend3_name"), evr::Symbol64("friend4_name")};
-constexpr std::array<std::uint64_t, kRows> kStatusElements = {
-    evr::Symbol64("friend0_status"), evr::Symbol64("friend1_status"),
-    evr::Symbol64("friend2_status"), evr::Symbol64("friend3_status"),
-    evr::Symbol64("friend4_status")};
-constexpr std::array<std::uint64_t, kRows> kMarkElements = {
-    evr::Symbol64("friend0_mark"), evr::Symbol64("friend1_mark"), evr::Symbol64("friend2_mark"),
-    evr::Symbol64("friend3_mark"), evr::Symbol64("friend4_mark")};
-constexpr std::uint64_t kInviteText = evr::Symbol64("play_text");
+std::uint64_t Item(const char* stem, std::uint32_t i, const char* part) {
+  return evr::Symbol64((std::string(stem) + std::to_string(i) + "_" + part).c_str());
+}
 
-constexpr std::array<std::uint64_t, kRows> kRowButtons = {
-    evr::Symbol64("friend0_btn"), evr::Symbol64("friend1_btn"), evr::Symbol64("friend2_btn"),
-    evr::Symbol64("friend3_btn"), evr::Symbol64("friend4_btn")};
-// The panel's page element id (CR15UIPage2ElementCR, set by the level edit) and its INVITE FRIENDS button.
+// The panel's page element id (CR15UIPage2ElementCR, set by the level edit).
 constexpr std::uint64_t kPageElementId = evr::Symbol64("friends_panel");
-constexpr std::uint64_t kInviteButton = evr::Symbol64("play_btn");
-// Each row and the INVITE FRIENDS button is its own ui_mnu_button_pointermesh instance in the menu's level, with its own
-// click event (the instance's event setting), so the event names the row.
-constexpr std::array<std::uint64_t, kRows> kRowClickEvents = {
-    evr::Symbol64("evt_friend0_btn_clicked"), evr::Symbol64("evt_friend1_btn_clicked"),
-    evr::Symbol64("evt_friend2_btn_clicked"), evr::Symbol64("evt_friend3_btn_clicked"),
-    evr::Symbol64("evt_friend4_btn_clicked")};
-constexpr std::uint64_t kInviteClickEvent = evr::Symbol64("evt_friends_invite_btn_clicked");
+// Every button is its own ui_mnu_button_pointermesh instance in the menu's level with its own click event (the instance's
+// event setting, friends_level.h kPanelButtons), so the event names the button.
+constexpr std::uint64_t kRecentsClickEvent = evr::Symbol64("evt_friends_invite_btn_clicked");  // SHOW RECENTS
+constexpr std::uint64_t kMoreClickEvent = evr::Symbol64("evt_friends_more_btn_clicked");
+constexpr std::uint64_t kBackClickEvent = evr::Symbol64("evt_recents_back_btn_clicked");
 constexpr std::size_t kEventWords = nevr_invite_choices::kEventBytes / sizeof(std::uint64_t);
-constexpr std::size_t kMaxLoggedKinds = 32;
+constexpr std::size_t kMaxLoggedKinds = 48;
 
-// Everything the panel keeps between frames. Select mode: INVITE FRIENDS turns the list into a checklist; a row click
-// ticks or unticks that friend (by account id, so a reordered roster keeps the ticks), and the button sends one invite to
-// each ticked friend. Written by the click handler (any thread: events.h), read by OnFrame, under selectMutex; the shown
-// texts are the frame's alone. A function-local static: the Quest sentinel may carry no dynamic initializer.
+// Everything the panel keeps between frames. What is on screen is written by clicks (any thread: events.h) and by OnFrame,
+// under `mutex`; the shown texts and places are the frame's alone. A function-local static: the Quest sentinel may carry
+// no dynamic initializer.
 struct State {
   std::atomic<bool> added{false};
-  std::array<std::string, kRows> shownNames;
-  std::array<std::string, kRows> shownStatuses;
-  std::array<std::string, kRows> shownMarks;
-  std::string shownInviteText = "INVITE FRIENDS";
-  std::mutex selectMutex;
-  bool selectMode = false;
-  std::vector<std::uint64_t> selected;
-  std::atomic<bool> textsDirty{false};
+  std::map<std::uint64_t, std::string> shownTexts;            // element -> what it shows; none: unknown, so it is written
+  std::map<std::uint64_t, std::array<float, 2>> shownPlaces;  // likewise
+  std::uint64_t canvas = 0;                                   // the canvas instance they belong to
+  std::mutex mutex;
+  bool recents = false;     // RECENT PLAYERS is on screen, else FRIENDS
+  std::uint32_t page = 0;   // of the friends
+  std::array<std::uint64_t, kRows> rowFriend{};  // the friend in each row (a click names the row it saw)
+  std::vector<PictureSpot> pictures;
+  std::atomic<bool> dirty{false};
   std::uint64_t lastCheckMs = 0;
   std::uint32_t loggedCount = ~0U;
   std::mutex eventMutex;
@@ -96,21 +82,29 @@ std::string Printable(const char* text, std::size_t limit) {
   return out;
 }
 
-std::string StatusFor(const evr_social::Roster& roster, std::uint32_t row) {
-  if (!roster.OnlineAt(row)) return "OFFLINE";
-  std::string text = Printable(roster.StatusTextAt(row), kStatusChars);
-  if (text.empty()) return "ONLINE";
-  for (char& c : text) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-  return text;
+std::string StatusFor(const evr_social::Friend& f) {
+  if (!f.online) return "OFFLINE";
+  const char* where = evr_social::WhereText(f.where);
+  return *where != '\0' ? where : "ONLINE";
 }
 
-// Posts one text when it differs from what the row shows; the shown text changes only once the writer took it.
-void PostIfChanged(std::uint64_t element, const std::string& text, std::string* shown) {
-  if (*shown == text) return;
+// Posts one text when it differs from what the element shows; the shown text changes only once the writer took it.
+void Text(std::uint64_t element, const std::string& text) {
+  State& s = S();
+  const auto it = s.shownTexts.find(element);
+  if (it != s.shownTexts.end() && it->second == text) return;
   nevr_ui_text::Request request;
   request.target = {kPanelActor, element};
   request.text = text;
-  if (nevr_ui_text::Post(std::move(request)) == nevr_ui_text::Check::Ok) *shown = text;
+  if (nevr_ui_text::Post(std::move(request)) == nevr_ui_text::Check::Ok) s.shownTexts[element] = text;
+}
+
+void Place(std::uint64_t element, float x, float y) {
+  State& s = S();
+  const std::array<float, 2> at{x, y};
+  const auto it = s.shownPlaces.find(element);
+  if (it != s.shownPlaces.end() && it->second == at) return;
+  if (nevr_ui_text::Move({kPanelActor, element}, x, y) == nevr_ui_text::Check::Ok) s.shownPlaces[element] = at;
 }
 
 // ---- clicks ----
@@ -128,60 +122,58 @@ std::uint64_t SenderOf(std::uint64_t space, std::uint64_t sender) {
   return owner;
 }
 
-// Hands one party invite to a worker (it makes the party first; evr_social::InviteToParty logs the outcome); false when the friend is gone.
-bool InviteId(std::uint64_t id) {
-  const auto friends = evr_social::Friends();
-  const evr_social::Friend* f = friends->Find(id);
-  if (f == nullptr) return false;
-  std::thread([userId = f->userId] { evr_party::InviteFriendToParty(userId); }).detach();
-  return true;
-}
-
-std::string InviteButtonText(const State& s) {
-  if (!s.selectMode) return "INVITE FRIENDS";
-  if (s.selected.empty()) return "CANCEL";
-  return "SEND INVITES (" + std::to_string(s.selected.size()) + ")";
-}
-
-void OnInviteClicked() {
-  State& s = S();
-  std::lock_guard<std::mutex> lock(s.selectMutex);
-  if (!s.selectMode) {
-    s.selectMode = true;
-    s.selected.clear();
-    Log(Level::Info, "[NEVR.MENU] friends panel select mode on (rows now tick friends to invite)");
-  } else {
-    std::size_t sent = 0;
-    for (const std::uint64_t id : s.selected) sent += InviteId(id) ? 1 : 0;
-    Log(Level::Info, "[NEVR.MENU] friends panel select mode off selected=%zu invites_sent=%zu", s.selected.size(), sent);
-    s.selectMode = false;
-    s.selected.clear();
-  }
-  s.textsDirty.store(true);
-}
-
 void OnRowClicked(std::uint32_t row, std::uint64_t event) {
   State& s = S();
   std::uint64_t id = 0;
-  if (!evr_social::Friends()->IdAt(row, &id)) {
+  {
+    std::lock_guard<std::mutex> lock(s.mutex);
+    if (!s.recents) id = s.rowFriend[row];
+  }
+  if (id == 0 || !nevr_menu_friends_profile::OpenForFriend(id, event))
     Log(Level::Info, "[NEVR.MENU] friends panel click row=%u: no friend in that row", row);
-    return;
+}
+
+// ---- the two pages ----
+
+void ShowFriends(const evr_social::Roster& roster) {
+  State& s = S();
+  const std::vector<fl::Page> pages = fl::Plan(roster.friends_);
+  fl::Page page;
+  std::uint32_t at = 0;
+  {
+    std::lock_guard<std::mutex> lock(s.mutex);
+    s.page = std::min<std::uint32_t>(s.page, static_cast<std::uint32_t>(pages.size()) - 1);
+    at = s.page;
+    page = pages[at];
+    for (std::uint32_t row = 0; row < kRows; ++row)
+      s.rowFriend[row] = row < page.rows.size() ? roster.friends_[page.rows[row].index].id : 0;
   }
-  std::lock_guard<std::mutex> lock(s.selectMutex);
-  if (!s.selectMode) {
-    nevr_menu_friends_profile::OpenFromRowClick(row, event);
-    return;
+  for (std::uint32_t b = 0; b < fl::kBands; ++b) {
+    const bool used = b < page.bands.size();
+    if (used) Text(Item("band", b, "txt"), fl::BandText(page.bands[b].group, roster.friends_));
+    Place(Item("band", b, "row"), 16, used ? page.bands[b].y : fl::kHidden);
   }
-  const auto at = std::find(s.selected.begin(), s.selected.end(), id);
-  const bool ticked = at == s.selected.end();
-  if (ticked) {
-    s.selected.push_back(id);
-  } else {
-    s.selected.erase(at);
+  for (std::uint32_t row = 0; row < kRows; ++row) {
+    const bool used = row < page.rows.size();
+    const evr_social::Friend* f = used ? &roster.friends_[page.rows[row].index] : nullptr;
+    Text(Item("friend", row, "name"), used ? Printable(f->name.c_str(), kNameChars) : std::string());
+    Text(Item("friend", row, "status"), used ? StatusFor(*f) : std::string());
+    Place(Item("friend", row, "row"), 16, used ? page.rows[row].y : fl::kHidden);
   }
-  Log(Level::Info, "[NEVR.MENU] friends panel row %s row=%u selected=%zu", ticked ? "ticked" : "unticked", row,
-      s.selected.size());
-  s.textsDirty.store(true);
+  if (pages.size() > 1) Text(evr::Symbol64("more_txt"), "PAGE " + std::to_string(at + 1) + "/" + std::to_string(pages.size()));
+  Place(evr::Symbol64("more_row"), 564, pages.size() > 1 ? fl::kListTop : fl::kHidden);
+}
+
+void ShowRecents(const nevr_menu_friends_recents::View& view) {
+  Text(evr::Symbol64("recents_txt"), Printable(view.title.c_str(), kNameChars));
+  for (std::uint32_t row = 0; row < kRecents; ++row) {
+    const bool used = row < view.players.size();
+    const evr_social::Recent* p = used ? &view.players[row] : nullptr;
+    Text(Item("recent", row, "name"), used ? Printable(p->name.c_str(), kNameChars) : std::string());
+    Text(Item("recent", row, "status"), used ? evr_social::SeenText(*p) : "");
+    Text(Item("recent", row, "addtxt"), used ? evr_social::ButtonText(*p) : "");
+    Place(Item("recent", row, "row"), 16, used ? fl::kRecentTop + fl::kRecentPitch * static_cast<float>(row) : fl::kHidden);
+  }
 }
 
 }  // namespace
@@ -192,15 +184,20 @@ bool PackageAdded() { return S().added.load(); }
 
 void ForgetShown() {
   State& s = S();
-  for (auto* texts : {&s.shownNames, &s.shownStatuses, &s.shownMarks})
-    for (std::string& t : *texts) t.clear();
-  s.shownInviteText = "INVITE FRIENDS";  // what the canvas starts with
+  s.shownTexts.clear();
+  s.shownPlaces.clear();
   {
-    std::lock_guard<std::mutex> lock(s.selectMutex);
-    s.selectMode = false;
-    s.selected.clear();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    s.recents = false;
+    s.page = 0;
   }
-  s.textsDirty.store(true);
+  s.dirty.store(true);
+}
+
+std::vector<PictureSpot> Pictures() {
+  State& s = S();
+  std::lock_guard<std::mutex> lock(s.mutex);
+  return s.pictures;
 }
 
 void OnComponentEvent(std::uint64_t space, std::uint64_t event) noexcept {
@@ -217,9 +214,18 @@ void OnComponentEvent(std::uint64_t space, std::uint64_t event) noexcept {
       nevr_menu_friends_profile::OnPopupEvent(event, symbol);
       return;
     }
-    const bool ourComponent = component == kPageElementId || component == kInviteButton ||
-                              std::find(kRowButtons.begin(), kRowButtons.end(), component) != kRowButtons.end();
-    if (!ourComponent && owner != kPanelActor) return;
+    std::uint32_t row = 0;
+    const auto named = [&](const char* stem, std::uint32_t count, const char* before, const char* after) {
+      for (row = 0; row < count; ++row)
+        if (symbol == evr::Symbol64((std::string(before) + stem + std::to_string(row) + after).c_str())) return true;
+      return false;
+    };
+    const bool friendRow = named("friend", kRows, "evt_", "_btn_clicked");
+    const std::uint32_t friendAt = row;
+    const bool add = !friendRow && named("recent", kRecents, "evt_", "_add_clicked");
+    const std::uint32_t recentAt = row;
+    const bool page = symbol == kRecentsClickEvent || symbol == kMoreClickEvent || symbol == kBackClickEvent;
+    if (owner != kPanelActor && component != kPageElementId && !(owner == 0 && (friendRow || add || page))) return;
     State& s = S();
     {
       std::lock_guard<std::mutex> lock(s.eventMutex);
@@ -235,12 +241,21 @@ void OnComponentEvent(std::uint64_t space, std::uint64_t event) noexcept {
             static_cast<unsigned long long>(words[4]));
       }
     }
-    if (symbol == kInviteClickEvent) {
-      OnInviteClicked();
-      return;
-    }
-    for (std::uint32_t row = 0; row < kRows; ++row) {
-      if (symbol == kRowClickEvents[row]) OnRowClicked(row, event);
+    if (friendRow) {
+      OnRowClicked(friendAt, event);
+    } else if (add) {
+      nevr_menu_friends_recents::Clicked(recentAt);
+      s.dirty.store(true);
+    } else if (page) {
+      if (symbol == kRecentsClickEvent) nevr_menu_friends_recents::Open();
+      std::lock_guard<std::mutex> lock(s.mutex);
+      if (symbol == kMoreClickEvent) {
+        s.page = s.page + 1 < fl::Plan(evr_social::Friends()->friends_).size() ? s.page + 1 : 0;
+      } else {
+        s.recents = symbol == kRecentsClickEvent;
+      }
+      s.dirty.store(true);
+      Log(Level::Info, "[NEVR.MENU] friends panel shows %s page=%u", s.recents ? "recent players" : "friends", s.page);
     }
   } catch (const std::exception& error) {
     Log(Level::Warning, "[NEVR.MENU] friends panel event failed reason=%s", error.what());
@@ -252,34 +267,57 @@ void OnFrame() {
   nevr_menu_friends_profile::OnFrame();
   State& s = S();
   const std::uint64_t now = nevr_friends_platform::NowMs();
-  const bool dirty = s.textsDirty.exchange(false);
-  if (!dirty && now - s.lastCheckMs < kCheckIntervalMs) return;
+  const bool changed = nevr_menu_friends_recents::TakeChanged();
+  const bool dirty = s.dirty.exchange(false);
+  if (!dirty && !changed && now - s.lastCheckMs < kCheckIntervalMs) return;
   s.lastCheckMs = now;
+  // A new canvas (the menu after a match) has its own texts and places once more.
+  const std::uint64_t canvas = nevr_friends_platform::FindPicture(kPanelActor, evr::Symbol64("friend0_avatar")).generation;
+  if (canvas != 0 && canvas != s.canvas) {
+    if (s.canvas != 0) ForgetShown();
+    s.canvas = canvas;
+  }
   const auto friends = evr_social::Friends();
   const evr_social::Roster& roster = *friends;
-  const std::uint32_t count = roster.Count();
-  for (std::uint32_t row = 0; row < kRows; ++row) {
-    const bool used = row < count;
-    PostIfChanged(kNameElements[row], used ? Printable(roster.NameAt(row), kNameChars) : std::string(), &s.shownNames[row]);
-    PostIfChanged(kStatusElements[row], used ? StatusFor(roster, row) : std::string(), &s.shownStatuses[row]);
+  bool recents = false;
+  {
+    std::lock_guard<std::mutex> lock(s.mutex);
+    recents = s.recents;
+  }
+  Text(evr::Symbol64("header_txt"), recents ? "RECENT PLAYERS" : "FRIENDS");
+  nevr_menu_friends_recents::View view;
+  if (recents) {
+    view = nevr_menu_friends_recents::Current();
+    ShowRecents(view);
+  } else {
+    ShowFriends(roster);
+  }
+  Place(evr::Symbol64("page_friends"), 0, recents ? fl::kHidden : 0);
+  Place(evr::Symbol64("page_recents"), 0, recents ? 0 : fl::kHidden);
+  // The pictures on screen, for menu_friends_avatars.cpp.
+  std::vector<PictureSpot> pictures;
+  for (std::uint32_t row = 0; row < kRows; ++row) pictures.push_back({Item("friend", row, "avatar"), 0, ""});
+  for (std::uint32_t row = 0; row < kRecents; ++row) {
+    pictures.push_back({Item("recent", row, "avatar"), 0, ""});
+    if (row < view.players.size()) {
+      pictures.back().player = view.players[row].id;
+      pictures.back().url = view.players[row].avatarUrl;
+    }
   }
   {
-    std::lock_guard<std::mutex> lock(s.selectMutex);
-    for (std::uint32_t row = 0; row < kRows; ++row) {
-      std::uint64_t id = 0;
-      std::string mark;
-      if (s.selectMode && roster.IdAt(row, &id)) {
-        mark = std::find(s.selected.begin(), s.selected.end(), id) != s.selected.end() ? "SELECTED" : "SELECT";
+    std::lock_guard<std::mutex> lock(s.mutex);
+    for (std::uint32_t row = 0; row < kRows && !recents; ++row) {
+      if (const evr_social::Friend* f = roster.Find(s.rowFriend[row])) {
+        pictures[row].player = f->id;
+        pictures[row].url = f->avatarUrl;
       }
-      PostIfChanged(kMarkElements[row], mark, &s.shownMarks[row]);
     }
-    PostIfChanged(kInviteText, InviteButtonText(s), &s.shownInviteText);
+    s.pictures = std::move(pictures);
   }
   // One line whenever the number of friends changes (the first check included); names are never logged.
-  if (count != s.loggedCount) {
-    Log(Level::Info, "[NEVR.MENU] friends panel rows friends=%u online=%u shown=%u", count, roster.Online(),
-        count < kRows ? count : kRows);
-    s.loggedCount = count;
+  if (roster.Count() != s.loggedCount) {
+    Log(Level::Info, "[NEVR.MENU] friends panel rows friends=%u online=%u", roster.Count(), roster.Online());
+    s.loggedCount = roster.Count();
   }
 }
 

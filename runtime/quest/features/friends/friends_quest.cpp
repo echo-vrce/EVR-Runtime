@@ -24,6 +24,7 @@
 #include "log/log.h"
 #include "game/switches.h"
 #include "platform/platform.h"
+#include "social/presence.h"
 #include "social/roster_cell.h"
 #include "social/social.h"
 
@@ -175,6 +176,7 @@ void Worker() {
     for (;;) {
         auto roster = std::make_shared<evr_social::Roster>();
         const FetchResult r = FetchRoster(evr_social::ServiceBase(), evr_social::Token(), QuestHttp, roster.get());
+        if (r.status == FetchStatus::kOk) evr_social::FetchPresence(roster.get());
         if (first || r.status != last || (r.status == FetchStatus::kOk && roster->friends_.size() != lastCount)) {
             log::Log("friends roster %s requests=%d status=%ld bytes=%zu friends=%zu online=%u skipped=%zu",
                      FetchStatusName(r.status), r.requests, r.httpStatus, r.bytes, roster->friends_.size(),
@@ -325,9 +327,9 @@ RpcReply InviteToParty(const std::string& userId) {
 
 const char* PartyInviteLabel(const RpcReply& r) {  // social_pc.cpp, platform-free
     if (r.ok) return "INVITED";
-    if (r.error == "not_in_game") return "JOIN A GAME FIRST";
-    if (r.error == "not_in_party") return "MAKE A PARTY FIRST";
-    if (r.error == "target_offline") return "FRIEND IS OFFLINE";
+    if (r.error == "not_in_game") return "NOT IN GAME";
+    if (r.error == "not_in_party") return "NO PARTY";
+    if (r.error == "target_offline") return "OFFLINE";
     if (r.status == 404) return "INVITES SOON";
     return "TRY AGAIN";
 }

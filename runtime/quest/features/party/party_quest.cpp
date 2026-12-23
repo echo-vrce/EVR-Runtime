@@ -15,12 +15,20 @@
 
 #include <nlohmann/json.hpp>
 
+#include "features/cdn/cdn_store_quest.h"
+#include "evr/ui_text.h"
 #include "features/party/party_object.h"
 #include "features/party/party_pins.h"
 #include "features/social/social_quest.h"
+#include "features/veilnet/veilnet_pins.h"
+#include "crash/guard.h"
 #include "hook/hook.h"
 #include "log/log.h"
 #include "module/module.h"
+#include "party/friend_requests.h"
+#include "party/friend_service.h"
+#include "party/party_download.h"
+#include "party/party_request.h"
 #include "party/party_rules.h"
 #include "social/social.h"
 
@@ -204,6 +212,8 @@ void ObserveFrame() {
 
 // ---- GameOps on the real game ----
 
+std::atomic<std::uint64_t> g_r15game{0};  // the CR15Game of the last frame
+
 std::uint32_t JsonDecode(void* json, const char* text, std::uint64_t n) {
     return reinterpret_cast<std::uint32_t (*)(void*, const char*, std::uint64_t)>(g_fn[P::kJsonDecode])(json, text, n);
 }
@@ -278,6 +288,22 @@ int DPartyMemberIndex(const void* netGame, const void* userId) {
     return stock >= 0 ? stock : ByUserId(userId);
 }
 
+// The tablet's add friend button (party_pins.h kOpenFriend): stock gives up when the player's platform is not ours, but
+// Atlas has one friend list for everyone.
+void* volatile g_openFriend = nullptr;
+void DOpenFriend(void*, std::uint64_t /*platform*/, std::uint64_t account) { AddFriend(account); }
+
+// The tablet's YES / NO dialog (kOpenDialog): its question skips SetText. The script built the data on its own stack.
+void* volatile g_openDialog = nullptr;
+void DOpenDialog(void* node, char* data) {
+    char question[P::kDialogText] = {};
+    if (FriendTextWanted() != evr_party::Ask::kNone && SafeRead(reinterpret_cast<std::uint64_t>(data) + P::kDialogQuestion, question, sizeof question)) {
+        question[sizeof question - 1] = '\0';
+        if (const char* ours = evr_party::FriendReword(question, FriendTextWanted())) std::strcpy(data + P::kDialogQuestion, ours);
+    }
+    reinterpret_cast<void (*)(void*, char*)>(g_openDialog)(node, data);
+}
+
 bool HookPin(const evr::quest::game::Pin& pin, void* detour, void* volatile* original) {
     void* h = dlopen("libr15.so", RTLD_NOW | RTLD_NOLOAD);
     void* at = h ? dlsym(h, pin.mangled) : nullptr;
@@ -299,6 +325,25 @@ void Worker() {
         for (const std::string& userId : w.invites) {
             const evr_social::RpcReply r = evr_social::InviteToParty(userId);
             log::Log("party invite %s%s%s", r.ok ? "sent" : "not sent", r.ok ? "" : ": ", r.error.c_str());
+        }
+        for (const evr_party::FriendAnswer& a : w.friendAnswers) {
+            const bool party = a.kind == evr_party::Ask::kParty;
+            const bool sent = party ? evr_party::SendPartyAnswer(a) : evr_party::SendFriendAnswer(a);
+            log::Log("party %s answer %s", party ? "request" : "friend", sent ? "sent" : "not sent");
+            if (!sent) FriendAnswerLost(a.key);
+            else if (party && a.accept) InviteUser(a.userId);
+            else evr_social::RefreshSoon();
+        }
+        static std::uint64_t friendsAt = 0;
+        const std::uint64_t now = NowMs();
+        if (w.fetchFriends || !w.friendAnswers.empty() || now >= friendsAt) {
+            std::vector<evr_party::FriendRequest> waiting;
+            const bool ok = evr_party::FetchFriendRequests(&waiting);
+            if (ok) FriendsFetched(waiting, evr_party::Ask::kFriend);
+            std::vector<evr_party::FriendRequest> asking;
+            const bool ok2 = evr_party::FetchPartyRequests(&asking);
+            if (ok2) FriendsFetched(asking, evr_party::Ask::kParty);
+            friendsAt = now + (ok && ok2 ? 60000 : 15000);
         }
         static std::uint64_t retryAt = 0;
         static std::uint64_t tick = 0;
@@ -346,10 +391,25 @@ InstallResult Install(const std::string& root, std::uint64_t libr15Bias, std::ui
     ops.sendToPeer = SendToPeer;
     ops.isGameCode = IsGameCode;
     ops.selfId = SelfId;
+    ops.download = [] { return evr_party::DownloadPercent(evr::quest::cdn::CurrentProgress()); };
+    ops.gameState = [] {
+        static guard::Site site("PartyGameState");
+        std::int32_t state = 0;
+        const std::uint64_t game = g_r15game.load(std::memory_order_acquire);
+        std::uint64_t net = 0;
+        return game != 0 && guard::Read(site, game + evr::quest::veilnet::pins::kNetGameInGame, &net, 8) && net != 0 &&
+                       guard::Read(site, net, &state, 4)
+                   ? state
+                   : evr_party::PopupPlace::kUnknown;
+    };
     Build(ops);
     const bool marks = HookPin(P::kIsPartyMember, reinterpret_cast<void*>(&DIsPartyMember), &g_isPartyMember);
     const bool index = HookPin(P::kPartyMemberIndex, reinterpret_cast<void*>(&DPartyMemberIndex), &g_partyMemberIndex);
     log::Log("party: members in a lobby are %s", marks && index ? "recognised by game account" : "NOT all recognised (staging area)");
+    const bool ask = HookPin(P::kOpenFriend, reinterpret_cast<void*>(&DOpenFriend), &g_openFriend);
+    const bool popup = HookPin(P::kOpenDialog, reinterpret_cast<void*>(&DOpenDialog), &g_openDialog);
+    log::Log("party: add friend %s; its tablet popup %s", ask ? "on" : "for our own platform only",
+             popup ? "asks about a friend" : "keeps the party text");
     std::thread(Worker).detach();
     out.active = true;
     g_active = true;
@@ -385,7 +445,8 @@ bool OnTcpRaise(std::uint64_t self, std::uint64_t symbol, std::uint64_t peer, st
     return Dispatch(reinterpret_cast<void*>(self), symbol, peer, reinterpret_cast<const void*>(data), size);
 }
 
-void OnFrame() {
+void OnFrame(void* r15game) {
+    g_r15game.store(reinterpret_cast<std::uint64_t>(r15game), std::memory_order_release);
     ObserveFrame();
     if (g_active.load()) Frame();
 }

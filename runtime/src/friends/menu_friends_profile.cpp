@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -16,7 +17,7 @@
 #include "friends/evr_compat.h"
 #include "friends/friends_panel_platform.h"
 #include "friends/menu_friends_avatars.h"
-#include "party/party_invite.h"
+#include "party/party_request.h"
 #include "social/social.h"
 
 namespace nevr_menu_friends_profile {
@@ -89,7 +90,7 @@ struct State {
   std::string statsNote = "LOADING STATS...";  // shown instead of the lines until they arrive
   StatLines arena{};
   StatLines combat{};
-  std::string leftLabel = "INVITE";
+  std::string leftLabel = "REQUEST INVITE";
   std::string rightLabel = "UNFRIEND";
   std::array<std::string, kFields> texts;
 };
@@ -98,8 +99,9 @@ struct State {
 struct Shared {
   std::mutex mutex;
   State state;
-  std::array<std::string, kFields> shown;  // what each element shows; empty, so the first write replaces the defaults
+  std::array<std::optional<std::string>, kFields> shown;  // what each element shows; none: unknown, so it is written
   std::atomic<bool> dirty{false};
+  std::atomic<int> sinceOpen{-1};  // frames since the pop-up was opened; -1: nothing left to write again
 };
 
 Shared& G() {
@@ -119,11 +121,6 @@ std::string Printable(const std::string& text, std::size_t limit) {
 
 std::string Upper(std::string s) {
   for (char& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-  return s;
-}
-
-std::string Lower(std::string s) {
-  for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   return s;
 }
 
@@ -249,8 +246,8 @@ std::string ActiveGroup(const std::string& base, const std::string& token) {
   }
 }
 
-// Worker: the friend's service user id (from the friend list, matched by name as the avatars are), then their profile.
-void FetchProfile(std::uint64_t generation, std::string name) {
+// Worker: the friend's profile.
+void FetchProfile(std::uint64_t generation, std::string userId) {
   const std::string base = nevr_friends_platform::ServiceBase();
   const std::string token = nevr_friends_platform::Token();
   const auto finish = [generation](const std::string& userId, const std::string& note, const StatLines& arena,
@@ -265,33 +262,11 @@ void FetchProfile(std::uint64_t generation, std::string name) {
   };
   if (base.empty() || token.empty()) {
     Log(Level::Info, "[NEVR.MENU] friend profile stats skipped reason=%s", token.empty() ? "no_token" : "no_http_uri");
-    finish("", "STATS UNAVAILABLE", {}, {});
+    finish(userId, "STATS UNAVAILABLE", {}, {});
     return;
   }
-  std::string body, userId;
+  std::string body;
   long status = 0;
-  if (!Http("GET", std::string(base) + "/v2/friend?limit=100", token, "", &body, &status) || status != 200) {
-    Log(Level::Warning, "[NEVR.MENU] friend profile: friend list request failed status=%ld", status);
-    finish("", "STATS UNAVAILABLE", {}, {});
-    return;
-  }
-  try {
-    const nlohmann::json doc = nlohmann::json::parse(body);
-    for (const auto& f : doc.value("friends", nlohmann::json::array())) {
-      const auto& u = f.value("user", nlohmann::json::object());
-      if (Lower(u.value("display_name", "")) == Lower(name) || Lower(u.value("username", "")) == Lower(name)) {
-        userId = u.value("id", "");
-        break;
-      }
-    }
-  } catch (const nlohmann::json::exception&) {
-    Log(Level::Warning, "[NEVR.MENU] friend profile: friend list unreadable bytes=%zu", body.size());
-  }
-  if (userId.empty()) {
-    Log(Level::Info, "[NEVR.MENU] friend profile: no service account matched the row's name");
-    finish("", "STATS UNAVAILABLE", {}, {});
-    return;
-  }
   const std::string group = ActiveGroup(base, token);
   nlohmann::json request{{"user_id", userId}};
   if (!group.empty()) request["group_id"] = group;
@@ -344,16 +319,16 @@ void Rewrite(std::uint64_t event, std::uint64_t symbol, const std::uint64_t* com
 
 }  // namespace
 
-bool OpenFromRowClick(std::uint32_t row, std::uint64_t event) {
+bool OpenForFriend(std::uint64_t id, std::uint64_t event) {
   const auto friends = evr_social::Friends();
-  const evr_social::Roster& roster = *friends;
-  std::uint64_t id = 0;
-  if (!roster.IdAt(row, &id)) return false;
-  const std::string name = roster.NameAt(row) != nullptr ? roster.NameAt(row) : "";
-  const bool online = roster.OnlineAt(row);
-  std::string status = online ? Upper(Printable(roster.StatusTextAt(row), 60)) : "OFFLINE";
-  if (status.empty()) status = "ONLINE";
-  const std::string party = !online ? "" : roster.PartyIdAt(row) != 0 ? "IN AN OPEN PARTY" : "NOT IN AN OPEN PARTY";
+  const evr_social::Friend* f = friends->Find(id);
+  if (f == nullptr) return false;
+  const std::string name = f->name;
+  const bool online = f->online;
+  const char* where = evr_social::WhereText(f->where);
+  const std::string status = !online ? "OFFLINE" : *where != '\0' ? where : "ONLINE";
+  // An invite can be asked for only from someone in a lobby or match.
+  const std::string party = !online ? "" : f->where == evr_social::Where::kMenu ? "NOT IN A GAME YET" : "ASK TO JOIN THEIR PARTY";
   std::uint64_t generation = 0;
   {
     std::lock_guard<std::mutex> lock(G().mutex);
@@ -365,17 +340,19 @@ bool OpenFromRowClick(std::uint32_t row, std::uint64_t event) {
     G().state.confirming = false;
     G().state.removed = false;
     G().state.statsNote = "LOADING STATS...";
-    G().state.leftLabel = "INVITE";
+    G().state.leftLabel = "REQUEST INVITE";
     G().state.rightLabel = "UNFRIEND";
     G().state.texts[kFStatus] = status;
     G().state.texts[kFParty] = party;
     Compose();
+    G().shown.fill(std::nullopt);
+    G().sinceOpen.store(0);
   }
   nevr_menu_friends_avatars::ShowProfile(id);
   Rewrite(event, kOpenEvent, &kSocialCardElement);
-  Log(Level::Info, "[NEVR.MENU] friend profile opened row=%u account=%llu online=%d", row,
+  Log(Level::Info, "[NEVR.MENU] friend profile opened account=%llu online=%d",
       static_cast<unsigned long long>(id), online ? 1 : 0);
-  std::thread(FetchProfile, generation, name).detach();
+  std::thread(FetchProfile, generation, f->userId).detach();
   return true;
 }
 
@@ -415,15 +392,15 @@ void OnPopupEvent(std::uint64_t event, std::uint64_t symbol) noexcept {
       const auto friends = evr_social::Friends();
       const evr_social::Friend* f = friends->Find(G().state.rosterId);
       if (f == nullptr) return;
-      G().state.leftLabel = "INVITING...";
+      G().state.leftLabel = "ASKING...";
       Compose();
-      Log(Level::Info, "[NEVR.MENU] friend profile invite account=%llu requested",
+      Log(Level::Info, "[NEVR.MENU] friend profile asks account=%llu for an invite",
           static_cast<unsigned long long>(G().state.rosterId));
       std::thread([rosterId = G().state.rosterId, userId = f->userId] {
-        const evr_social::RpcReply reply = evr_party::InviteFriendToParty(userId);
+        const evr_party::RequestOutcome outcome = evr_party::RequestInvite(userId);
         std::lock_guard<std::mutex> lock(G().mutex);
         if (G().state.rosterId != rosterId) return;
-        G().state.leftLabel = evr_social::PartyInviteLabel(reply);
+        G().state.leftLabel = outcome.label;
         Compose();
       }).detach();
       return;
@@ -438,7 +415,7 @@ void OnPopupEvent(std::uint64_t event, std::uint64_t symbol) noexcept {
     }
     G().state.confirming = false;
     if (G().state.userId.empty()) {
-      G().state.rightLabel = "TRY AGAIN SHORTLY";
+      G().state.rightLabel = "TRY AGAIN";
       Compose();
       Log(Level::Info, "[NEVR.MENU] friend profile unfriend waiting: service account not found yet");
       return;
@@ -451,7 +428,18 @@ void OnPopupEvent(std::uint64_t event, std::uint64_t symbol) noexcept {
   }
 }
 
+// The pop-up's own script writes its stock texts (a Discord link among them) as it opens, so ours are written again.
+constexpr int kWriteAgainAt[] = {30, 90};
+void WriteAgain() {
+  int at = G().sinceOpen.load();
+  if (at < 0) return;
+  ++at;
+  G().sinceOpen.store(at >= kWriteAgainAt[1] ? -1 : at);
+  if (at == kWriteAgainAt[0] || at == kWriteAgainAt[1]) ForgetShown();
+}
+
 void OnFrame() {
+  WriteAgain();
   if (!G().dirty.exchange(false) || !nevr_ui_text::Ready()) return;
   std::lock_guard<std::mutex> lock(G().mutex);
   for (int f = 0; f < kFields; ++f) {
@@ -470,7 +458,7 @@ void OnFrame() {
 
 void ForgetShown() {
   std::lock_guard<std::mutex> lock(G().mutex);
-  for (std::string& t : G().shown) t.clear();
+  G().shown.fill(std::nullopt);
   if (G().state.rosterId != 0) G().dirty.store(true);
 }
 

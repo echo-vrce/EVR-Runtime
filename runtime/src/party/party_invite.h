@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <string>
 #include <thread>
 
@@ -15,6 +16,7 @@ namespace evr_party {
 struct PartyMaker {
   bool (*create)();   // asks for a party unless there is one or one is on its way; false when it cannot be asked for
   bool (*inParty)();  // whether the party exists
+  void (*expect)(std::uint64_t senderId) = nullptr;  // take this player's next invite (party_request.h)
 };
 inline std::atomic<const PartyMaker*> g_partyMaker{nullptr};
 

@@ -17,6 +17,8 @@
 #include <string>
 #include <vector>
 
+#include "party/friend_requests.h"
+
 namespace evr::quest::party {
 
 struct GameOps {
@@ -35,6 +37,10 @@ struct GameOps {
     bool (*isGameCode)(const void* fn) = nullptr;
     // The player's party id (social::AccountId), 0 = none: then no party request is made.
     std::uint64_t (*selfId)() = nullptr;
+    // How far our own download of assets is (evr_party::DownloadPercent).
+    int (*download)() = nullptr;
+    // CR15NetGame's state, evr_party::PopupPlace::kUnknown when it cannot be read.
+    int (*gameState)() = nullptr;
 };
 
 constexpr std::size_t kQuestSlots = 76;
@@ -61,8 +67,18 @@ void Frame();
 struct Work {
     std::vector<std::string> invites;   // Nakama user ids to invite
     std::vector<std::uint64_t> unnamed; // party ids without a name yet
+    std::vector<evr_party::FriendAnswer> friendAnswers;
+    bool fetchFriends = false;          // a friend message arrived: read the waiting requests now
 };
 Work WaitForWork(int timeoutMs);
+void FriendsFetched(const std::vector<evr_party::FriendRequest>& waiting, evr_party::Ask kind);
+void FriendAnswerLost(const std::string& key);
+/// Invites a Nakama user; outside a party this makes one first.
+void InviteUser(const std::string& userId);
+/// The tablet's add friend button, with the player's game account number.
+void AddFriend(std::uint64_t account);
+/// What the invite popup asks now (friend_requests.h FriendReword); kNone: a party invite. Any thread.
+evr_party::Ask FriendTextWanted();
 /// The names request failed: invites are shown at once, without waiting for a name.
 void NamesFailed();
 void ApplyNames(const std::string& rpcBody);

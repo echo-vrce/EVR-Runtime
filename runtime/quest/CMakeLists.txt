@@ -67,7 +67,7 @@ target_include_directories(evr_quest_friends PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} 
 target_link_libraries(evr_quest_friends PUBLIC evr_quest_core evr_quest_platform nlohmann_json::nlohmann_json)
 # The FRIENDS panel in the menu: the PC's panel (runtime/src/friends) over the Quest's game calls.
 target_sources(evr-runtime PRIVATE features/friends/panel_quest.cpp ../src/friends/menu_friends_pack.cpp
-    ../src/friends/menu_friends_profile.cpp ../src/friends/menu_friends_avatars.cpp)
+    ../src/friends/menu_friends_profile.cpp ../src/friends/menu_friends_avatars.cpp ../src/friends/menu_friends_recents.cpp)
 # The CDN (features/cdn). It unpacks zips (zlib, in the NDK) and rewrites manifests (zstd: its sources, no assembly).
 file(GLOB EVRQ_ZSTD_SRC ${evrq_zstd_SOURCE_DIR}/lib/common/*.c ${evrq_zstd_SOURCE_DIR}/lib/compress/*.c
     ${evrq_zstd_SOURCE_DIR}/lib/decompress/*.c)

@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -117,10 +118,8 @@ void Capture(void* behaviour) {
   std::lock_guard<std::mutex> lock(g_captureMutex);
   for (Captured& c : g_captured) {
     if (c.element != element) continue;
-    if (c.hint != behaviour) {
-      c.hint = behaviour;
-      ++c.generation;
-    }
+    c.hint = behaviour;
+    ++c.generation;  // also at the same address: the element is new
     return;
   }
   g_captured.push_back({element, behaviour, 1});
@@ -203,10 +202,16 @@ void ServePicture(std::uint64_t name, const std::vector<std::uint8_t>& rgba, con
     out[i + 2] = rgba[i];
     out[i + 3] = rgba[i + 3];
   }
-  g_keep.push_back(dds);
+  // The same picture again (its player is back on screen): the bytes served before.
+  static auto* last = new std::map<std::uint64_t, std::shared_ptr<const std::vector<std::uint8_t>>>;
+  std::shared_ptr<const std::vector<std::uint8_t>>& kept = (*last)[name];
+  if (kept == nullptr || *kept != *dds) {
+    kept = dds;
+    g_keep.push_back(dds);
+  }
   // The payload (buffer 1) is served by a one-shot override written over the game's own buffer, same size; a transform
   // is offered buffer 0 only. g_keep holds the bytes for the rest of the process.
-  RegisterResourceOverride(kTextureGpuType, name, dds->data(), dds->size(), label.c_str());
+  RegisterResourceOverride(kTextureGpuType, name, kept->data(), kept->size(), label.c_str());
 }
 
 bool PicturesReady() { return nevr_friends_pc::g_picturesReady.load(); }

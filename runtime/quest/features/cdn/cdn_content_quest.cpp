@@ -145,7 +145,7 @@ bool AddFriendsPictures(const std::string& servedDir, Base* base) {
         evr_cdn::Layered next = *stock;
         const std::string file = servedDir + "/friends_0";
         why = "they cannot be built or written";
-        if (fp::BuildFriendsPictures(fp::kAndroid, nevr_friends_canvas::kRows, nevr_friends_canvas::kSlots, &set) &&
+        if (fp::BuildFriendsPictures(fp::kAndroid, nevr_friends_canvas::kPictureRows, nevr_friends_canvas::kSlots, &set) &&
             evr_cdn::OpenManifestFile(std::string(set.manifest.begin(), set.manifest.end()), &manifest) &&
             evr::WriteFileAtomic(file, std::string(set.package.begin(), set.package.end())) &&
             evr_cdn::LayOver(&next, manifest, {{0, file}}, &why)) {

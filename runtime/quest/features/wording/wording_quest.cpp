@@ -11,13 +11,17 @@
 #include <string>
 
 #include "features/invite/invite_quest.h"
+#include "features/party/party_object.h"
 #include "features/profiler/stopwatch.h"
 #include "features/regions/guild_hint.h"
+#include "features/uitext/uitext_quest.h"
 #include "features/updates/updates_quest.h"
 #include "features/wording/wording_logic.h"
 #include "crash/guard.h"
 #include "hook/hook.h"
 #include "log/log.h"
+#include "cdn/cdn_progress.h"
+#include "evr/ui_text.h"
 #include "game/switches.h"
 
 namespace evr::quest::wording {
@@ -58,6 +62,8 @@ Ret DSetText(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, ui
     if (const char* u = evr::quest::updates::FilterText(a2, text)) text = u;  // lane U1 (stage B only rewrites)
     if (const char* g = evr::quest::regions::FilterText(a2, text)) text = g;  // lane U3: the GUILD row's hint (stage B)
     if (const char* c = evr::quest::invite::FilterText(a2, text)) text = c;  // the created invite code
+    if (const char* f2 = evr_party::FriendReword(text, evr::quest::party::FriendTextWanted())) text = f2;  // the invite popup
+    uitext::SawText(a0, a1, a2, text);
     const char* ours = nullptr;
     const bool on = g_stageB.load(std::memory_order_relaxed);
     const char* pass = TextToPass(text, on, &ours);

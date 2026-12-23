@@ -57,4 +57,7 @@ inline Check Post(Request request) {
              ? Check::Ok
              : Check::Refused;
 }
+inline Check Move(Target target, float x, float y) {
+  return evr::PostUiMove(target.actor, target.item, x, y) == evr::UiTextResult::Queued ? Check::Ok : Check::Refused;
+}
 }  // namespace nevr_ui_text

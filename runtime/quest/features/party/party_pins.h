@@ -51,6 +51,15 @@ constexpr Pin kIsPartyMember = {"IsPartyMember", "_ZNK10NRadEngine8NRadGame11CR1
 constexpr Pin kPartyMemberIndex = {"PartyMemberIndex", "_ZNK10NRadEngine8NRadGame11CR15NetGame16PartyMemberIndexERKNS_9SNSUserIDE",
                                    0x0126de70, 0x268, 0xd101c3ff};
 
+// CR15NetGame::OpenFriendRequestUI(SNSUserID): x1 platform, x2 account number.
+constexpr Pin kOpenFriend = {"OpenFriendRequestUI", "_ZN10NRadEngine8NRadGame11CR15NetGame19OpenFriendRequestUIENS_9SNSUserIDE",
+                             0x0129bd50, 388, 0xa9be53f5};
+// CR15ArmComputerOpenDialogNode::Enter(data): the title at +0x28, the question at +0x68, 64 bytes each.
+constexpr Pin kOpenDialog = {"ArmDialog", "_ZN10NRadEngine8NRadGame29CR15ArmComputerOpenDialogNode5EnterERKNS0_33SR15ArmComputerOpenDialogNodeDataE",
+                             0x01fa0a38, 984, 0xf81b0ffc};
+constexpr std::size_t kDialogQuestion = 0x68;
+constexpr std::size_t kDialogText = 64;
+
 // SClientData's vtable symbol and the address point (+0x10). The broadcaster handed to Raise must carry this vptr and
 // vptr[kSendSlot] must be ClientSend, else nothing is sent (the PC's party_pc.cpp:870-876 check).
 constexpr const char* kClientDataVtable = "_ZTVN10NRadEngine11SClientDataE";

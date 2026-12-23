@@ -57,7 +57,7 @@ nevr_friends_edits::Edits& Edits() {
 
 bool WritePicturesSet(const std::string& data_root) {
   fp::PackageSet set;
-  if (!fp::BuildFriendsPictures(fp::kWin10, fc::kRows, fc::kSlots, &set)) {
+  if (!fp::BuildFriendsPictures(fp::kWin10, fc::kPictureRows, fc::kSlots, &set)) {
     Log(EchoVR::LogLevel::Warning, "[NEVR.MENU] friends panel pictures set NOT written reason=build_failed");
     return false;
   }

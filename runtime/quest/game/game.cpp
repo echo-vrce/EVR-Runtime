@@ -181,7 +181,7 @@ Ret DR15GameUpdate(EVR_ARGS) {  // (this, u64)
         if (pass == kGoodStartPasses) StartIsGood();
         evr::quest::actors::OnFrame(reinterpret_cast<const void*>(a0)); prof::Lap(prof::kActors);  // where the loaded spaces are listed
         evr::quest::friends::OnFrame(); prof::Lap(prof::kFriends);   // the friends roster adopt
-        evr::quest::party::OnFrame(); prof::Lap(prof::kParty);     // party (after friends, party README)
+        evr::quest::party::OnFrame(reinterpret_cast<void*>(a0)); prof::Lap(prof::kParty);     // party (after friends, party README)
         evr::quest::updates::OnFrame(); prof::Lap(prof::kUpdates);   // the loader poll, card show/hide
         evr::quest::earlyquit::OnFrame(); prof::Lap(prof::kEarlyquit); // the warning bit (stage B)
         evr::quest::invite::OnFrame(reinterpret_cast<void*>(a0)); prof::Lap(prof::kInvite);  // a staged join (stage B); x0 is the CR15Game
@@ -598,9 +598,9 @@ void SetUp(const std::string& root) {
     evr::quest::fullview::SetPlainSources([] { return evr::quest::cdn::SideBytes("evr_sight_plain_movers.bin"); },
                                           [] { return evr::quest::cdn::SideBytes("evr_sight_plain_blocks.bin"); }, &evr::quest::maps::ChristmasLobby);
     evr::quest::fullview::Install(h, m.bias, root);
+    evr::quest::drawset::Install(h, m.bias, root);
     evr::quest::settingspage::Install(h, m.bias);     // before VR starts and the menu loads (evr-on-settingspage)
     evr::quest::profiler::SetViewSource(&evr::quest::fullview::View);
-    evr::quest::drawset::Install(h, m.bias, root);
     evr::quest::profiler::SetPoolSource(&evr::quest::gameheap::Free);
     evr::quest::profiler::Install(h, m.bias, root);   // evr-on-profiler
     evr::quest::actors::Install(h, m.bias);  // the game calls behind evr/actors.h and evr/events.h

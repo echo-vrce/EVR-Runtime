@@ -62,8 +62,13 @@ add_executable(evr_tests
   tests/menu/test_evr_settings.cpp
   tests/menu/test_multiplayer.cpp
   tests/social/test_roster_cell.cpp
+  tests/social/test_recents.cpp
+  tests/friends/test_friends_layout.cpp
+  tests/party/test_party_request.cpp
+  tests/party/test_party_download.cpp
   tests/party/test_party_rules.cpp
   tests/party/test_party_invite.cpp
+  tests/party/test_friend_requests.cpp
   tests/party/test_party_share.cpp
   tests/content/test_content_sets.cpp
   tests/combat/test_manifest_merge.cpp
@@ -114,7 +119,7 @@ target_link_libraries(evr_core PUBLIC evr_minhook winhttp)
 add_library(evr_runtime SHARED src/runtime_main.cpp src/menu/create_join_pc.cpp src/menu/invite_pc.cpp src/menu/regions_pc.cpp src/menu/config_switch.cpp src/menu/config_switch_pc.cpp
   src/maps/maps_pc.cpp src/maps/lobby_ask_pc.cpp src/core/gpu_lost_pc.cpp
   src/friends/friends_install_pc.cpp src/friends/friends_panel_resources.cpp src/friends/friends_panel_pc.cpp
-  src/friends/menu_friends_pack.cpp src/friends/menu_friends_profile.cpp src/friends/menu_friends_avatars.cpp
+  src/friends/menu_friends_pack.cpp src/friends/menu_friends_recents.cpp src/friends/menu_friends_profile.cpp src/friends/menu_friends_avatars.cpp
   src/social/social_pc.cpp src/login/login_pc.cpp src/login/ovr_platform_pc.cpp src/login/ovr_diag_pc.cpp
   src/login/unlocks_probe_pc.cpp src/cdn/cdn_pc.cpp src/cdn/cdn_store_pc.cpp src/cdn/cdn_terminal_pc.cpp
   src/updates/news_texture_pc.cpp src/updates/updates_pc.cpp

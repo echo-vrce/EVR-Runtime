@@ -1,4 +1,5 @@
 // social_pc.cpp: Atlas access for the runtime on PC (social.h).
+#include "social/presence.h"
 #include "social/social.h"
 
 #include <windows.h>
@@ -132,11 +133,6 @@ RosterState& R() {
   return r;
 }
 
-std::string Lower(std::string s) {
-  for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  return s;
-}
-
 bool FetchRoster(Roster* out) {
   const std::string base = ServiceBase();
   const std::string token = Token();
@@ -166,10 +162,8 @@ bool FetchRoster(Roster* out) {
     Log(LogLevel::Warning, "[EVR.SOCIAL] friend list unreadable bytes=%zu", reply.body.size());
     return false;
   }
-  std::stable_sort(out->friends_.begin(), out->friends_.end(), [](const Friend& a, const Friend& b) {
-    if (a.online != b.online) return a.online;
-    return Lower(a.name) < Lower(b.name);
-  });
+  SortFriends(&out->friends_);
+  FetchPresence(out);
   return true;
 }
 
@@ -334,9 +328,9 @@ RpcReply InviteToParty(const std::string& userId) {
 
 const char* PartyInviteLabel(const RpcReply& r) {
   if (r.ok) return "INVITED";
-  if (r.error == "not_in_game") return "JOIN A GAME FIRST";
-  if (r.error == "not_in_party") return "MAKE A PARTY FIRST";
-  if (r.error == "target_offline") return "FRIEND IS OFFLINE";
+  if (r.error == "not_in_game") return "NOT IN GAME";
+  if (r.error == "not_in_party") return "NO PARTY";
+  if (r.error == "target_offline") return "OFFLINE";
   if (r.status == 404) return "INVITES SOON";
   return "TRY AGAIN";
 }

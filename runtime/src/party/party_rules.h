@@ -256,6 +256,7 @@ class Party {
     selfUuid_ = PlayerUuid(accountId);
   }
   std::uint64_t Self() const { return self_; }
+  const Uuid& SelfUuid() const { return selfUuid_; }
 
   // -- what the game reads --
   std::uint64_t PartyId() const { return partyId_; }

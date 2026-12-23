@@ -1,8 +1,8 @@
 // party/party_share.h: what goes around the party's shared JSON, on the PC and the Quest alike. Pure, tested without
 // the game.
 //
-// Atlas relays the leader's party data and each member's own data as JSON. Three things get lost on the way, and each
-// is put right here:
+// Atlas relays the leader's party data and each member's own data as JSON. What gets lost
+// or is missing on the way is put right here:
 //   - Who is who. The party protocol knows members by their Discord id, a match knows players by their game account.
 //     The game finds party members in a lobby by account (the staging area shows only them, the tablet marks them), so
 //     each runtime adds its own account number to its member data, under "evr|account".
@@ -11,7 +11,8 @@
 //     leader without them, a rounded id of a known match type is put back.
 //   - What the search is for. The game says "Finding Match" to members whenever the leader's shared status starts a
 //     search, also for the way back to a lobby. Members are pulled along then, so that search reads as no search.
-// The game never sees our two keys.
+//   - Who still downloads. The leader waits for a member whose runtime says so under "evr|download" (party_download.h).
+// The game never sees our keys.
 #pragma once
 
 #include <array>
@@ -24,6 +25,7 @@
 namespace evr_party {
 
 inline constexpr char kAccountKey[] = "evr|account";
+inline constexpr char kDownloadKey[] = "evr|download";  // a member's own: how far its download of assets is, 0..100
 inline constexpr char kExactKey[] = "evr|exact";
 inline constexpr char kStatusKey[] = "mm|status";
 inline constexpr char kGameTypeKey[] = "mm|gametype";
@@ -42,12 +44,13 @@ inline std::string DumpShared(const nlohmann::json& j) {
 }
 
 /// Our data as it is sent: with our account number (0: not known, or not a member's data) and exact copies of every
-/// number a double cannot hold. `json` as it is when it is no object or would grow past what Atlas takes.
-inline std::string ForSending(const std::string& json, std::uint64_t account) {
+/// number a double cannot hold, and while we download assets how far that is (0..100; -1: nothing to say). `json` as it is when it is no object or would grow past what Atlas takes.
+inline std::string ForSending(const std::string& json, std::uint64_t account, int download = -1) {
   nlohmann::json j = nlohmann::json::parse(json, nullptr, false);
   if (j.is_discarded() || !j.is_object()) return json;
   j.erase(kAccountKey);
   j.erase(kExactKey);
+  j.erase(kDownloadKey);
   nlohmann::json exact = nlohmann::json::object();
   constexpr std::int64_t kWhole = std::int64_t{1} << 53;
   for (const auto& [key, value] : j.items()) {
@@ -61,6 +64,7 @@ inline std::string ForSending(const std::string& json, std::uint64_t account) {
   }
   if (!exact.empty()) j[kExactKey] = exact;
   if (account != 0) j[kAccountKey] = std::to_string(account);
+  if (download >= 0) j[kDownloadKey] = download;
   std::string out = DumpShared(j);
   return out.size() <= kMaxShared ? out : json;
 }
@@ -68,11 +72,12 @@ inline std::string ForSending(const std::string& json, std::uint64_t account) {
 struct Received {
   std::string json;           // for the game
   std::uint64_t account = 0;  // the member's game account number; 0: their runtime does not say
+  int download = -1;          // how far the member's download of assets is, 0..100; -1: none
 };
 
 /// What another member shared, as the game gets it (see the top of this file).
 inline Received FromParty(const std::string& json) {
-  Received out{json, 0};
+  Received out{json, 0, -1};
   nlohmann::json j = nlohmann::json::parse(json, nullptr, false);
   if (j.is_discarded() || !j.is_object()) return out;
 
@@ -83,6 +88,14 @@ inline Received FromParty(const std::string& json) {
         out.account = std::strtoull(text.c_str(), nullptr, 10);
     }
     j.erase(a);
+  }
+
+  if (const auto d = j.find(kDownloadKey); d != j.end()) {
+    if (d->is_number()) {
+      const double percent = d->get<double>();
+      if (percent >= 0 && percent <= 100) out.download = static_cast<int>(percent);
+    }
+    j.erase(d);
   }
 
   // The exact copy counts only where it is the same number: the server writes some keys itself.

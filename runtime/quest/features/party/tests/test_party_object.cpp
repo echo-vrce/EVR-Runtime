@@ -4,12 +4,15 @@
 // object), with the Quest signatures (ids returned in x0).
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "features/party/party_object.h"
+#include "party/party_download.h"
 #include "party/party_invite.h"
 #include "party/party_rules.h"
 #include "party/party_share.h"
@@ -43,6 +46,7 @@ RpcReply InviteToParty(const std::string&) { return {}; }
 }  // namespace evr_social
 
 namespace {
+int g_download = -1;              // our own download of assets
 
 constexpr std::uint64_t kMe = 123456789012345678ULL;
 constexpr std::uint64_t kParty = 0x1122334455667788ULL;
@@ -123,14 +127,18 @@ F Slot(std::size_t i) {
     return reinterpret_cast<F>(Vtable()[i]);
 }
 
+int g_gameState = evr_party::PopupPlace::kUnknown;
 void Fresh() {
     GameOps ops;
+    g_gameState = evr_party::PopupPlace::kUnknown;
     ops.jsonDecode = FakeDecode;
     ops.jsonReset = FakeReset;
     ops.jsonEncode = FakeEncode;
     ops.sendToPeer = FakeSend;
     ops.isGameCode = FakeIsGameCode;
     ops.selfId = FakeSelf;
+    ops.download = [] { return g_download; };
+    ops.gameState = [] { return g_gameState; };
     g_sent.clear();
     g_calls.clear();
     g_broadcasterKnown = 1;
@@ -448,4 +456,143 @@ TEST(PartyObject, NamesFromTheServiceReplaceThePlaceholder) {
     EXPECT_STREQ(Slot<const char* (*)(void*, std::uint32_t)>(29)(Object(), 0), "PLAYER");
     ApplyNames("{\"names\":{\"123456789012345678\":\"Test Me\"}}");
     EXPECT_STREQ(Slot<const char* (*)(void*, std::uint32_t)>(29)(Object(), 0), "Test Me");
+}
+
+// ---- friend requests: the tablet's button, and the popup they borrow from party invites ----
+
+TEST(PartyObject, AddFriendAsksAtlasOnceForAPlayer) {
+    Fresh();
+    Login();
+    Slot<void (*)(void*, std::uint32_t, std::uint64_t)>(38)(Object(), 0, 0x5555);
+    Slot<void (*)(void*, std::uint32_t, std::uint64_t)>(38)(Object(), 0, 0x5555);  // pressed twice
+    Slot<void (*)(void*, std::uint32_t, std::uint64_t)>(38)(Object(), 0, 0);
+    Frame();
+    ASSERT_EQ(g_sent.size(), 1u);
+    EXPECT_EQ(g_sent[0].symbol, sym::kFriendInvite);
+    ASSERT_EQ(g_sent[0].bytes.size(), 0x28u);
+    EXPECT_EQ(Read64(g_sent[0].bytes.data() + 0x20), 0x5555u);
+}
+
+TEST(PartyObject, AFriendRequestTakesTheInvitePopup) {
+    for (const std::size_t slot : {std::size_t{74}, std::size_t{75}}) {
+        Fresh();
+        Login();
+        const auto count = [] { return Slot<std::uint32_t (*)(void*)>(71)(Object()); };
+        const auto popups = [] {
+            int n = 0;
+            for (const auto& c : g_calls) n += c.first == 114 ? 1 : 0;
+            return n;
+        };
+        EXPECT_FALSE(Dispatch(g_broadcaster, sym::kFriendInviteNotify, kPeer, Two(0, 9).data(), 16));  // the game's too
+        EXPECT_TRUE(WaitForWork(0).fetchFriends);
+        FriendsFetched({{"bob-user", "Test Bravo", Ask::kFriend, ""}}, Ask::kFriend);
+        Update();
+        EXPECT_EQ(count(), 0u);
+        EXPECT_EQ(FriendTextWanted(), Ask::kNone);
+        for (int i = 0; i < 400 && popups() == 0; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            Update();
+            if (count() == 0 && FriendTextWanted() != Ask::kNone) EXPECT_EQ(popups(), 0);  // the text is ready first
+        }
+        ASSERT_EQ(popups(), 1);
+        EXPECT_EQ(FriendTextWanted(), Ask::kFriend);
+        ASSERT_EQ(count(), 1u);
+        EXPECT_STREQ(Slot<const char* (*)(void*, std::int32_t)>(72)(Object(), 0), "Test Bravo");
+        Slot<void (*)(void*, std::int32_t)>(slot)(Object(), 0);
+        EXPECT_EQ(count(), 0u);
+        const Work w = WaitForWork(0);
+        ASSERT_EQ(w.friendAnswers.size(), 1u);
+        EXPECT_EQ(w.friendAnswers[0].userId, "bob-user");
+        EXPECT_EQ(w.friendAnswers[0].accept, slot == 74);
+        Frame();
+        EXPECT_TRUE(g_sent.empty());  // no party answer went out
+    }
+}
+
+TEST(PartyObject, WeSayHowFarOurDownloadIs) {
+    Fresh();
+    Login();
+    g_download = 40;
+    Slot<void (*)(void*, std::uint64_t)>(8)(Object(), kAliceKey);
+    Frame();
+    Dispatch(g_broadcaster, sym::kCreateSuccess, kPeer, Two(kParty, kMe).data(), 16);
+    Update();
+    Frame();
+    EXPECT_EQ(FromParty(LastShared(kScopeMember)).download, 40);
+    g_download = -1;
+    Update();
+    Frame();
+    EXPECT_EQ(FromParty(LastShared(kScopeMember)).download, -1);
+}
+
+TEST(PartyObject, TheLeaderWaitsForAMembersDownload) {
+    Fresh();
+    Login();
+    constexpr std::uint64_t alice = 0xA11CE;
+    Slot<void (*)(void*, std::uint64_t)>(8)(Object(), kAliceKey);
+    Frame();
+    Dispatch(g_broadcaster, sym::kCreateSuccess, kPeer, Two(kParty, kMe).data(), 16);
+    Dispatch(g_broadcaster, sym::kJoinNotify, kPeer, Two(0, alice).data(), 16);
+    Update();
+    EXPECT_EQ(evr_cdn::g_partyWait.load(), -1);
+    const auto busy = DataMsg(alice, 1, ForSending("{}", 7, 30));
+    Dispatch(g_broadcaster, sym::kDataNotify, kPeer, busy.data(), busy.size());
+    Update();
+    EXPECT_EQ(evr_cdn::g_partyWait.load(), 30);
+    const auto count = [] { return Slot<std::uint32_t (*)(void*)>(71)(Object()); };
+    for (int i = 0; i < 400; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        Update();
+        ASSERT_EQ(count(), 0u);  // the terminals say it; the invite popup stays shut
+    }
+    const auto done = DataMsg(alice, 2, ForSending("{}", 7));
+    Dispatch(g_broadcaster, sym::kDataNotify, kPeer, done.data(), done.size());
+    Update();
+    EXPECT_EQ(evr_cdn::g_partyWait.load(), -1);
+}
+
+TEST(PartyObject, TheTerminalsHearThatSomeoneLeft) {
+    Fresh();
+    Login();
+    constexpr std::uint64_t alice = 0xA11CE;
+    Slot<void (*)(void*, std::uint64_t)>(8)(Object(), kAliceKey);
+    Frame();
+    Dispatch(g_broadcaster, sym::kCreateSuccess, kPeer, Two(kParty, kMe).data(), 16);
+    Dispatch(g_broadcaster, sym::kJoinNotify, kPeer, Two(kParty, alice).data(), 16);
+    evr_cdn::g_partySmaller = false;
+    Update();
+    EXPECT_FALSE(evr_cdn::g_partySmaller.load());  // someone came
+    Dispatch(g_broadcaster, sym::kKickNotify, kPeer, Two(kParty, alice).data(), 16);
+    Update();
+    EXPECT_TRUE(evr_cdn::g_partySmaller.load());
+}
+
+TEST(PartyObject, ARequestDuringLoadingWaitsForTheLobby) {
+    Fresh();
+    Login();
+    const auto popups = [] {
+        int n = 0;
+        for (const auto& c : g_calls) n += c.first == 114 ? 1 : 0;
+        return n;
+    };
+    const auto run = [&popups](int ms, int until) {
+        for (int i = 0; i < ms / 10 && popups() < until; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            Update();
+        }
+    };
+    g_gameState = 7;  // loading a level
+    Update();
+    FriendsFetched({{"bob-user", "Test Bravo", Ask::kParty, "1"}}, Ask::kParty);
+    run(4500, 1);
+    EXPECT_EQ(popups(), 0);
+    g_gameState = evr_party::PopupPlace::kInGame;
+    run(9000, 1);
+    EXPECT_EQ(popups(), 1);
+    g_gameState = 7;  // the next level, without an answer
+    run(200, 2);
+    EXPECT_EQ(popups(), 1);
+    g_gameState = evr_party::PopupPlace::kInGame;
+    run(9000, 2);
+    EXPECT_EQ(popups(), 2);
 }

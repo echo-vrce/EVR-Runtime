@@ -45,7 +45,7 @@ t friends_roster $F/friends/tests/test_friends_roster.cpp $F/friends/friends_ros
 t friends_standin $F/friends/tests/test_friends_standin.cpp $F/friends/friends_roster.cpp $F/friends/friends_quest.cpp $NET $HOOK
 t friends_astc $F/friends/tests/test_astc_encode.cpp
 S=runtime/src/friends
-t friends_panel $F/friends/tests/test_panel_quest.cpp $F/friends/panel_quest.cpp $F/friends/friends_roster.cpp $S/menu_friends_pack.cpp $S/menu_friends_profile.cpp $S/menu_friends_avatars.cpp "$OUT/libzstd.a" -lz $LOG
+t friends_panel $F/friends/tests/test_panel_quest.cpp $F/friends/panel_quest.cpp $F/friends/friends_roster.cpp $S/menu_friends_pack.cpp $S/menu_friends_profile.cpp $S/menu_friends_avatars.cpp $S/menu_friends_recents.cpp "$OUT/libzstd.a" -lz $LOG
 t configswitch $F/configswitch/tests/test_configswitch.cpp $F/configswitch/configswitch_quest.cpp runtime/src/menu/config_switch.cpp $F/social/social_token.cpp $NET $HOOK
 t invite_logic $F/invite/tests/test_invite_logic.cpp $F/invite/invite_logic.cpp
 t invite_standin $F/invite/tests/test_invite_standin.cpp $F/invite/invite_logic.cpp $F/invite/invite_quest.cpp $F/uitext/uitext_quest.cpp $NET $LOG

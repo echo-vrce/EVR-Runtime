@@ -205,7 +205,9 @@ TEST(FriendsStandIn, InstallGateEndToEnd) {
     const auto seen = s.Requests();
     ASSERT_GE(seen.size(), 1u);
     EXPECT_EQ(seen[0].auth, "Bearer test-token-2");
-    for (const auto& q : seen) EXPECT_EQ(q.target, "/v2/friend?limit=100&state=0");
+    EXPECT_EQ(seen[0].target, "/v2/friend?limit=100&state=0");
+    for (const auto& q : seen)  // the friends, then where they are (social/presence.h)
+        EXPECT_TRUE(q.target == "/v2/friend?limit=100&state=0" || q.target == "/v2/rpc/friends/presence?unwrap") << q.target;
 }
 
 // Lane B14: one address for every feature. Without evr-friends-service the base is features/social's (the base source);

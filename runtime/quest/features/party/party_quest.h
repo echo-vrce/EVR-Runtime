@@ -35,7 +35,7 @@ std::uint64_t OnSocialAccessor(std::uint64_t stock);
 /// True = a party reply taken by stage B (the game has no listener for it).
 bool OnTcpRaise(std::uint64_t self, std::uint64_t symbol, std::uint64_t peer, std::uint64_t data, std::uint64_t size);
 
-/// Game-loop thread, once per frame (the frame detour's x1 == 0 pass).
-void OnFrame();
+/// Game-loop thread, once per frame (the frame detour's x1 == 0 pass), with x0 (the CR15Game).
+void OnFrame(void* r15game);
 
 }  // namespace evr::quest::party

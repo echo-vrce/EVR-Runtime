@@ -4,6 +4,7 @@
 #include <unistd.h>
 
 #include <array>
+#include <atomic>
 #include <cstring>
 #include <map>
 #include <string>
@@ -18,6 +19,7 @@
 #include "features/resources/resources_core.h"
 #include "features/uitext/uitext_quest.h"
 #include "friends/friends_canvas.h"
+#include "friends/friends_layout.h"
 #include "friends/friends_panel_platform.h"
 #include "friends/menu_friends_pack.h"
 #include "social/social.h"
@@ -32,6 +34,8 @@ constexpr std::uint64_t kPanelActor = 0x9E0BF5FE92ABA570ULL;
 evr_social::Roster g_roster;
 std::map<std::uint64_t, std::string> g_texts;  // what the panel's items show
 int g_posts = 0;
+std::map<std::uint64_t, std::array<float, 2>> g_places;
+std::atomic<int> g_asked{0};
 
 struct Canvas {
     void** vtable = nullptr;
@@ -87,6 +91,7 @@ struct Click {
 };
 
 std::string Text(const char* item) { return g_texts[evr::Symbol64(item)]; }
+std::array<float, 2> Place(const char* item) { return g_places[evr::Symbol64(item)]; }
 
 }  // namespace
 
@@ -95,6 +100,10 @@ void OnComponentEvent(void (*)(std::uint64_t, std::uint64_t)) {}
 UiTextResult PostUiText(std::uint64_t, std::uint64_t item, const std::string& text) {
     ++g_posts;
     g_texts[item] = text;
+    return UiTextResult::Queued;
+}
+UiTextResult PostUiMove(std::uint64_t, std::uint64_t item, float x, float y) {
+    g_places[item] = {x, y};
     return UiTextResult::Queued;
 }
 bool RegisterResourceTransform(std::uint64_t, std::uint64_t, ResourceTransform, void*, const char*) { return true; }
@@ -117,7 +126,14 @@ std::string Token() { return ""; }
 void Remove(std::uint64_t) {}
 void RefreshSoon() {}
 std::uint64_t AccountId() { return 0; }
-RpcReply CallRpc(const std::string&, const std::string&) { return {}; }
+RpcReply CallRpc(const std::string& id, const std::string&) {
+    RpcReply r;
+    r.ok = true;
+    if (id == "friends/recent") r.body = R"({"players":[{"id":"m1","name":"test_met","where":"match","state":"none"}]})";
+    else if (id == "friends/request") ++g_asked, r.body = R"({"state":"sent"})";
+    else r.ok = false;
+    return r;
+}
 RpcReply InviteToParty(const std::string&) { return {}; }
 const char* PartyInviteLabel(const RpcReply&) { return ""; }
 }  // namespace evr_social
@@ -166,24 +182,42 @@ TEST_F(Panel, BRowsAreWrittenOnceAndAgainForANewCanvas) {
     EXPECT_EQ(Text("friend0_name"), "test_other");
 }
 
-TEST_F(Panel, CInviteModeTicksRows) {
-    Click invite("evt_friends_invite_btn_clicked", "play_btn", 0xFFFFFFFF0001ull);
-    invite.Send();
+TEST_F(Panel, CShowRecentsAndBack) {
+    EXPECT_EQ(Text("header_txt"), "FRIENDS");
+    EXPECT_EQ(Place("page_recents")[1], nevr_friends_layout::kHidden);
+    EXPECT_EQ(Text("band0_txt"), "ONLINE (1)");
+    EXPECT_EQ(Place("band0_row")[1], nevr_friends_layout::kListTop);
+    EXPECT_EQ(Place("friend0_row")[1], nevr_friends_layout::kListTop + nevr_friends_layout::kBandPitch);
+    EXPECT_EQ(Place("friend2_row")[1], nevr_friends_layout::kHidden);
+    Click show("evt_friends_invite_btn_clicked", "play_btn", 0xFFFFFFFF0001ull);
+    show.Send();
     Frame();
-    EXPECT_EQ(Text("play_text"), "CANCEL");
-    EXPECT_EQ(Text("friend0_mark"), "SELECT");
-    Click row("evt_friend0_btn_clicked", "friend0_btn", 0xFFFFFFFF0001ull);
-    row.Send();
     Frame();
-    EXPECT_EQ(Text("friend0_mark"), "SELECTED");
-    EXPECT_EQ(Text("play_text"), "SEND INVITES (1)");
-    invite.Send();
+    EXPECT_EQ(Text("header_txt"), "RECENT PLAYERS");
+    EXPECT_EQ(Place("page_recents")[1], 0);
+    EXPECT_EQ(Place("page_friends")[1], nevr_friends_layout::kHidden);
+    EXPECT_EQ(Text("recent0_name"), "test_met");
+    EXPECT_EQ(Text("recent0_addtxt"), "SEND REQUEST");
+    Click hidden("evt_friend0_btn_clicked", "friend0_btn", 0xFFFFFFFF0001ull);  // not on screen: nothing opens
+    const std::uint64_t was = hidden.event[0];
+    hidden.Send();
+    EXPECT_EQ(hidden.event[0], was);
+    Click add("evt_recent0_add_clicked", "recent0_add", 0xFFFFFFFF0001ull);
+    add.Send();
+    add.Send();
     Frame();
-    EXPECT_EQ(Text("play_text"), "INVITE FRIENDS");
-    Click other("evt_friends_invite_btn_clicked", "someone_elses", 0xFFFFFFFF0000ull);  // another actor's event
+    Frame();
+    EXPECT_EQ(Text("recent0_addtxt"), "REQUEST SENT");
+    EXPECT_EQ(g_asked, 1);
+    Click other("evt_recents_back_btn_clicked", "someone_elses", 0xFFFFFFFF0000ull);  // another actor's event
     other.Send();
     Frame();
-    EXPECT_EQ(Text("play_text"), "INVITE FRIENDS");
+    EXPECT_EQ(Text("header_txt"), "RECENT PLAYERS");
+    Click back("evt_recents_back_btn_clicked", "back_btn", 0xFFFFFFFF0001ull);
+    back.Send();
+    Frame();
+    EXPECT_EQ(Text("header_txt"), "FRIENDS");
+    EXPECT_EQ(Place("page_friends")[1], 0);
 }
 
 TEST_F(Panel, DARowClickOpensTheProfileThroughTheEventsWords) {
@@ -197,6 +231,23 @@ TEST_F(Panel, DARowClickOpensTheProfileThroughTheEventsWords) {
     const std::uint64_t was = empty.event[0];
     empty.Send();
     EXPECT_EQ(empty.event[0], was);
+}
+
+// The pop-up's script writes stock texts (a Discord link) as it opens; an offline friend's party line is empty.
+TEST_F(Panel, DBAnEmptyLineStillReplacesTheStockText) {
+    const std::uint64_t link = evr::Symbol64("linktext");
+    g_texts[link] = "Discord: https://...";
+    Click row("evt_friend1_btn_clicked", "friend1_btn", 0xFFFFFFFF0001ull);  // offline
+    row.Send();
+    fq::OnPanelFrame();
+    EXPECT_EQ(g_texts[link], "");
+    g_texts[link] = "Discord: https://...";  // the script was later than us
+    for (int i = 0; i < 30; ++i) fq::OnPanelFrame();
+    EXPECT_EQ(g_texts[link], "");
+    for (int i = 0; i < 70; ++i) fq::OnPanelFrame();
+    const int posts = g_posts;
+    for (int i = 0; i < 100; ++i) fq::OnPanelFrame();
+    EXPECT_EQ(g_posts, posts);  // then no more
 }
 
 TEST_F(Panel, EPicturesAreAskedForOnlyFromALiveCanvas) {
