@@ -49,7 +49,7 @@ of what Echo draws for nothing.
    cast without their walls: from inside, 97 % of all directions met no wall, and nearly everything counted as seen. By the
    tables, looking from (36, 2, -20) at the window to the main lobby: 534 of 741 pieces, all of the light string, all 38 bulbs behind
    the spawn, about 340 draws and 1,040,000 triangles, of which 182 pieces, 4 lights, no bulb, about 160 draws and 400,000 triangles
-   are in the line of sight. The Christmas pack has a second set, `evr_sight_combat*.bin`, cast with those walls and with the wall
+   are in the line of sight (by the new tables: 215 pieces, 4 lights, no bulb, about 170 draws and 450,000 triangles). The Christmas pack has a second set, `evr_sight_combat*.bin`, cast with those walls and with the wall
    between open. `features/cdn` puts it in place of the first when all of the combat pack is in use, not when it is there for the snow
    only (log: `the Christmas lobby as seen with combat's rooms: 3 of 3 tables`). **Not measured on a headset yet.**
 

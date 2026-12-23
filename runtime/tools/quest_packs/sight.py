@@ -20,8 +20,10 @@ does not draw what stands behind a wall (runtime/quest/features/fullview, sight.
 
 The small tables (`movers`, and both with --plain): `sight <folder> 1 2`, then audits of 300000 eyes with new seeds until they find
 next to nothing; each puts what it finds into the table. For the Christmas lobby's `movers`, `sight.py grow --but-last --dir <folder>`
-goes between. Its `blocks` are too many for all that: 2 3, `sight.py grow --dir <folder>`, then audits of 12000 eyes. The caster passes over places inside walls, from where all walls are seen
-through; a cell with no other place stays unknown.
+goes between. Its `blocks` are too many for all that: 2 3, `sight.py grow --dir <folder>`, then audits of 12000 eyes. With `--combat` the
+pieces need 2 4, not 2 3: the walls are finer there and audits kept finding 0.02 to 0.03 % (0.01 % with 2 4; the tables without combat's
+rooms have 0.008 %). `grow` finds more still, but draws half again as much. The caster passes over places inside walls, from where all
+walls are seen through; a cell with no other place stays unknown.
 
 A piece counts as hidden from a cell only when no straight line from any of its eye points (at most 1 m apart) to any point
 of the piece misses the lobby's plain walls. Glass, screens, cages, holograms, grips and other pieces never hide anything.
