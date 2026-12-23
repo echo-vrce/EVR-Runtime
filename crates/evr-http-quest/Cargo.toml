@@ -2,7 +2,7 @@
 name = "evr-http-quest"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 description = "HTTP(S) and SHA-256 for the Quest runtime: one static library with a C ABI, wrapped by runtime/quest/platform"
 
 [lib]

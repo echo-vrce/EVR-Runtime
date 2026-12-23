@@ -1,0 +1,80 @@
+EVR-Runtime Attribution License, version 1.0
+
+Copyright (c) 2026 heisthecat31 and the EVR-Runtime contributors
+https://github.com/echo-vrce/EVR-Runtime
+
+1. Definitions
+
+"Software" means the source code, documentation, build scripts and compiled
+files of EVR-Runtime, except the third-party material described in section 5.
+
+"Derived Work" means any work that contains, modifies, translates, ports or is
+otherwise based on all or part of the Software, in source or compiled form.
+
+"Use" means to copy, modify, publish, distribute, sublicense or sell the
+Software or a Derived Work, or to offer it to others as a service.
+
+2. Permission
+
+Permission is granted, free of charge, to any person obtaining a copy of the
+Software, to run it and to Use it, provided that the conditions below are met.
+
+3. Conditions: credit and direct link
+
+Anyone who Uses the Software or a Derived Work, in whole or in part, must:
+
+a) Give visible credit with a direct link. Include the following credit, or
+   one that says the same, naming EVR-Runtime and linking directly to its
+   repository:
+
+       Uses code from EVR-Runtime by heisthecat31 and contributors
+       https://github.com/echo-vrce/EVR-Runtime
+
+   The link must lead straight to that address: not to a fork or mirror, and
+   not through a link shortener or an advertising page. Where links can be
+   clicked, it must be clickable.
+
+b) Put that credit where people will see it: in the README (or the main
+   documentation if there is no README) of any source code made available, and
+   on the download page, website or in-app credits of any compiled release or
+   service. A credit that appears only in a source code comment, a commit
+   message or a file inside an archive is not enough.
+
+c) Keep this license. Include a complete copy of this file with every copy of
+   the Software or a Derived Work, and keep existing copyright and credit
+   notices in place.
+
+d) State changes. If the Software was modified, say so next to the credit.
+
+e) Pass the conditions on. Anyone who receives the Software from you, alone or
+   within a Derived Work, must be bound by the conditions in this section for
+   the parts that come from the Software.
+
+The credit must not suggest that the EVR-Runtime authors endorse you or your
+work. Personal, private use that is not shared with or offered to others does
+not need a credit.
+
+4. Termination
+
+The permission in section 2 ends automatically if you do not meet the
+conditions in section 3. It is restored if you correct this within 30 days of
+becoming aware of it. People who received the Software from you keep their
+permission as long as they meet the conditions themselves.
+
+5. Third-party material
+
+Some files in the repository, and libraries fetched by its build, come from
+other projects and stay under their own licenses. This license does not cover
+or change them. In particular, quest/vrapi/shim is under the MIT License (see
+quest/vrapi/shim/LICENSE). No rights are granted in Echo VR or in any other
+game, trademark or content belonging to others.
+
+6. No warranty
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
