@@ -1,8 +1,7 @@
 # Quest (Android) build — state and plan
 
 The PCVR build (hid.dll + evr-runtime.dll) is the mature one. This note tracks the Quest (aarch64-linux-android)
-build, which runs inside the r15 app `com.readyatdawn.r15`. Approach is based on nevr-runtime's design; no code is
-copied or referenced from it.
+build, which runs inside the r15 app `com.readyatdawn.r15`.
 
 ## Toolchain
 
