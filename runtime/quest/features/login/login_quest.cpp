@@ -21,6 +21,7 @@
 #include "game/switches.h"
 #include "hook/hook.h"
 #include "log/log.h"
+#include "login/login.h"
 #include "module/module.h"
 #include "platform/platform.h"
 
@@ -222,7 +223,7 @@ std::uint64_t SendLoginHook(void* user, void* json) {
         str(json, "evr_runtime|build", S().version.c_str());
         str(json, "evr_runtime|platform", "quest");
         str(json, "evr_runtime|channel", "stable");
-        num(json, "evr_runtime|social", 0);  // as on PC (login_pc.cpp): party data needs no level
+        num(json, "evr_runtime|social", evr_login::kSocialLevel);
         log::Log("login: declared evr_runtime version=%s platform=quest", S().version.c_str());
     } else {
         log::Log("login: request sent, evr_runtime not declared");
