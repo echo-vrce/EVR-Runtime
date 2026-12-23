@@ -46,6 +46,13 @@ them from the model it replaces: decal places within 0..1 paint the decal over e
 with the cooked picture from its second size on, before a release, then in the headset: `verify.py` cannot see a torn hand. Test: `runtime/tools/test_quest_decimate.py`. A runtime from before these items ignores the models;
 the item names in the pack need no such runtime.
 
+**A live player's suit is not the model's picture.** The game draws the mesh flat into a new picture for every player (tint, decal,
+number), by the texture places the material's `baseuvset` names: 2048 on PC, 1024 without smaller sizes on a Quest. What no triangle
+covers stays blank, so the Quest's bodies have a set of places 1.5 pixels wider at every edge. The decal and number go where their own
+sets lie within 0..1: a copy of the suit's places there paints them over the whole suit. A plain picture of the model shows none of it.
+An emote is painted on the glass by its second set, which must be that of the game's own visor. `runtime/tools/fix_pc_chassis.py`
+puts a PC pack right that has either wrong.
+
 `blocks.py` cuts the lobby-wide models into blocks (same triangles in another order). Test: `runtime/tools/test_quest_blocks.py`.
 
 `compare_merged.py` compares the runtime's own merge, pulled from a device, with `verify.py`'s. The same input gives the same zips.

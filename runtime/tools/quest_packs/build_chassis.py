@@ -57,15 +57,16 @@ BODY_GLOW = 0x75E42B6E5E5A14B5   # "emissive.intensity"
 BLACK = 0x4AE6B4E577D09DE7  # the game's own 8x8 picture
 
 # The game's own light models these are built on
+S10_VISOR = 0x964FD9DEEC588BD2                  # Delta-13's glass is Series-10's
 S11 = dict(model=0xBD16FF8DB4CF18B8, body=0xDAC6537A23236325, glass=0xBD16FF9BADCB18BF, slots=(0, 2, 4, 6, 8), visor=(1, 3, 5, 7, 9))
 FIRST = dict(model=0x86A566D23F13A808, body=0xDAC6537A23236325, hands=0x3EC2BFB7BB2C82A4)  # slots: 0 arms, 1 neck, 2 torso
 BOOSTER = dict(model=0x30F73AD7F7995077, body=0x30F73AD7F7995077, slots=(0, 1, 2, 3))
 
 CHASSIS = {
     "delta": dict(third=0x5CBFC8FB292585BF, first=0x55517547374D8DC4, glass=10,
-                  booster=0xAE32A9AE46AFD867, booster_tris=(800, 500, 260, 90)),
+                  visor_like=S10_VISOR, booster=0xAE32A9AE46AFD867, booster_tris=(800, 500, 260, 90)),
     "jack": dict(third=0x7029A59D8961CC8F, first=0x6204FCE0972B9054, glass=1,
-                 booster=0xACE3CD8F444FF05D, booster_tris=(1500, 800, 400, 130)),
+                 visor_like=S11["model"], booster=0xACE3CD8F444FF05D, booster_tris=(1500, 800, 400, 130)),
 }
 # Triangles for each level of detail. The game's own have 4200 .. 240, but are one skin; these are hundreds of plates and cables,
 # and cables and wrists tear first. The first level is what people see of themselves and of whoever stands next to them.
@@ -83,6 +84,8 @@ HAND_PRICE = 4.0                                # thin plates and cables: they t
 LOWER_ARMS = {26, 27, 32, 33, 34, 38} | set(range(29, 43)) | set(range(49, 85))
 HANDS = {0: 255, 1: 127}                        # vertex blue: left (x > 0), right
 NO_DECAL = -2.5                                 # a texture place that shows nothing of the player's decal
+LIVE_SIZE = 1024                                # a player's own suit picture on a Quest, without smaller sizes (libr15.so, "Customization Target")
+LIVE_RIM = 1.5 / LIVE_SIZE                      # so far it is painted past every piece's edge; Atlas leaves this much room
 ICONS = (0x57C8BCCE0355AE83, 0xD61EB3DF90C1F617, 0xC4EF139859107C83, 0xD68D9470C69BB3C5)
 ICON_SIZE = 256
 
@@ -204,9 +207,9 @@ def pack(decl, g):
         elif what == 4 and typ == 8:
             d = g[f"uv{number}"].astype("<f4")
         elif what == 4 and typ == 3:
-            d = np.zeros((n, 2), "<u2")
+            d = np.round(g["uv4"] % 1 * 65535).astype("<u2") if "uv4" in g else np.zeros((n, 2), "<u2")
         elif what == 1 and typ == 1:
-            d = g["colour"] if number == 0 else np.tile(np.array([0, 0, 0, 255], np.uint8), (n, 1))
+            d = g["colour"] if number == 0 else g.get("colour1", np.tile(np.array([0, 0, 0, 255], np.uint8), (n, 1)))
         elif what == 5 and typ == 0:
             d = g["joints"]
         elif what == 6 and typ == 1:
@@ -216,6 +219,52 @@ def pack(decl, g):
         d = np.ascontiguousarray(d).view(np.uint8).reshape(n, -1)
         check(d.shape[1] == size, "a vertex element of another size")
         out[stream][:, at:at + size] = d
+    return out
+
+
+def widened(pos, uv, tris, by):
+    """The texture places with every piece's outline moved outwards by `by`"""
+    spot = np.unique(np.c_[np.round(pos * 1e5), np.round(uv * 1e6)], axis=0, return_inverse=True)[1].reshape(-1)
+    t, at = spot[tris], np.zeros((spot.max() + 1, 2))
+    at[spot] = uv
+    edge = np.concatenate([t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]]])
+    third = np.concatenate([t[:, 2], t[:, 0], t[:, 1]])
+    _, back, times = np.unique(np.sort(edge, 1), axis=0, return_inverse=True, return_counts=True)
+    rim = (times[back.reshape(-1)] == 1) & (edge[:, 0] != edge[:, 1])
+    a, b, c = at[edge[rim, 0]], at[edge[rim, 1]], at[third[rim]]
+    out = np.c_[(b - a)[:, 1], (a - b)[:, 0]]
+    out *= np.where(((c - a) * out).sum(1, keepdims=True) > 0, -1, 1)
+    out /= np.linalg.norm(out, axis=1, keepdims=True) + 1e-20
+    total, n = np.zeros_like(at), np.zeros(len(at))
+    for k in (0, 1):
+        np.add.at(total, edge[rim, k], out)
+        np.add.at(n, edge[rim, k], 1)
+    mean = total / np.maximum(n, 1)[:, None]
+    size = np.linalg.norm(mean, axis=1, keepdims=True)
+    return uv + (mean / np.maximum(size, 1e-9) * by * np.minimum(1 / np.maximum(size, 1e-9), 2) * (size > 1e-6))[spot]
+
+
+def carried(p, pos, tris, value):
+    """What a surface (pos, tris) holds at its points nearest to p"""
+    a, b, c = (pos[tris[:, k]].astype(np.float64) for k in range(3))
+    out = np.zeros((len(p), value.shape[1]))
+    for i, q in enumerate(np.asarray(p, np.float64)):
+        best = np.inf
+        for x, y, u, v in ((a, b, 0, 1), (b, c, 1, 2), (c, a, 2, 0)):  # the edges
+            d = y - x
+            f = np.clip(((q - x) * d).sum(1) / np.maximum((d * d).sum(1), 1e-20), 0, 1)
+            far = ((x + d * f[:, None] - q) ** 2).sum(1)
+            j = far.argmin()
+            if far[j] < best:
+                best, out[i] = far[j], value[tris[j, u]] * (1 - f[j]) + value[tris[j, v]] * f[j]
+        e, g, h = b - a, c - a, q - a  # and the insides
+        ee, eg, gg, he, hg = (e * e).sum(1), (e * g).sum(1), (g * g).sum(1), (h * e).sum(1), (h * g).sum(1)
+        det = np.maximum(ee * gg - eg * eg, 1e-20)
+        s, t = (gg * he - eg * hg) / det, (ee * hg - eg * he) / det
+        far = np.where((s >= 0) & (t >= 0) & (s + t <= 1), ((e * s[:, None] + g * t[:, None] - h) ** 2).sum(1), np.inf)
+        j = far.argmin()
+        if far[j] < best:
+            out[i] = value[tris[j, 0]] * (1 - s[j] - t[j]) + value[tris[j, 1]] * s[j] + value[tris[j, 2]] * t[j]
     return out
 
 
@@ -294,6 +343,20 @@ def material_with(b, textures):
     for slot, tex in textures.items():
         check(slot in slots, f"the material has no slot {slot:016x}")
         struct.pack_into("<Q", b, slots[slot], tex)
+    return bytes(b)
+
+
+def material_switches(b, values):
+    """The record with whole-number settings changed: {"customization.applydecal": 0}"""
+    b = bytearray(b)
+    block, = struct.unpack_from("<Q", b, 0x30)
+    n, = struct.unpack_from("<Q", b, 0x90)
+    table = 0x1A8 + (block + 7) // 8 * 8
+    fields = {k: (at, size) for k, at, size, _ in (struct.unpack_from("<QIHH", b, table + 16 * i) for i in range(n))}
+    check(all(at + size <= block and size % 4 == 0 for at, size in fields.values()), "a material with another table of settings")
+    for name, v in values.items():
+        check(fields.get(symbol(name), (0, 0))[1] == 4, f"the material has no setting {name}")
+        struct.pack_into("<I", b, 0x1A8 + fields[symbol(name)][0], v)
     return bytes(b)
 
 
@@ -864,9 +927,12 @@ class Maker:
         self.put("CGTextureResource#GPU", name, data, 0x9F60012242870384)
         return err
 
-    def material(self, name, like, textures):
-        m = symbol(name)
-        self.put("CGMaterialResource", m, material_with(self.base.read((A["CGMaterialResource"], like)), textures), like)
+    def material(self, name, like, textures, live=1):
+        """live: see fill(). Set 1 is where the player's decal and number go on the game's bodies: here there are none"""
+        m = name if isinstance(name, int) else symbol(name)
+        b = material_with(self.base.read((A["CGMaterialResource"], like)), textures)
+        off = {"customization.applydecal": 0, "customization.enablenumbers": 0} if live == 1 else {}
+        self.put("CGMaterialResource", m, material_switches(b, {"baseuvset": live, **off}), like)
         return m
 
     def model(self, name, like, mesh, materials):
@@ -987,11 +1053,15 @@ class Maker:
         return out
 
     @staticmethod
-    def fill(mesh, i, v, tris, draws=None):
-        """Slot i drawn with vertices v (only those the triangles use, in the order they come)"""
+    def fill(mesh, i, v, tris, draws=None, live=None):
+        """Slot i drawn with vertices v (only those the triangles use, in the order they come). live: the texture places a
+        player's own suit picture is painted by (the material's `baseuvset`). The game draws the mesh flat into it, and what no
+        triangle covers stays blank, which showed as light seams along every piece"""
         s = mesh.slots[i]
         tris = cache_order(tris)
         v = Maker.places(mesh, i, dict(v, nrm=shaded(v["pos"], v["nrm"], tris)))
+        if live is not None:
+            v[f"uv{live}"] = widened(v["pos"], v["uv0"], tris, LIVE_RIM)
         used, first, back = np.unique(tris, return_index=True, return_inverse=True)
         rank = np.empty(len(used), np.int64)
         rank[np.argsort(first)] = np.arange(len(used))
@@ -1048,18 +1118,15 @@ class Maker:
         lods += self.decimate(f"{key}_third_far", body3, metres[:n3], far, BODY_TRIS[3:])
         v = self.vertices(body3, uv[:n3])
         for i, t in zip(base["slots"], lods):
-            self.fill(mesh, i, v, t)
-        # the glass keeps its texture places: they are the game's own visor's; the second set is an even stretch of it there
+            self.fill(mesh, i, v, t, live=1)
+        # the glass keeps its texture places; an emote is painted by the second set, taken from the game's visor of that shape
         g = cut(glass, slice(None))
         g["mat"] = np.zeros(len(g["pos"]), np.uint32)
-        a, b = mesh.get(base["visor"][0], 4, 0), mesh.get(base["visor"][0], 4, 1)
-        X = np.c_[a, np.ones(len(a))]
-        k, *_ = np.linalg.lstsq(X, b, rcond=None)
-        off = float(abs(X @ k - b).max())
-        check(off < 0.6, f"the visor's emote places are no stretch of its picture places ({off:.2f})")
-        print(f"  visor: emote places follow from the picture's within {off:.3f}", flush=True)
+        like, j = c["visor_like"], base["visor"][0]
+        own = MeshList(self.base.read((A["CGMeshListResource"], like)), self.base.read((A["CGMeshListResource#GPU"], like)))
         vis = self.vertices(g, g["uv"])
-        vis["uv1"], vis["colour"][:, 0] = np.c_[g["uv"], np.ones(len(g["uv"]))] @ k, 255
+        vis["uv1"] = carried(g["pos"], own.get(j, 0), own.slots[j]["tris"], own.get(j, 4, 1).astype(np.float64))
+        vis["uv4"], vis["colour"][:, 0], vis["colour1"] = g["uv"], 255, np.full((len(g["pos"]), 4), 255, np.uint8)
         lods = self.decimate(f"{key}_visor", g, np.full(len(g["pos"]), 0.3), np.ones(len(g["pos"])), VISOR_TRIS)
         for i, t in zip(base["visor"], lods):
             self.fill(mesh, i, vis, t)
@@ -1067,8 +1134,8 @@ class Maker:
 
         # first person
         mesh = MeshList(self.base.read((A["CGMeshListResource"], FIRST["model"])), self.base.read((A["CGMeshListResource#GPU"], FIRST["model"])))
-        self.fill(mesh, 0, self.vertices(arms, uv1), self.decimate(f"{key}_arms", arms, at1.metres[at1.group], price(arms), (ARM_TRIS,))[0])
-        self.fill(mesh, 2, self.vertices(torso, uv[n3:]), self.decimate(f"{key}_torso", torso, metres[n3:], price(torso), (TORSO_TRIS,))[0])
+        self.fill(mesh, 0, self.vertices(arms, uv1), self.decimate(f"{key}_arms", arms, at1.metres[at1.group], price(arms), (ARM_TRIS,))[0], live=1)
+        self.fill(mesh, 2, self.vertices(torso, uv[n3:]), self.decimate(f"{key}_torso", torso, metres[n3:], price(torso), (TORSO_TRIS,))[0], live=1)
         dot = {k: x[:3].copy() for k, x in self.vertices(torso, uv[n3:]).items()}  # the neck slot stays empty, as on PC
         dot["pos"][:] = (0, 1, 0)
         self.fill(mesh, 1, dot, np.array([[0, 1, 2]]))
@@ -1081,13 +1148,13 @@ class Maker:
         g = cut(g, keep)
         at, tex = self.page(f"{key}_booster", g, 0.5 + 0.5 * g["open"], 1024)
         like = BOOSTER["model"]
-        self.put("CGMaterialResource", c["booster"], material_with(self.base.read((A["CGMaterialResource"], like)), tex), like)
+        self.material(c["booster"], like, tex, live=3)
         mesh = MeshList(self.base.read((A["CGMeshListResource"], like)), self.base.read((A["CGMeshListResource#GPU"], like)))
         lods = self.decimate(f"{key}_booster", g, at.metres[at.group], 0.3 + 0.7 * g["open"], c["booster_tris"])
         v = self.vertices(g, at.texture_places())
         v["colour"][:] = (0, 0, 0, 255)
         for i, t in zip(BOOSTER["slots"], lods):
-            self.fill(mesh, i, v, t)
+            self.fill(mesh, i, v, t, live=3)
         self.model(c["booster"], like, mesh.write(), {like: c["booster"]})
 
     def icons(self):
