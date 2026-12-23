@@ -37,7 +37,6 @@ runtime/          evr-runtime.dll (C++, CMake): the in-game features above
 keys/             pinned public keys (release manifests, CDN)
 docs/             PLAN.md (design and release pipeline), TESTING.md
 tools/dev-run.ps1 dev cycle: install the fresh build, launch, print the runtime log
-HANDOFF.md        running work log: findings, addresses, decisions
 ```
 
 ## How it loads (PC)
