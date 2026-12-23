@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <cstring>
+#include <iterator>
 #include <mutex>
 
 #include "hook/import_hook.h"
@@ -17,7 +18,13 @@ using u16 = std::uint16_t;
 using u32 = std::uint32_t;
 using u64 = std::uint64_t;
 
-constexpr u64 kHologram = 0x2a164eab3ceec39f;
+constexpr u64 kModels[] = {
+    0x2a164eab3ceec39f,  // the hologram of the map, on the table in combat's lobbies and in Gauss
+    0x202e31502c508f31,  // the one in Dyson
+    0xc00f28d90b8f1ebd,  // the one in Combustion
+    0x7c89003d12df93d7,  // the one in Fission
+    0x7f0e0bee8f7fbb1d,  // the Christmas lobby's string of lights
+};
 constexpr const char* kInitMesh = "_ZN10NRadEngine6CGMesh10InitializeERKNS_10SGMeshInitE";
 constexpr const char* kInitSet = "_ZN10NRadEngine13CGDrawDataSet10InitializeERKNS_14SGDrawDataInitERKNS0_18SGDrawDataSettingsE";
 constexpr const char* kInitDraw = "_ZN10NRadEngine10CGDrawData10InitializeERKNS_14SGDrawDataInitE";
@@ -28,16 +35,25 @@ constexpr u64 kPool = 0x379b2b8, kPoolFree = 0x30, kPoolSize = 0x84;
 constexpr u64 kInitSize = 0x3d8, kInitDepth = 0x3cc;                     // SGDrawDataInit; its SGRenderStateDesc is at 0x3c8
 constexpr u64 kShaders = 0x388, kMaterial = 0x8, kData = 0x70, kType = 0x1a;  // of it, to the type of the material
 constexpr u16 kLastSolid = 1;                                            // 0 and 1; 10 leaves its holes to the depth draw
+constexpr u64 kNoDepth = 0x29, kSecondDepth = 0x2f, kOutline = 0x68;      // SGDrawDataSettings
+constexpr u64 kOwnShaders = 0x8;                                         // four of them, for its depth draws
 constexpr u64 kSetFlags = 0x72c;                                         // CGDrawDataSet
 constexpr u16 kDepthDraws = 0x30;                                        // RenderCommon collects the depth draws by these alone
 constexpr u32 kEqual = 2, kLessOrEqual = 3;                  // VkCompareOp
 
 DrawOnceCalls g_call;
 std::mutex g_mutex;
-u32 g_from = ~0u, g_to = ~0u;  // under g_mutex: a depth state of the game's and ours for it
-std::atomic<bool> g_told{false}, g_full{false};
+struct Pair {
+    u32 from, to;  // a depth state of the game's and ours for it
+};
+Pair g_pairs[4];  // under g_mutex. The game's pool is small: never one state more than there are kinds of them
+u32 g_pairCount = 0;
+std::atomic<bool> g_full{false};
+bool g_all = false;
+std::atomic<u32> g_once{0}, g_kept[4];  // draws made, by Why
+enum Why : int { kOwnShader, kOutlined, kInstanced, kOther, kNone = -1 };
 thread_local const void* t_mesh = nullptr;
-thread_local const void* t_set = nullptr;  // of the hologram, being made
+thread_local const void* t_set = nullptr;  // of one of kModels, being made
 thread_local bool t_changed = false;
 
 template <class T>
@@ -47,9 +63,21 @@ T At(const void* base, u64 offset) {
     return v;
 }
 
-bool IsHologram(const void* mesh) {
+bool IsOurs(const void* mesh) {
     const void* header = mesh == nullptr ? nullptr : At<const void*>(mesh, 0);
-    return header != nullptr && At<u64>(header, 0) == kHologram;
+    if (header == nullptr) return false;
+    const u64 name = At<u64>(header, 0);
+    for (u64 m : kModels)
+        if (m == name) return true;
+    return false;
+}
+
+/// Why a set of any other model needs its depth draw: that draw does more than write the depth the main one writes.
+Why Needs(const void* settings) {
+    for (u64 i = 0; i < 4; ++i)
+        if (At<const void*>(settings, kOwnShaders + 8 * i) != nullptr) return kOwnShader;  // it may cut holes
+    if (At<u32>(settings, kOutline) != 0) return kOutlined;     // it marks the outline's stencil
+    return At<u8>(settings, kSecondDepth) != 0 ? kInstanced : kNone;
 }
 
 bool IsSolid(const void* init) {
@@ -66,13 +94,15 @@ u32 StateFor(u32 is) {
     DepthState want;
     if (!WithoutDepthDraw(*g_call.state(is), &want)) return ~0u;
     std::lock_guard<std::mutex> hold(g_mutex);
-    if (g_from == is && std::memcmp(g_call.state(g_to), &want, sizeof want) == 0) return g_to;
-    if (At<u64>(pool, kPoolFree) == 0) {  // AddDepthStencilState ends the game when there is no room
-        if (!g_full.exchange(true)) log::Log("fullview: the hologram is drawn twice: no room for a depth state");
+    for (u32 i = 0; i < g_pairCount; ++i)
+        if (g_pairs[i].from == is) return std::memcmp(g_call.state(g_pairs[i].to), &want, sizeof want) == 0 ? g_pairs[i].to : ~0u;
+    if (g_pairCount == std::size(g_pairs) || At<u64>(pool, kPoolFree) == 0) {  // AddDepthStencilState ends the game without room
+        if (!g_full.exchange(true)) log::Log("fullview: a model is drawn twice: no room for a depth state");
         return ~0u;
     }
-    g_to = g_call.add(want), g_from = is;
-    return g_to;
+    const u32 to = g_call.add(want);
+    g_pairs[g_pairCount++] = {is, to};
+    return to;
 }
 
 }  // namespace
@@ -93,14 +123,23 @@ int OnInitMesh(void* mesh, const void* init) {
 }
 
 int OnInitSet(void* set, const void* init, const void* settings) {
-    if (!IsHologram(t_mesh)) return g_call.initSet(set, init, settings);
+    const bool ours = IsOurs(t_mesh);
+    if (t_mesh == nullptr || (!ours && !g_all)) return g_call.initSet(set, init, settings);
+    if (!ours && (!IsSolid(init) || At<u8>(settings, kNoDepth) != 0)) return g_call.initSet(set, init, settings);
+    if (const Why why = ours ? kNone : Needs(settings); why != kNone) {
+        g_kept[why].fetch_add(1, std::memory_order_relaxed);
+        return g_call.initSet(set, init, settings);
+    }
     t_set = set, t_changed = false;
     const int r = g_call.initSet(set, init, settings);
     t_set = nullptr;
-    if (r != 0 || !t_changed) return r;
+    if (r != 0 || !t_changed) {
+        g_kept[kOther].fetch_add(1, std::memory_order_relaxed);
+        return r;
+    }
     const u16 flags = At<u16>(set, kSetFlags) & u16(~kDepthDraws);
     std::memcpy(static_cast<u8*>(set) + kSetFlags, &flags, sizeof flags);
-    if (!g_told.exchange(true)) log::Log("fullview: the hologram's solid parts are drawn once, without a depth draw before");
+    g_once.fetch_add(1, std::memory_order_relaxed);
     return r;
 }
 
@@ -116,12 +155,21 @@ int OnInitDraw(void* draw, const void* init) {
     return g_call.initDraw(draw, copy);
 }
 
-void SetDrawOnceForTest(const DrawOnceCalls& calls) {
-    g_call = calls;
-    g_from = g_to = ~0u, g_full = false;
+void LogDrawOnce() {
+    static u32 told = 0;  // the game loop's thread only
+    const u32 once = g_once.load(std::memory_order_relaxed);
+    if (once == told) return;
+    told = once;
+    log::Log("fullview: solid draws made so far: %u drawn once; twice as before: %u with a depth shader of their own, %u with an outline, "
+             "%u instanced, %u other", once, g_kept[kOwnShader].load(), g_kept[kOutlined].load(), g_kept[kInstanced].load(), g_kept[kOther].load());
 }
 
-bool InstallDrawOnce(void* lib, u64 bias) {
+void SetDrawOnceForTest(const DrawOnceCalls& calls, bool all) {
+    g_call = calls, g_all = all;
+    g_pairCount = 0, g_full = false;
+}
+
+bool InstallDrawOnce(void* lib, u64 bias, bool all) {
     const auto find = [lib](const char* name) { return dlsym(lib, name); };
     DrawOnceCalls c;
     c.state = reinterpret_cast<decltype(c.state)>(find(kState));
@@ -131,10 +179,10 @@ bool InstallDrawOnce(void* lib, u64 bias) {
     c.initSet = reinterpret_cast<decltype(c.initSet)>(find(kInitSet));
     c.initDraw = reinterpret_cast<decltype(c.initDraw)>(find(kInitDraw));
     if (c.state == nullptr || c.add == nullptr || c.initMesh == nullptr || c.initSet == nullptr || c.initDraw == nullptr) {
-        log::Log("fullview: the hologram is drawn twice: a function is missing");
+        log::Log("fullview: the heavy models are drawn twice: a function is missing");
         return false;
     }
-    g_call = c;
+    g_call = c, g_all = all;
     // The first two change nothing without the third. A detour may run before HookImport returns: g_call is already whole.
     const struct {
         const char* name;
@@ -147,12 +195,13 @@ bool InstallDrawOnce(void* lib, u64 bias) {
         void* before = nullptr;
         const hook::Result r = hook::HookImport("libr15.so", h.name, h.ours, &before);
         if (!r.ok) {
-            log::Log("fullview: the hologram is drawn twice: %s", r.reason.c_str());
+            log::Log("fullview: the heavy models are drawn twice: %s", r.reason.c_str());
             return false;
         }
         *h.next = before;
     }
-    log::Log("fullview: the hologram's second draw: off");
+    if (all) log::Log("fullview: the second draw of every solid model: off");
+    else log::Log("fullview: the second draw of %u heavy models: off (evr-off-drawonce keeps the others')", unsigned(std::size(kModels)));
     return true;
 }
 

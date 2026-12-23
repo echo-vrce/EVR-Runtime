@@ -1,3 +1,3 @@
-0.11.7
-- Quest: lighter Combat minimap table
-- Queue popup shows on every search
+0.11.8
+- Quest: map models are drawn once
+- Quest: lighter Combat map tables

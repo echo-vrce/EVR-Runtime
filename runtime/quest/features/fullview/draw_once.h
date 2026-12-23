@@ -1,12 +1,15 @@
-// Combat's hologram of the arena is drawn once a frame instead of twice. README.md, part 7.
+// Solid models are drawn once a frame instead of twice. README.md, part 7.
 #pragma once
 
 #include <cstdint>
 
 namespace evr::quest::fullview {
 
+/// `all`: every solid model whose depth draw only writes depth, else a few very heavy ones.
 /// After game/'s identity check and before a level loads. False: every model keeps its depth draw.
-bool InstallDrawOnce(void* libr15, std::uint64_t bias);
+bool InstallDrawOnce(void* libr15, std::uint64_t bias, bool all);
+/// Now and then, on the game loop's thread: how many draws it changed, when that is news.
+void LogDrawOnce();
 
 struct DepthState {  // SGDepthStencilStateDesc
     std::uint32_t test, write, compare, stencil, ops[8], masks;
@@ -24,7 +27,7 @@ struct DrawOnceCalls {
     int (*initSet)(void* set, const void* init, const void* settings) = nullptr;
     int (*initDraw)(void* draw, const void* init) = nullptr;
 };
-void SetDrawOnceForTest(const DrawOnceCalls& calls);
+void SetDrawOnceForTest(const DrawOnceCalls& calls, bool all = false);
 int OnInitMesh(void* mesh, const void* init);
 int OnInitSet(void* set, const void* init, const void* settings);
 int OnInitDraw(void* draw, const void* init);

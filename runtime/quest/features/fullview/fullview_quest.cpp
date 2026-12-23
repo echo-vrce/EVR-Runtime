@@ -413,6 +413,7 @@ void DCameras(u8* canvas, void* nodes) {
     if (g_vr() == 0) return;
     if (g_frame++ % 90 == 0) Measure();
     for (int lobby = 0; lobby < kLobbies; ++lobby) LoadMovers(lobby), LoadBlocks(lobby);
+    if (g_frame % 900 == 0) LogDrawOnce();
     if (g_frame % 900 == 0 && LobbyNow(Now()) == kPlain) LogParts();
     HookDrawIndexed();
     u8* context = nullptr;
@@ -639,7 +640,7 @@ void SetForTest(const Movers* movers, std::vector<Look> looks, bool level) {
 void Install(void* lib, std::uint64_t bias, const std::string& root) {
     if (!switches::Decide(root, "fullview").stageB) return log::Log("fullview: off (evr-off-fullview or evr-look-fullview)");
     g_bias = bias;
-    InstallDrawOnce(lib, bias);
+    InstallDrawOnce(lib, bias, switches::Decide(root, "drawonce").stageB);
     if (g_source != nullptr && Take(lib, kBox, g_box)) Take(lib, kSphere, g_sphere);
     if (Take(lib, kOcclusionOn, g_occlusionOn)) Hook(lib, kOcclusion, reinterpret_cast<void*>(&DOcclusion), &g_occlusion, "no occlusion test");
     if (Take(lib, kPrepare, g_prepare) && Take(lib, kProjection, g_projection) && Take(lib, kViewports, g_viewports) && Take(lib, kVr, g_vr))

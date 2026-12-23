@@ -478,10 +478,11 @@ TEST(Blocks, AFewPixelsAreLeftOut) {
 
 namespace once {
 // Stand-ins for the game: a pool of depth states, a mesh with its name, a set with one depth draw.
-DepthState states[8];
+DepthState states[16];
 std::uint32_t used;
 alignas(8) unsigned char pool[0x100];
 const void* poolAt = pool;
+alignas(8) unsigned char settings[0x70];
 std::uint32_t mainState, depthState;  // what the two draws were made with
 unsigned char *setNow, *initNow;
 int result;
@@ -502,24 +503,25 @@ int InitSet(void* set, const void* init, const void*) {
     OnInitDraw(set, init);
     return result;
 }
-int InitMesh(void*, const void*) { return OnInitSet(setNow, initNow, nullptr); }
+int InitMesh(void*, const void*) { return OnInitSet(setNow, initNow, settings); }
 
 struct Game {
     std::vector<unsigned char> set = std::vector<unsigned char>(0x778), init = std::vector<unsigned char>(0x3d8);
     std::uint64_t name;
     const void* mesh[1] = {&name};
     alignas(8) unsigned char shaders[16] = {}, material[0x78] = {}, data[0x20] = {};
-    explicit Game(std::uint64_t model = 0x2a164eab3ceec39f, std::uint16_t type = 1, std::uint32_t state = 6) : name(model) {
+    explicit Game(std::uint64_t model = 0x2a164eab3ceec39f, std::uint16_t type = 1, std::uint32_t state = 6, bool all = false) : name(model) {
+        std::memset(settings, 0, sizeof settings);
         const void *a = shaders, *b = material, *c = data;
         std::memcpy(&init[0x388], &a, 8), std::memcpy(shaders + 8, &b, 8), std::memcpy(material + 0x70, &c, 8);
         std::memcpy(data + 0x1a, &type, 2), std::memcpy(&init[0x3cc], &state, 4);
         setNow = set.data(), initNow = init.data(), result = 0;
         used = 7;
         states[6] = {1, 0, 2, 1, {0, 0, 0, 2, 0, 0, 0, 2}, 0xffff}, states[2] = {1, 1, 1, 0, {}, 0};
-        const std::uint32_t size = 8;
+        const std::uint32_t size = 16;
         const std::uint64_t free = 1;
         std::memcpy(pool + 0x84, &size, 4), std::memcpy(pool + 0x30, &free, 8);
-        SetDrawOnceForTest({State, Add, &poolAt, InitMesh, InitSet, InitDraw});
+        SetDrawOnceForTest({State, Add, &poolAt, InitMesh, InitSet, InitDraw}, all);
     }
     void Make() { OnInitMesh(mesh, nullptr); }
     int Flags() const { return set[0x72c] | set[0x72d] << 8; }
@@ -543,6 +545,34 @@ TEST(DrawOnce, TheHologramWritesItsOwnDepth) {
     EXPECT_EQ(left, 6u);  // the game's own is not written to
 }
 
+TEST(DrawOnce, EveryMapsHologramAndTheLightsToo) {
+    for (std::uint64_t model : {0x202e31502c508f31u, 0xc00f28d90b8f1ebdu, 0x7c89003d12df93d7u, 0x7f0e0bee8f7fbb1du}) {
+        once::Game g(model);
+        g.Make();
+        EXPECT_EQ(g.Flags(), 0x1801) << std::hex << model;
+        EXPECT_EQ(once::mainState, 7u);
+    }
+}
+
+TEST(DrawOnce, StatesThatTakeTurnsDoNotFillTheGamesPool) {
+    once::Game g;
+    const auto make = [&](std::uint32_t state) {
+        std::memcpy(&g.init[0x3cc], &state, 4);
+        g.Make();
+        return once::mainState;
+    };
+    for (std::uint32_t s = 1; s <= 5; ++s) once::states[s] = once::states[6], once::states[s].masks = s;
+    EXPECT_EQ(make(6), 7u);
+    EXPECT_EQ(make(5), 8u);
+    for (int i = 0; i < 20; ++i) { EXPECT_EQ(make(5), 8u); EXPECT_EQ(make(6), 7u); }
+    EXPECT_EQ(once::used, 9u);
+    EXPECT_EQ(make(4), 9u);
+    EXPECT_EQ(make(3), 10u);
+    EXPECT_EQ(make(2), 2u);  // more kinds than we keep: that one stays drawn twice
+    EXPECT_EQ(g.Flags(), 0x1831);
+    EXPECT_EQ(once::used, 11u);
+}
+
 TEST(DrawOnce, EverythingElseKeepsItsDepthDraw) {
     { once::Game g(5); g.Make(); EXPECT_TRUE(g.Untouched()); }                            // another model
     { once::Game g(0x2a164eab3ceec39f, 10); g.Make(); EXPECT_TRUE(g.Untouched()); }       // holes
@@ -560,6 +590,29 @@ TEST(DrawOnce, EverythingElseKeepsItsDepthDraw) {
         g.Make();
         EXPECT_EQ(g.Flags(), 0x1831);
     }
+}
+
+TEST(DrawOnce, EverySolidModelWhenAsked) {
+    for (std::uint16_t type : {0, 1}) {
+        once::Game g(5, type, 6, true);
+        g.Make();
+        EXPECT_EQ(g.Flags(), 0x1801);
+        EXPECT_EQ(once::mainState, 7u);
+    }
+    for (std::uint16_t type : {2, 5, 10, 13, 14}) {
+        once::Game g(5, type, 6, true);
+        g.Make();
+        EXPECT_TRUE(g.Untouched()) << type;
+    }
+    for (int at : {0x8, 0x10, 0x18, 0x20, 0x29, 0x2f, 0x68}) {  // its own depth shaders, no depth draw, a second one, an outline
+        once::Game g(5, 1, 6, true);
+        once::settings[at] = 1;
+        g.Make();
+        EXPECT_TRUE(g.Untouched()) << at;
+    }
+    once::Game g(5, 1, 6, true);  // a set that no mesh makes (particles)
+    OnInitSet(once::setNow, once::initNow, once::settings);
+    EXPECT_TRUE(g.Untouched());
 }
 
 // A pixel under many draws, with equal depths among them: the same one is seen either way.
