@@ -3,7 +3,7 @@
   python -I standin_cdn.py <new folder> <port> $(cdn_test --symbols)
 
 http://<host>:<port>/<scenario>/manifest.json is a CDN manifest, /<scenario>/<path> its files. What goes wrong is the
-scenario's name (SCENARIOS below). /<scenario>/log gives the requests so far, one a line: "GET path range".
+scenario's name (SCENARIOS below). /<scenario>/phase/2 is the CDN right after an update (SWAPS). /<scenario>/log gives the requests so far, one a line: "GET path range".
 Everything is made here from nothing: no game data. The posters pack goes through runtime/tools/make_cdn_pack.py.
 """
 import hashlib
@@ -145,6 +145,8 @@ def spoiled(pack, how):
 
 
 SCENARIOS = {}
+# A new combat pack: phase 1 before it, phase 2 the manifest lists it while the server still has the old file, phase 3 both.
+SWAPS = {}  # scenario -> [phase, {"content-combat.zip": new}]
 
 
 def scenarios(good):
@@ -180,6 +182,12 @@ def scenarios(good):
         "unused": (all_good, {}),
         "noindex": ({}, {"noindex": True}),
     })
+    new = {"content-combat.zip": zipped({"pack.json": json.dumps({**j, "version": "2"}).encode(), **inside}, store=True)}
+    for name, how in (("swap", {}), ("swapfresh", {}), ("swapmix", {"drop": 1}), ("swaphash", {"says": True}), ("swapmain", {}),
+                      ("swapnotag", {"notag": True})):
+        SCENARIOS[name] = ({"content-combat.zip": good["content-combat.zip"], "posters.zip": posters}, how)
+        SWAPS[name] = [1, new]
+    SCENARIOS["swapbackup"] = ({**new, "posters.zip": posters}, {})
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -211,12 +219,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if scenario not in SCENARIOS:
             return self.reply(404, b"")
         files, how = SCENARIOS[scenario]
+        phase, new = SWAPS.get(scenario, (1, {}))
+        if path.startswith("phase/"):
+            SWAPS[scenario][0] = int(path[-1])
+            return self.reply(200, b"")
+        listed = {**files, **new} if phase >= 2 else files
+        files = {**files, **new} if phase >= 3 else files
         if path == "log":
             return self.reply(200, "\n".join(self.log.get(scenario, [])).encode())
         if path == "manifest.json":
             if how.get("noindex"):
                 return self.reply(200, b"<html>not a manifest")
-            entries = {f"quest/dev/{n}": {"sha256": "0" * 64 if how.get("lie") == n else sha(b)} for n, b in files.items()}
+            entries = {f"quest/dev/{n}": {"sha256": "0" * 64 if how.get("lie") == n else sha(b)} for n, b in listed.items()}
             entries["quest/prod/posters.zip"] = {"sha256": "1" * 64}
             entries["quest/dev/some-map.kfclvl"] = {"sha256": "2" * 64}
             return self.reply(200, json.dumps({"version": 1, "files": entries}).encode())
@@ -229,14 +243,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if name not in files or how.get("missing") == name:
             return self.reply(404, b"no")
         body, start = files[name], 0
+        about = [] if how.get("notag") else [("ETag", f'"{scenario}-{sha(body)[:12]}"')]  # each server has tags of its own
+        if how.get("says"):
+            about.append(("X-Sha256", sha(body).upper()))
         if self.command == "GET" and n <= how.get("busy", 0):
             return self.reply(503, b"later")
-        status, headers = 200, []
+        status, headers = 200, about
         if self.headers.get("Range") and not how.get("norange"):
             start = int(self.headers["Range"].removeprefix("bytes=").rstrip("-"))
             if start >= len(body):
                 return self.reply(416, b"")
-            status, headers = 206, [("Content-Range", f"bytes {start}-{len(body) - 1}/{len(body)}")]
+            status, headers = 206, about + [("Content-Range", f"bytes {start}-{len(body) - 1}/{len(body)}")]
         if self.command == "GET" and n <= how.get("drop", 0):
             return self.reply(status, body[start:], headers, send=(len(body) - start) // 2)
         self.reply(status, body[start:], headers)

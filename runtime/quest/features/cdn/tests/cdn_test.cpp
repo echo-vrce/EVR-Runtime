@@ -182,9 +182,89 @@ void Dropped() {
         for (int i = 0; i < 3; ++i) f << mb;  // longer than the file, and wrong
     }
     Work(w, 1);
-    EXPECT(OnDisk(w) == 0 && Parts(w) == 0);  // refused and removed
-    Work(w, 1);
-    EXPECT(OnDisk(w) == 1);
+    EXPECT(OnDisk(w) == 1 && Parts(w) == 0);  // nobody knows what it was: removed, and from the start
+}
+
+void Phase(const std::string& scenario, int n) { evr::Http("GET", g_url + "/" + scenario + "/phase/" + std::to_string(n), "", "", 1 << 10); }
+bool UsesCombat(const Settings& s, const std::string& version) {  // at the next start, scripts included
+    ReleaseForTests();
+    bool pack = false, listed = false;
+    for (const Pack& p : Prepare(s))
+        if (p.content == "combat") pack = Text(p.dir + "/pack.json").find("\"version\": \"" + version + "\"") != std::string::npos;
+    const State st = LoadState(s.dir);
+    for (const Listed& l : st.inUse) listed = listed || l.sha256 == st.packs.at("quest/dev/content-combat.zip");
+    return pack && listed;
+}
+
+/// The manifest is ahead of the server (2026-12-23: a player had no Combat, then half an old and half a new file).
+void AheadOfTheServer() {
+    const auto gets = [](const char* scenario) { return Count(ServerLog(scenario), "GET quest/dev/content-combat.zip"); };
+    const Settings s = Headset("swap", "swap");
+    StartOf(s);
+    Work(s, 1);
+    EXPECT(UsesCombat(s, "1"));
+    Phase("swap", 2);
+    Work(s, 3);
+    EXPECT(gets("swap") == 1);  // the file there is the one we have: never asked for again
+    EXPECT(CurrentProgress().phase == evr_cdn::Phase::Idle);
+    EXPECT(UsesCombat(s, "1"));  // the old pack stays, its scripts too
+    StartIsGood(s);
+    EXPECT(UsesCombat(s, "1"));
+    Work(s, 1);
+    EXPECT(gets("swap") == 1 && UsesCombat(s, "1"));  // the same at each start
+    Phase("swap", 3);
+    Work(s, 1);
+    EXPECT(gets("swap") == 2 && Parts(s) == 0);
+    EXPECT(UsesCombat(s, "2"));
+
+    const Settings f = Headset("swapfresh", "swapfresh");  // never seen before: one download shows it, then no more
+    Phase("swapfresh", 2);
+    StartOf(f);
+    Work(f, 3);
+    EXPECT(gets("swapfresh") == 1 && OnDisk(f) == 1 && Parts(f) == 0);
+    StartOf(f);
+    Work(f, 1);
+    EXPECT(gets("swapfresh") == 1);
+    Phase("swapfresh", 3);
+    Work(f, 1);
+    EXPECT(gets("swapfresh") == 2);
+    StartOf(f);
+    EXPECT(UsesCombat(f, "2"));
+
+    const Settings m = Headset("swapmix", "swapmix");  // broken off in the old file, then the server gets the new one
+    Phase("swapmix", 2);
+    StartOf(m);
+    Work(m, 1);
+    EXPECT(Parts(m) == 2);
+    Phase("swapmix", 3);
+    StartOf(m);
+    Work(m, 1);
+    EXPECT(OnDisk(m) == 2 && Parts(m) == 0);
+    EXPECT(Count(ServerLog("swapmix"), "GET quest/dev/content-combat.zip bytes=") == 0);  // from the start
+    EXPECT(Count(ServerLog("swapmix"), "GET quest/dev/posters.zip bytes=") == 1);        // this one had not changed: goes on
+
+    const Settings h = Headset("swaphash", "swaphash");  // a server that says its files' sha256: not even one
+    Phase("swaphash", 2);
+    StartOf(h);
+    Work(h, 2);
+    EXPECT(gets("swaphash") == 0 && OnDisk(h) == 1);
+    Phase("swaphash", 3);
+    Work(h, 1);
+    EXPECT(OnDisk(h) == 2);
+
+    Settings b = Headset("swapmain", "swapmain");  // only the main server is behind: the other one is asked, for this file only
+    b.backup = g_url + "/swapbackup/";
+    Phase("swapmain", 2);
+    StartOf(b);
+    Work(b, 1);
+    EXPECT(OnDisk(b) == 2 && gets("swapmain") == 1 && gets("swapbackup") == 1);
+    EXPECT(Count(ServerLog("swapbackup"), "GET quest/dev/posters.zip") == 0);
+
+    const Settings n = Headset("swapnotag", "swapnotag");  // a server without tags: once a start, as before
+    Phase("swapnotag", 2);
+    StartOf(n);
+    Work(n, 3);
+    EXPECT(gets("swapnotag") == 1 && OnDisk(n) == 1);
 }
 
 void Bad() {
@@ -807,6 +887,7 @@ int main(int argc, char** argv) {
     const char* real = argc > 4 ? argv[4] : nullptr;
     Good();
     Dropped();
+    AheadOfTheServer();
     Bad();
     Backup();
     Disk(argc > 5 ? argv[5] : nullptr);

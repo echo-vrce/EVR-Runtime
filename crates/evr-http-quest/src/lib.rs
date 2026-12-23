@@ -17,7 +17,7 @@
 //! - HTTPS always verifies the certificate chain and host name against the compiled-in Mozilla roots. There is no
 //!   switch to turn that off: no code path builds a TLS config without verification. Plain `http://` is allowed.
 
-use std::ffi::{c_char, CStr};
+use std::ffi::{c_char, CStr, CString};
 use std::io::Read;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -253,7 +253,9 @@ pub unsafe extern "C" fn evr_sha256(data: *const u8, len: usize, out: *mut u8) {
 
 /// Told once per transfer, before any body byte: the final status and the body length (-1 when the server does not say
 /// or the transfer is chunked). Return 0 to stop there.
-pub type HeadFn = unsafe extern "C" fn(user: *mut std::ffi::c_void, status: i64, length: i64) -> i32;
+/// `tag` is the ETag, else Last-Modified; `sha256` the X-Sha256 header. "" for a header that is not there.
+pub type HeadFn =
+    unsafe extern "C" fn(user: *mut std::ffi::c_void, status: i64, length: i64, tag: *const c_char, sha256: *const c_char) -> i32;
 /// Body bytes in order. Return 0 to stop.
 pub type DataFn = unsafe extern "C" fn(user: *mut std::ffi::c_void, data: *const u8, len: usize) -> i32;
 
@@ -268,7 +270,7 @@ fn stream(
     url: &str,
     from: u64,
     head: bool,
-    on_head: &mut dyn FnMut(i64, i64) -> bool,
+    on_head: &mut dyn FnMut(i64, i64, &str, &str) -> bool,
     on_data: &mut dyn FnMut(&[u8]) -> bool,
 ) -> Streamed {
     let mut url = url.to_string();
@@ -295,7 +297,9 @@ fn stream(
         url = next;
     };
     let length = res.header("content-length").and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(-1);
-    if !on_head(i64::from(res.status()), length) {
+    let tag = res.header("etag").or_else(|| res.header("last-modified")).unwrap_or("").trim();
+    let sha256 = res.header("x-sha256").unwrap_or("").trim();
+    if !on_head(i64::from(res.status()), length, tag, sha256) {
         return Streamed::Stopped;
     }
     if head {
@@ -340,7 +344,11 @@ pub unsafe extern "C" fn evr_http_stream(
 ) -> i32 {
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let Some(u) = str_arg(url) else { return Streamed::Failed("argument is not UTF-8".into()) };
-        stream(u, from, head != 0, &mut |s, n| on_head(user, s, n) != 0, &mut |b| on_data(user, b.as_ptr(), b.len()) != 0)
+        let mut head_fn = |s: i64, n: i64, tag: &str, sha256: &str| {
+            let (tag, sha256) = (CString::new(tag).unwrap_or_default(), CString::new(sha256).unwrap_or_default());
+            on_head(user, s, n, tag.as_ptr(), sha256.as_ptr()) != 0
+        };
+        stream(u, from, head != 0, &mut head_fn, &mut |b| on_data(user, b.as_ptr(), b.len()) != 0)
     }))
     .unwrap_or_else(|_| Streamed::Failed("panic".into()));
     let (code, text) = match r {

@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -39,6 +40,15 @@ static void Check(const char* name, bool ok) {
 constexpr uint64_t kLevel = 0x17e5484, kSpace = 0x17f8ab8, kPackages = 0x376ed60, kJoin = 0x1240ba8;
 static unsigned char* g_lib = nullptr;
 static std::map<std::string, std::string> g_files;
+static std::mutex g_filesMu;  // the watcher reads and writes them too
+static std::string File(const std::string& p) {
+    const std::lock_guard<std::mutex> hold(g_filesMu);
+    return g_files.count(p) ? g_files[p] : "";
+}
+static bool Put(const std::string& p, const std::string& s) {
+    const std::lock_guard<std::mutex> hold(g_filesMu);
+    return g_files[p] = s, true;
+}
 static bool g_server = true, g_loaded = false;
 static uint16_t g_port = 0;
 
@@ -62,8 +72,8 @@ namespace evr {
 bool RegisterResourceTransform(std::uint64_t type, std::uint64_t name, ResourceTransform fn, void*, const char*) {
     return g_smokeEdits += type == evr::Symbol64("CParticleEffectCR") && name == 0x05361c73bb73db19ULL && fn != nullptr, true;
 }
-std::string ReadFile(const std::string& p) { return g_files.count(p) ? g_files[p] : ""; }
-bool WriteFileAtomic(const std::string& p, const std::string& s) { return g_files[p] = s, true; }
+std::string ReadFile(const std::string& p) { return File(p); }
+bool WriteFileAtomic(const std::string& p, const std::string& s) { return Put(p, s); }
 }  // namespace evr
 namespace evr::quest::social {
 std::string GameConfigPathFromRoot(const std::string&) { return "/none"; }
@@ -134,7 +144,7 @@ int main(int argc, char** argv) {
     const uint64_t at = reinterpret_cast<uint64_t>(packages);
     std::memcpy(g_lib + kPackages, &at, 8);
     if (mode == "config") g_files[root + "/config.json"] = "{\"maps\": false}";
-    if (mode == "deaths") g_files[root + "/evr-maps-guard.json"] = "{\"loading\":\"pack1\",\"deaths\":1}";
+    if (mode == "deaths") g_files[root + "/evr-maps-guard.json"] = "{\"loading\":\"pack1\",\"deaths\":1,\"rules\":2}";
 
     // The server: answers every ask as `mode` says.
     const int s = socket(AF_INET, SOCK_DGRAM, 0);
@@ -185,7 +195,7 @@ int main(int argc, char** argv) {
     Check("SmokeEdit_Registered", g_smokeEdits == 1);
     Check("Report", LobbyToReport() == report.at(mode));
     Check("Asked", (asks > 0) == (christmas || mode == "no" || mode == "silent" || mode == "lobbygone"));
-    const auto guardFile = [&] { return ReadTrial(g_files[root + "/evr-maps-guard.json"]); };
+    const auto guardFile = [&] { return ReadTrial(File(root + "/evr-maps-guard.json")); };
     if (mode == "deaths") Check("TwoDeaths_Off", guardFile().guard.off_for == "pack1" && guardFile().loading.empty());
     if (!christmas) return std::printf("%d failed\n", g_fail), g_fail;
 
@@ -199,6 +209,14 @@ int main(int argc, char** argv) {
     };
     frames(3000);
     Check("StillNoted", guardFile().loading == "pack1");
+    const char* const place = "/proc/self/oom_score_adj";
+    Put(place, "900\n"), usleep(700000);
+    Check("Quit_NoteTakenBack", guardFile().loading.empty());
+    Put(place, "0\n"), frames(700);
+    Check("BackAgain_NotedAgain", guardFile().loading == "pack1");
+    usleep(5200000), Put(place, "900\n"), usleep(700000);
+    Check("QuitAfterAHang_StillNoted", guardFile().loading == "pack1");
+    Put(place, "0\n");
     frames(18500);
     Check("Survived_NoteGone", guardFile().loading.empty() && guardFile().deaths == 0);
     g_loaded = false, grants = false;

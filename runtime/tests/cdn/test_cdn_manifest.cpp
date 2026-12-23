@@ -148,30 +148,4 @@ TEST(ZipRead, AMapsNameIsAPlainFileName) {
   EXPECT_EQ(MapNameFromManifest("not json"), "");
 }
 
-TEST(CdnServers, TheBackupIsForWhenTheMainOneDoesNotAnswer) {
-  std::vector<std::string> asked;
-  const auto size = [&](const std::string& url) {
-    asked.push_back(url);
-    return std::uint64_t{url.rfind("https://b/", 0) == 0 ? 7u : 0u};
-  };
-  Servers s{"https://a/", "https://b/"};
-  EXPECT_EQ(s.Url("x"), "https://a/x");
-  EXPECT_EQ(s.SizeOf("x", size), 7u);
-  EXPECT_EQ(s.SizeOf("y", size), 7u);
-  EXPECT_EQ(asked, (std::vector<std::string>{"https://a/x", "https://b/x", "https://b/y"}));  // the dead one is asked once
-  EXPECT_EQ(s.Url("x"), "https://b/x");
-  EXPECT_FALSE(s.Failed());  // no third one
-
-  Servers works{"https://b/", "https://c/"};
-  EXPECT_EQ(works.SizeOf("x", size), 7u);
-  EXPECT_FALSE(works.onBackup);
-  EXPECT_TRUE(works.Failed());
-  EXPECT_EQ(works.Url("x"), "https://c/x");
-
-  Servers alone{"https://a/", ""};
-  EXPECT_EQ(alone.SizeOf("x", size), 0u);
-  EXPECT_FALSE(alone.Failed());
-  EXPECT_EQ(alone.Url("x"), "https://a/x");
-}
-
 }  // namespace

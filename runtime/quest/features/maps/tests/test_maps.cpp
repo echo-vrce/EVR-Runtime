@@ -183,6 +183,23 @@ TEST(Trial, LeftBeforeItLoadedIsNoDeath) {
     EXPECT_FALSE(evr_maps::ChristmasOff(t.guard, "a"));
 }
 
+TEST(Trial, APlayerWhoQuitsIsNoDeath) {
+    EXPECT_FALSE(Away("0\n"));
+    EXPECT_FALSE(Away(""));  // not known
+    EXPECT_FALSE(Away("100"));
+    EXPECT_TRUE(Away("900\n"));
+    EXPECT_TRUE(PlayerLeft(true, 300));
+    EXPECT_FALSE(PlayerLeft(false, 300));    // in front: a game that ends here crashed
+    EXPECT_FALSE(PlayerLeft(true, 20000));   // the picture had hung before the player closed it
+}
+TEST(Trial, WhatTheOldRulesTurnedOffGetsAnotherGo) {
+    const Trial old = ReadTrial(R"({"christmas_off_for":"a","deaths":1,"loading":"a","reason":"the game died in it 2 times in a row"})");
+    EXPECT_FALSE(evr_maps::ChristmasOff(old.guard, "a"));
+    EXPECT_TRUE(old.loading.empty() && old.deaths == 0);
+    Trial t = AtStart(BeforeLoad(AtStart(BeforeLoad({}, "a"), "a"), "a"), "a");
+    EXPECT_TRUE(evr_maps::ChristmasOff(ReadTrial(WriteTrial(t)).guard, "a"));  // what the new ones did stays
+}
+
 TEST(Memory, TooLittleMeansTheNormalLobby) {
     EXPECT_EQ(FreeMb("MemTotal:        7848240 kB\nMemFree:          100 kB\nMemAvailable:     409600 kB\n"), 400ul);
     EXPECT_EQ(FreeMb("MemTotal: 1 kB\n"), 0ul);

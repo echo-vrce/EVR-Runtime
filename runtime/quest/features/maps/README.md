@@ -40,8 +40,10 @@ On PC a Radeon RX 6950 XT hangs on the first frame of PC's map, every time (0.10
 not known. The Quest pack has none of that data: other shaders (Vulkan), models and lists of its own. EchoCombat saw a hang
 of another kind while this lobby loaded: once in at least 286 starts, on a Quest 3, cause unknown. What we do about both:
 
-* the load is noted on disk before it starts; a game that dies or is closed in the first 20 s twice in a row gets the normal
-  lobby from then on, until a new pack comes (`evr-maps-guard.json`). A lobby left before it had loaded does not count;
+* the load is noted on disk before it starts; a game that dies in the first 20 s twice in a row gets the normal lobby from
+  then on, until a new pack comes (`evr-maps-guard.json`). A lobby left before it had loaded does not count, nor does a player
+  who closes the game while it still draws (`Watch`: Android's oom_score_adj says the game is no longer in front). A picture
+  that had hung for 5 s before that does count. **Not seen on a headset yet**: log `the player left the game in the Christmas lobby`;
 * less than 400 MB free before the load: the normal lobby. That limit is chosen, not measured;
 * the log has the free memory before the load, when loaded, and after 20 s.
 

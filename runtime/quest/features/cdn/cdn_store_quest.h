@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "cdn/cdn_content.h"
+#include "cdn/cdn_fetch.h"
 #include "cdn/cdn_progress.h"
 
 namespace evr::quest::cdn {
@@ -57,6 +58,7 @@ struct State {
     std::map<std::string, std::string> wanted;  // CDN path -> sha256, as the last manifest read had it
     std::map<std::string, std::string> packs;   // CDN path -> sha256 of the pack in use
     std::vector<Listed> inUse;                  // as the loader reads it at the next start
+    evr_cdn::FetchMemory memory;                // what the servers had (cdn/cdn_fetch.h)
 };
 State LoadState(const std::string& dir);
 

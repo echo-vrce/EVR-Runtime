@@ -39,15 +39,6 @@ struct Servers {
     if (onBackup || backup.empty()) return false;
     return onBackup = true;
   }
-  /// A file's size, 0 when no server says. `size(url)` asks one.
-  template <typename Size>
-  std::uint64_t SizeOf(const std::string& path, Size&& size) {
-    std::uint64_t n = size(Url(path));
-    if (n != 0 || onBackup || backup.empty()) return n;
-    n = size(backup + path);
-    if (n != 0) onBackup = true;
-    return n;
-  }
 };
 
 enum class FileKind { Unknown, Map, Pack };

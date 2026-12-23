@@ -23,6 +23,11 @@ The Quest twin of `runtime/src/cdn/`, with the PC's own code for the manifest, t
    `cdn.json`): the Quest game draws no particles itself, so without them the Christmas lobby has no snow. None of the game's own
    resources is replaced, no script is used, and `features/combat` stays silent. **Not seen on a headset yet.**
 
+7. Every start asks for the manifest, and before each download the server for its file (`runtime/src/cdn/cdn_fetch.h`, PC too). A
+   server that still has the file from before is not downloaded from; the pack here stays in use until the new one is
+   whole and right. A server can say the hash itself with the header `X-Sha256`; without it, an upload this player never had is
+   downloaded once to know, and never again. An unfinished download goes on only while the server has the same upload.
+
 ## Tests
 `tests/run_device.sh` runs `cdn_test.cpp` on a device or emulator against `standin_cdn.py`. The packs themselves are checked by
 `runtime/tools/quest_packs/verify.py`. Measured on an emulator 2026-12-22: 185 checks, 0 failed. **Not tested on a headset**: the

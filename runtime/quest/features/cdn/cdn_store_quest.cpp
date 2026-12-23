@@ -34,6 +34,7 @@ using evr::LogLevel;
 using evr_cdn::Phase;
 using evr_cdn::Progress;
 using evr_cdn::QuestFile;
+using evr_cdn::Got;
 using ull = unsigned long long;
 
 std::string PackPath(const std::string& dir, const std::string& sha) { return dir + "/packs/" + sha; }
@@ -74,7 +75,8 @@ void SaveState(const std::string& dir, const State& s) {
         if (l.effects) one["only"] = nlohmann::json::array({"libvrapi.so"});
         list.push_back(std::move(one));
     }
-    const nlohmann::json j{{"wanted", s.wanted}, {"packs", s.packs}, {"in_use", list}};
+    const nlohmann::json j{{"wanted", s.wanted}, {"packs", s.packs}, {"in_use", list},
+                           {"seen", evr_cdn::SeenJson(s.memory)}, {"parts", evr_cdn::PartsJson(s.memory)}};
     if (!evr::WriteFileAtomic(StatePath(dir), j.dump(1))) Log(LogLevel::Warning, "[EVR.CDN] cdn.json not written");
 }
 
@@ -129,6 +131,17 @@ std::vector<Listed> ListInUse(const Settings& s, const std::map<std::string, std
         for (auto it = all.begin(); it != all.end();) it = it->second.effects ? all.erase(it) : std::next(it);
     std::vector<Listed> out;
     for (auto it = all.rbegin(); it != all.rend(); ++it) out.push_back(it->second);
+    return out;
+}
+
+/// The packs of the next start: what the manifest lists, and until such a file is here and checked, the one used so far.
+std::map<std::string, std::string> ForNextStart(const Settings& s, const State& st) {
+    std::map<std::string, std::string> out;
+    for (const auto& [path, sha] : st.wanted) {
+        const auto old = st.packs.find(path);
+        if (old == st.packs.end() || IsDir(PackPath(s.dir, sha))) out[path] = sha;
+        else out[path] = old->second;
+    }
     return out;
 }
 
@@ -199,8 +212,6 @@ void SetPhase(Phase phase) {
 }
 
 // ---- the worker ----
-
-enum class Got { Yes, Later, Never };
 
 bool FreeBytes(const Settings& s, std::uint64_t* out) {
     if (s.freeBytes) return s.freeBytes(out);
@@ -322,22 +333,27 @@ bool UnpackPack(const std::string& dir, const std::string& file, const QuestFile
     return !*full;
 }
 
-Got Fetch(const Settings& s, evr_cdn::Servers* servers, const QuestFile& w) {
+Got Fetch(const Settings& s, evr_cdn::Servers* servers, const QuestFile& w, State* st, const std::function<void()>& save) {
     const std::string part = PartPath(s.dir, w.sha256);
-    Log(LogLevel::Info, "[EVR.CDN] %s: downloading", w.path.c_str());
-    Got g = Download(s, servers->Url(w.path), part, w.path);
-    if (g == Got::Later && servers->Failed()) {
-        Log(LogLevel::Warning, "[EVR.CDN] %s: the backup server is asked", w.path.c_str());
-        g = Download(s, servers->Url(w.path), part, w.path);
-    }
-    if (g != Got::Yes) return g;
-    SetPhase(Phase::Installing);  // the hash and the unpacking: the bar stays full meanwhile
-    if (const std::string sha = HashFile(part); sha != w.sha256) {
-        Log(LogLevel::Warning, "[EVR.CDN] %s refused: its sha256 is %s, the manifest says %s", w.path.c_str(), sha.c_str(),
-            w.sha256.c_str());
-        ::unlink(part.c_str());
-        return Got::Never;
-    }
+    evr_cdn::FetchOps ops;
+    ops.ask = AskAbout;
+    ops.download = [&](const std::string& url) {
+        SetPhase(Phase::Downloading);
+        Log(LogLevel::Info, "[EVR.CDN] %s: downloading", w.path.c_str());
+        return Download(s, url, part, w.path);
+    };
+    ops.partSize = [&] {
+        std::uint64_t n = 0;
+        return IsFile(part, &n) ? n : 0;
+    };
+    ops.dropPart = [&] { ::unlink(part.c_str()); };
+    ops.hashPart = [&] {
+        SetPhase(Phase::Installing);  // the hash and the unpacking: the bar stays full meanwhile
+        return HashFile(part);
+    };
+    ops.save = save;
+    ops.warn = [&](const std::string& what) { Log(LogLevel::Warning, "[EVR.CDN] %s: %s", w.path.c_str(), what.c_str()); };
+    if (const Got g = evr_cdn::FetchChecked(servers, &st->memory, w.path, w.sha256, ops); g != Got::Yes) return g;
     bool full = false;
     const bool ok = UnpackPack(s.dir, part, w, &full);
     RemoveTree(PackPath(s.dir, w.sha256) + ".tmp");
@@ -424,6 +440,7 @@ State LoadState(const std::string& dir) {
     if (!j.is_object()) return s;
     s.wanted = Strings(j, "wanted");
     s.packs = Strings(j, "packs");
+    s.memory = evr_cdn::ReadFetchMemory(j);
     if (j.contains("in_use") && j["in_use"].is_array())
         for (const auto& l : j["in_use"])
             if (l.is_object()) s.inUse.push_back({evr_cdn::Text(l, "sha256"), evr_cdn::Text(l, "pack_json_sha256"), l.contains("only")});
@@ -451,7 +468,7 @@ void StartIsGood(const Settings& s) {
     if (!Owner()) return;
     std::lock_guard<std::mutex> lock(g_stateMutex);
     State st = LoadState(s.dir);
-    std::vector<Listed> list = ListInUse(s, st.wanted);
+    std::vector<Listed> list = ListInUse(s, ForNextStart(s, st));
     if (list == st.inUse) return;
     st.inUse = std::move(list);
     SaveState(s.dir, st);
@@ -546,10 +563,11 @@ void Work(const Settings& s, int passes) {
     }
     st.wanted.clear();
     for (const QuestFile& w : files) st.wanted[w.path] = w.sha256;
+    evr_cdn::Forget(&st.memory, st.wanted);
     Clean(s, st);
     const auto list = [&] {  // for the loader, at the next start: what will be in use then
         std::lock_guard<std::mutex> lock(g_stateMutex);
-        st.inUse = ListInUse(s, st.wanted);
+        st.inUse = ListInUse(s, ForNextStart(s, st));
         SaveState(s.dir, st);
     };
     list();
@@ -557,32 +575,49 @@ void Work(const Settings& s, int passes) {
     for (const QuestFile& w : files)
         if (!IsDir(PackPath(s.dir, w.sha256))) missing.push_back(w);
     Log(LogLevel::Info, "[EVR.CDN] %s: %zu files, %zu to download", folder.c_str(), files.size(), missing.size());
+    std::set<std::string> told;
+    unsigned waits = 0;
     for (int pass = 1; !missing.empty(); ++pass) {
         evr_cdn::Servers servers{s.url, s.backup};  // each pass asks the main one first
+        std::vector<QuestFile> later, ready;
         std::vector<std::uint64_t> sizes;
-        for (const QuestFile& w : missing) sizes.push_back(servers.SizeOf(w.path, RemoteSize));
-        if (servers.onBackup) Log(LogLevel::Warning, "[EVR.CDN] the main server does not answer: this pass uses the backup");
-        StartPass(sizes);  // matchmaking waits from here (cdn_progress.h)
-        const std::uint64_t start = NowMs();
-        std::vector<QuestFile> later;
-        int got = 0, refused = 0;
-        for (std::size_t i = 0; i < missing.size(); ++i) {
-            StartFile(i);
-            const Got g = Fetch(s, &servers, missing[i]);
-            if (g == Got::Later) later.push_back(missing[i]);
-            if (g == Got::Yes) list(), ++got;
-            if (g == Got::Never) ++refused;
+        const auto old = [&](const QuestFile& w) {
+            later.push_back(w);
+            if (told.insert(w.path).second)
+                Log(LogLevel::Warning, "[EVR.CDN] %s: the server has another file than the manifest lists: not downloaded, asked "
+                    "again later; what is here stays in use", w.path.c_str());
+        };
+        for (const QuestFile& w : missing) {
+            const evr_cdn::Source from = evr_cdn::Pick(&servers, st.memory, w.path, w.sha256, AskAbout);
+            if (from.wrong) old(w);
+            else ready.push_back(w), sizes.push_back(from.remote.size);
         }
-        const Progress end = CurrentProgress();
-        SetPhase(Phase::Idle);  // matchmaking goes again, also when something failed
-        Log(later.empty() && refused == 0 ? LogLevel::Info : LogLevel::Warning,
-            "[EVR.CDN] pass done in %llu s: %d of %zu files downloaded and checked, %d refused, %zu to try again in a "
-            "minute (%llu of %llu bytes)",
-            static_cast<ull>((NowMs() - start) / 1000), got, missing.size(), refused, later.size(),
-            static_cast<ull>(end.done), static_cast<ull>(end.total));
+        if (servers.onBackup) Log(LogLevel::Warning, "[EVR.CDN] the main server does not answer: this pass uses the backup");
+        if (!ready.empty()) {
+            StartPass(sizes);  // matchmaking waits from here (cdn_progress.h)
+            const std::uint64_t start = NowMs();
+            int got = 0, refused = 0;
+            for (std::size_t i = 0; i < ready.size(); ++i) {
+                StartFile(i);
+                const Got g = Fetch(s, &servers, ready[i], &st, list);
+                if (g == Got::Later) later.push_back(ready[i]);
+                if (g == Got::Old) old(ready[i]);
+                if (g == Got::Yes) list(), ++got;
+                if (g == Got::Never) ++refused;
+            }
+            const Progress end = CurrentProgress();
+            SetPhase(Phase::Idle);  // matchmaking goes again, also when something failed
+            Log(later.empty() && refused == 0 ? LogLevel::Info : LogLevel::Warning,
+                "[EVR.CDN] pass done in %llu s: %d of %zu files downloaded and checked, %d refused, %zu to try again "
+                "(%llu of %llu bytes)",
+                static_cast<ull>((NowMs() - start) / 1000), got, ready.size(), refused, later.size(),
+                static_cast<ull>(end.done), static_cast<ull>(end.total));
+        }
+        // Only files the servers do not have yet: each wait twice the last, up to 16 times.
+        waits = ready.empty() ? std::min(waits + 1, 4u) : 0;
         missing = std::move(later);
         if (passes > 0 && pass >= passes) return;
-        if (!missing.empty()) SleepMs(s.retryMs);
+        if (!missing.empty()) SleepMs(static_cast<std::uint64_t>(s.retryMs) << waits);
     }
 }
 

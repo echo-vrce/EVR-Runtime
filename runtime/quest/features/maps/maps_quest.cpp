@@ -11,6 +11,7 @@
 #include <cstring>
 #include <ctime>
 #include <mutex>
+#include <thread>
 
 #include "crash/guard.h"
 #include "features/combat/combat_quest.h"
@@ -81,8 +82,14 @@ bool g_wanted = true;
 std::string g_file;
 std::atomic<int> g_report{-1};
 
+std::mutex g_trialMu;
+Trial g_trial;             // under g_trialMu, as the next three
+std::string g_trialKey;    // the lobby on trial: from before its load until it ran for a while, or another lobby loads
+bool g_watching = false;
+std::atomic<bool> g_onTrial{false};  // written under g_trialMu
+std::atomic<uint64_t> g_lastFrame{0};
+
 // Game thread.
-Trial g_trial;
 bool g_trialRead = false;
 void* g_game = nullptr;
 uint64_t g_decidedAt = 0;   // a lobby load was decided on and has not been seen loaded yet
@@ -99,9 +106,43 @@ uint64_t NowMs() {
     return static_cast<uint64_t>(ts.tv_sec) * 1000 + static_cast<uint64_t>(ts.tv_nsec) / 1000000;
 }
 
-void Save(const Trial& t) {
+void Save(const Trial& t) {  // g_trialMu held
     g_trial = t;
     if (!evr::WriteFileAtomic(g_file, WriteTrial(t))) log::Log("maps: %s could not be written", g_file.c_str());
+}
+
+// While the lobby is on trial: a player who closes or leaves the game takes the note back, one who returns puts it there again.
+void Watch() {
+    for (;;) {
+        usleep(200000);
+        const bool away = Away(evr::ReadFile("/proc/self/oom_score_adj"));
+        const std::lock_guard<std::mutex> hold(g_trialMu);
+        if (!g_onTrial) {
+            g_watching = false;
+            return;
+        }
+        const uint64_t last = g_lastFrame.load(), now = NowMs(), since = now > last ? now - last : 0;
+        if (!g_trial.loading.empty() && PlayerLeft(away, since)) {
+            Save(LeftEarly(g_trial));
+            log::Log("maps: the player left the game in the Christmas lobby (last frame %llu ms ago): not a crash",
+                     static_cast<unsigned long long>(since));
+        } else if (g_trial.loading.empty() && !away) {
+            Save(BeforeLoad(g_trial, g_trialKey));
+        }
+    }
+}
+void BeginTrial(const std::string& key) {
+    const std::lock_guard<std::mutex> hold(g_trialMu);
+    g_trialKey = key;
+    g_lastFrame = NowMs();
+    g_onTrial = true;
+    Save(BeforeLoad(g_trial, key));
+    if (!g_watching) std::thread(&Watch).detach(), g_watching = true;
+}
+void EndTrial(Trial (*how)(Trial)) {
+    const std::lock_guard<std::mutex> hold(g_trialMu);
+    g_onTrial = false;
+    Save(how(g_trial));
 }
 
 // What the headset has left, for the log and the rule. 0: not known.
@@ -202,10 +243,15 @@ bool Decide(const Pack& pack) {
     localtime_r(&t, &day);
     if (!InSeason(pack.from, pack.to, day.tm_mon + 1, day.tm_mday))
         return log::Log("maps: lobby: stock (out of season)"), false;
-    if (evr_maps::ChristmasOff(g_trial.guard, pack.key)) {
+    evr_maps::GpuGuard guard;
+    {
+        const std::lock_guard<std::mutex> hold(g_trialMu);
+        guard = g_trial.guard;
+    }
+    if (evr_maps::ChristmasOff(guard, pack.key)) {
         g_report = 0;
         log::Log("maps: lobby: stock (the Christmas lobby is off here: %s; it gets another go with a new pack, or delete "
-                 "evr-maps-guard.json)", g_trial.guard.reason.c_str());
+                 "evr-maps-guard.json)", guard.reason.c_str());
         return false;
     }
     const unsigned long room = FreeNow();
@@ -240,6 +286,7 @@ void BeforeLobby(void* space) {
     }
     if (!g_trialRead) {
         g_trialRead = true;
+        const std::lock_guard<std::mutex> hold(g_trialMu);
         const Trial was = ReadTrial(evr::ReadFile(g_file));
         const Trial t = AtStart(was, pack.key);
         if (WriteTrial(t) != WriteTrial(was)) Save(t);
@@ -249,9 +296,9 @@ void BeforeLobby(void* space) {
     }
     if (g_christmasIn != 0) {  // left in an orderly way
         g_christmasIn = 0;
-        Save(Survived(g_trial));
-    } else if (!g_trial.loading.empty()) {
-        Save(LeftEarly(g_trial));
+        EndTrial(&Survived);
+    } else if (g_onTrial) {
+        EndTrial(&LeftEarly);
     }
     const bool christmas = Decide(pack);
     if (!pack.plan.empty()) {
@@ -261,7 +308,7 @@ void BeforeLobby(void* space) {
             log::Log("maps: lobby: stock (%s)", why);
             if (g_report == 1) g_report = 0;
         } else if (christmas) {
-            Save(BeforeLoad(g_trial, pack.key));
+            BeginTrial(pack.key);
         }
     }
     g_game = game;
@@ -337,19 +384,20 @@ void Install(void* libr15, uint64_t bias, const std::string& root) {
 void OnFrame() {
     if (!g_on.load(std::memory_order_relaxed)) return;
     ++g_frames;
+    if (g_onTrial.load(std::memory_order_relaxed)) g_lastFrame.store(NowMs(), std::memory_order_relaxed);
     if (g_game == nullptr || g_frames % 60 != 0) return;
     const uint64_t now = NowMs();
     if (g_decidedAt != 0 && LobbyLoaded(g_game)) {
         g_decidedAt = 0;
         g_frames = 0;
-        if (!g_trial.loading.empty()) {
+        if (g_onTrial) {
             g_christmasIn = now;
             log::Log("maps: the Christmas lobby is loaded, %lu MB free", FreeNow());
         }
     } else if (g_christmasIn != 0 && now - g_christmasIn >= kSurvivedMs && g_frames >= kSurvivedFrames) {
         log::Log("maps: the Christmas lobby ran %llu s, %d frames, %lu MB free", static_cast<unsigned long long>((now - g_christmasIn) / 1000), g_frames, FreeNow());
         g_christmasIn = 0;
-        Save(Survived(g_trial));
+        EndTrial(&Survived);
     }
 }
 

@@ -1,3 +1,3 @@
-0.11.10
-- Create makes the match you choose
-- Quest: lighter Christmas lobby
+0.11.11
+- Safer content downloads
+- Quest: quitting keeps the Xmas lobby on

@@ -7,9 +7,13 @@ namespace {
 struct Calls {
     const std::function<bool(long, std::int64_t)>& head;
     const std::function<bool(const std::uint8_t*, std::size_t)>& data;
+    evr_cdn::Remote* remote;  // HEAD: what the headers say
 };
-int32_t OnHead(void* user, int64_t status, int64_t length) {
-    return static_cast<Calls*>(user)->head(static_cast<long>(status), length) ? 1 : 0;
+int32_t OnHead(void* user, int64_t status, int64_t length, const char* tag, const char* sha256) {
+    const Calls& c = *static_cast<Calls*>(user);
+    if (c.remote != nullptr && status == 200 && length > 0)
+        *c.remote = evr_cdn::MakeRemote(static_cast<std::uint64_t>(length), tag, sha256);
+    return c.head(static_cast<long>(status), length) ? 1 : 0;
 }
 int32_t OnData(void* user, const uint8_t* p, size_t n) { return static_cast<Calls*>(user)->data(p, n) ? 1 : 0; }
 
@@ -22,18 +26,15 @@ Transfer Run(const std::string& url, std::uint64_t from, bool head, Calls calls)
 
 Transfer Stream(const std::string& url, std::uint64_t from, const std::function<bool(long, std::int64_t)>& onHead,
                 const std::function<bool(const std::uint8_t*, std::size_t)>& onData) {
-    return Run(url, from, false, {onHead, onData});
+    return Run(url, from, false, {onHead, onData, nullptr});
 }
 
-std::uint64_t RemoteSize(const std::string& url) {
-    std::uint64_t size = 0;
-    const std::function<bool(long, std::int64_t)> head = [&](long status, std::int64_t length) {
-        if (status == 200 && length > 0) size = static_cast<std::uint64_t>(length);
-        return true;
-    };
+evr_cdn::Remote AskAbout(const std::string& url) {
+    evr_cdn::Remote r;
+    const std::function<bool(long, std::int64_t)> head = [](long, std::int64_t) { return true; };
     const std::function<bool(const std::uint8_t*, std::size_t)> data = [](const std::uint8_t*, std::size_t) { return true; };
-    Run(url, 0, true, {head, data});
-    return size;
+    Run(url, 0, true, {head, data, &r});
+    return r;
 }
 
 std::string HashFile(const std::string& path) {

@@ -20,6 +20,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "cdn/cdn_fetch.h"
 #include "cdn/cdn_manifest.h"
 #include "cdn/cdn_pack.h"
 #include "cdn/cdn_progress.h"
@@ -143,6 +144,7 @@ struct State {
   std::map<std::string, std::string> stamps;      // store\<sha256> -> its stamp when it was checked
   std::map<std::string, InstalledMap> maps;       // map name -> the file we installed
   std::map<std::string, std::string> packs;       // CDN path -> sha256 of the pack in use
+  FetchMemory memory;                             // what the servers had (cdn_fetch.h)
 };
 
 std::string StatePath() { return Dir() + "\\cdn.json"; }
@@ -162,6 +164,7 @@ State LoadState() {
   s.wanted = Strings(j, "wanted");
   s.stamps = Strings(j, "stamps");
   s.packs = Strings(j, "packs");
+  s.memory = ReadFetchMemory(j);
   if (j.contains("maps") && j["maps"].is_object())
     for (const auto& [name, m] : j["maps"].items())
       if (m.is_object()) s.maps[name] = {Text(m, "path"), Text(m, "sha256"), Text(m, "stamp")};
@@ -169,7 +172,8 @@ State LoadState() {
 }
 
 void SaveState(const State& s) {
-  nlohmann::json j{{"wanted", s.wanted}, {"stamps", s.stamps}, {"packs", s.packs}, {"maps", nlohmann::json::object()}};
+  nlohmann::json j{{"wanted", s.wanted}, {"stamps", s.stamps}, {"packs", s.packs}, {"maps", nlohmann::json::object()},
+                   {"seen", SeenJson(s.memory)}, {"parts", PartsJson(s.memory)}};
   for (const auto& [name, m] : s.maps) j["maps"][name] = {{"path", m.path}, {"sha256", m.sha256}, {"stamp", m.stamp}};
   if (!WriteText(StatePath(), j.dump(1))) Log(LogLevel::Warning, "[EVR.CDN] cdn.json not written");
 }
@@ -345,10 +349,18 @@ void PutInUse(State* s) {
 
 // ---- the worker ----
 
-enum class Got { Yes, Later, Never };
+/// A response header, "" when it is not there. `name` as WinHttpQueryHeaders takes it with WINHTTP_QUERY_CUSTOM.
+std::string Header(HINTERNET r, const wchar_t* name) {
+  wchar_t text[256]{};
+  DWORD len = sizeof text - sizeof(wchar_t);
+  if (!WinHttpQueryHeaders(r, WINHTTP_QUERY_CUSTOM, name, text, &len, WINHTTP_NO_HEADER_INDEX)) return {};
+  std::string out;
+  for (const wchar_t* c = text; *c != 0; ++c) out += *c < 128 ? static_cast<char>(*c) : '?';
+  return out;
+}
 
-/// The file's size on the server (a HEAD request), 0 when it does not say.
-std::uint64_t RemoteSize(const std::string& url) {
+/// What the server says about its file (a HEAD request).
+Remote AskAbout(const std::string& url) {
   std::wstring wide(url.begin(), url.end());  // SafePath: ASCII
   URL_COMPONENTS uc{};
   uc.dwStructSize = sizeof uc;
@@ -357,8 +369,8 @@ std::uint64_t RemoteSize(const std::string& url) {
   uc.dwHostNameLength = 256;
   uc.lpszUrlPath = path;
   uc.dwUrlPathLength = 1024;
-  if (!WinHttpCrackUrl(wide.c_str(), 0, 0, &uc)) return 0;
-  std::uint64_t size = 0;
+  if (!WinHttpCrackUrl(wide.c_str(), 0, 0, &uc)) return {};
+  Remote remote;
   const HINTERNET s = WinHttpOpen(L"evr-runtime", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0);
   if (s != nullptr) WinHttpSetTimeouts(s, 5000, 5000, 10000, 10000);
   const HINTERNET c = s != nullptr ? WinHttpConnect(s, host, uc.nPort, 0) : nullptr;
@@ -373,13 +385,15 @@ std::uint64_t RemoteSize(const std::string& url) {
     wchar_t length[32]{};
     len = sizeof length;
     if (status == 200 && WinHttpQueryHeaders(r, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX, length, &len,
-                                             WINHTTP_NO_HEADER_INDEX))
-      size = _wcstoui64(length, nullptr, 10);
+                                             WINHTTP_NO_HEADER_INDEX)) {
+      const std::string tag = Header(r, L"ETag");
+      remote = MakeRemote(_wcstoui64(length, nullptr, 10), tag.empty() ? Header(r, L"Last-Modified") : tag, Header(r, L"X-Sha256"));
+    }
   }
   if (r != nullptr) WinHttpCloseHandle(r);
   if (c != nullptr) WinHttpCloseHandle(c);
   if (s != nullptr) WinHttpCloseHandle(s);
-  return size;
+  return remote;
 }
 
 /// GET url into `part`, going on where an earlier try stopped.
@@ -522,20 +536,28 @@ bool Have(State* s, const WantedFile& w) {
 
 Got Fetch(State* s, const Settings& settings, Servers* servers, const WantedFile& w) {
   const std::string file = StorePath(w.sha256), part = file + ".part";
-  Log(LogLevel::Info, "[EVR.CDN] %s: downloading", w.path.c_str());
-  MoveFileExA(file.c_str(), part.c_str(), MOVEFILE_REPLACE_EXISTING);  // whole, but its unpacked copy is gone
-  Got g = Download(servers->Url(w.path), part, settings.bytesPerSecond);
-  if (g == Got::Later && servers->Failed()) {
-    Log(LogLevel::Warning, "[EVR.CDN] %s: the backup server is asked", w.path.c_str());
-    g = Download(servers->Url(w.path), part, settings.bytesPerSecond);
-  }
-  if (g != Got::Yes) return g;
-  SetPhase(Phase::Installing);  // the hash and the unpacking: the bar stays full meanwhile
-  if (const std::string sha = HashFile(part); sha != w.sha256) {
-    Log(LogLevel::Warning, "[EVR.CDN] %s refused: its sha256 is %s, the manifest says %s", w.path.c_str(), sha.c_str(), w.sha256.c_str());
-    DeleteFileA(part.c_str());
-    return Got::Never;
-  }
+  // Whole, but its unpacked copy is gone (InstallMap): no download when it still is the right file.
+  const bool whole = MoveFileExA(file.c_str(), part.c_str(), MOVEFILE_REPLACE_EXISTING) != 0 && HashFile(part) == w.sha256;
+  FetchOps ops;
+  ops.ask = AskAbout;
+  ops.download = [&](const std::string& url) {
+    SetPhase(Phase::Downloading);
+    Log(LogLevel::Info, "[EVR.CDN] %s: downloading", w.path.c_str());
+    return Download(url, part, settings.bytesPerSecond);
+  };
+  ops.partSize = [&]() -> std::uint64_t {
+    WIN32_FILE_ATTRIBUTE_DATA d;
+    return GetFileAttributesExA(part.c_str(), GetFileExInfoStandard, &d) ? std::uint64_t{d.nFileSizeHigh} << 32 | d.nFileSizeLow : 0;
+  };
+  ops.dropPart = [&] { DeleteFileA(part.c_str()); };
+  ops.hashPart = [&] {
+    SetPhase(Phase::Installing);  // the hash and the unpacking: the bar stays full meanwhile
+    return HashFile(part);
+  };
+  ops.save = [&] { SaveState(*s); };
+  ops.warn = [&](const std::string& what) { Log(LogLevel::Warning, "[EVR.CDN] %s: %s", w.path.c_str(), what.c_str()); };
+  if (!whole)
+    if (const Got g = FetchChecked(servers, &s->memory, w.path, w.sha256, ops); g != Got::Yes) return g;
   if (w.kind == FileKind::Pack) {
     const bool ok = UnpackPack(part, w.sha256);
     RemoveTree(PackPath(w.sha256) + ".tmp");
@@ -605,35 +627,50 @@ void Work(const Settings& settings) {
   }
   s.wanted.clear();
   for (const WantedFile& w : files) s.wanted[w.path] = w.sha256;
+  Forget(&s.memory, s.wanted);
   Clean(&s);
   std::vector<WantedFile> missing;
   for (const WantedFile& w : files)
     if (!Have(&s, w)) missing.push_back(w);
   SaveState(s);
   Log(LogLevel::Info, "[EVR.CDN] %s: %zu files, %zu to download", folder.c_str(), files.size(), missing.size());
-  for (; !missing.empty(); Sleep(missing.empty() ? 0 : kRetryMs)) {
+  std::set<std::string> told;
+  for (unsigned waits = 0; !missing.empty(); Sleep(missing.empty() ? 0 : kRetryMs << waits)) {
     Servers servers{settings.url, settings.backup};  // each pass asks the main one first
+    std::vector<WantedFile> later, ready;
     std::vector<std::uint64_t> sizes;
-    for (const WantedFile& w : missing) sizes.push_back(servers.SizeOf(w.path, RemoteSize));
-    if (servers.onBackup) Log(LogLevel::Warning, "[EVR.CDN] the main server does not answer: this pass uses the backup");
-    StartPass(sizes);  // matchmaking waits from here (cdn_progress.h)
-    const ULONGLONG start = GetTickCount64();
-    std::vector<WantedFile> later;
-    int got = 0, refused = 0;
-    for (std::size_t i = 0; i < missing.size(); ++i) {
-      StartFile(i);
-      const Got g = Fetch(&s, settings, &servers, missing[i]);
-      if (g == Got::Later) later.push_back(missing[i]);
-      if (g == Got::Yes) ++got;
-      if (g == Got::Never) ++refused;
+    const auto old = [&](const WantedFile& w) {
+      later.push_back(w);
+      if (told.insert(w.path).second)
+        Log(LogLevel::Warning, "[EVR.CDN] %s: the server has another file than the manifest lists: not downloaded, asked again later; "
+            "what is here stays in use", w.path.c_str());
+    };
+    for (const WantedFile& w : missing) {
+      const Source from = Pick(&servers, s.memory, w.path, w.sha256, AskAbout);
+      if (from.wrong) old(w);
+      else ready.push_back(w), sizes.push_back(from.remote.size);
     }
-    const Progress end = CurrentProgress();
-    SetPhase(Phase::Idle);  // matchmaking goes again, also when something failed
-    Log(later.empty() && refused == 0 ? LogLevel::Info : LogLevel::Warning,
-        "[EVR.CDN] pass done in %llu s: %d of %zu files downloaded and checked, %d refused, %zu to try again in a minute "
-        "(%llu of %llu bytes)",
-        static_cast<unsigned long long>((GetTickCount64() - start) / 1000), got, missing.size(), refused, later.size(),
-        static_cast<unsigned long long>(end.done), static_cast<unsigned long long>(end.total));
+    if (servers.onBackup) Log(LogLevel::Warning, "[EVR.CDN] the main server does not answer: this pass uses the backup");
+    if (!ready.empty()) {
+      StartPass(sizes);  // matchmaking waits from here (cdn_progress.h)
+      const ULONGLONG start = GetTickCount64();
+      int got = 0, refused = 0;
+      for (std::size_t i = 0; i < ready.size(); ++i) {
+        StartFile(i);
+        const Got g = Fetch(&s, settings, &servers, ready[i]);
+        if (g == Got::Later) later.push_back(ready[i]);
+        if (g == Got::Old) old(ready[i]);
+        if (g == Got::Yes) ++got;
+        if (g == Got::Never) ++refused;
+      }
+      const Progress end = CurrentProgress();
+      SetPhase(Phase::Idle);  // matchmaking goes again, also when something failed
+      Log(later.empty() && refused == 0 ? LogLevel::Info : LogLevel::Warning,
+          "[EVR.CDN] pass done in %llu s: %d of %zu files downloaded and checked, %d refused, %zu to try again (%llu of %llu bytes)",
+          static_cast<unsigned long long>((GetTickCount64() - start) / 1000), got, ready.size(), refused, later.size(),
+          static_cast<unsigned long long>(end.done), static_cast<unsigned long long>(end.total));
+    }
+    waits = ready.empty() ? (std::min)(waits + 1, 4u) : 0;  // only files the servers do not have yet: up to 16 minutes
     missing = std::move(later);
   }
 }
