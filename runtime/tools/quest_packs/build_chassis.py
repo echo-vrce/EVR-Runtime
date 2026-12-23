@@ -12,10 +12,11 @@ What the Quest's shaders read (stock ones, taken apart) decides what is made:
           Vertex colour: red = hit effects show here (the head), blue = 255 left hand, 127 right hand; green 0 keeps the glow
           in the player's colour. Other texture places: the front view of the body, for moving glow patterns, and the player's decal.
   visor   the game's own glass material. Second texture place = where an emote is drawn.
-So a body is one draw with one 2048 colour map, as the game's own are: the PC's 13 materials of Jack become one picture.
+So a body is one draw with one colour map, as the game's own are: the PC's 13 materials of Jack become one picture.
 
-A PC body is hundreds of loose plates, cables and bolts. As in the game's own Quest bodies they become one skin, and their
-detail goes into the picture (shell.py). Triangles nobody can see from outside go. decimate.cpp lightens the visor, the booster and the torso.
+A PC body is hundreds of loose plates, cables and bolts. They stay as they are, with the PC's own cuts in the picture: those lie in
+creases. Any other cut across a smooth plate shows in the headset as a thin dark line. Triangles nobody can see from outside go;
+decimate.cpp lightens the rest.
 """
 import argparse
 import collections
@@ -32,7 +33,6 @@ import numpy as np  # noqa: E402
 import texture2ddecoder as t2d  # noqa: E402
 import zstandard  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
-import shell  # noqa: E402
 from radstore import FRAME_TARGET, Res, Store, build_manifest, pack_manifest, symbol  # noqa: E402
 
 SET = "evr_newcosmetics_chassis"  # the package set's name, the same as on PC (cosmetics_items.h)
@@ -67,19 +67,20 @@ CHASSIS = {
     "jack": dict(third=0x7029A59D8961CC8F, first=0x6204FCE0972B9054, glass=1,
                  booster=0xACE3CD8F444FF05D, booster_tris=(1500, 800, 400, 130)),
 }
-# (triangles, of them for each finger, how sharp against the first, the skin's grid and reach and the fingers' grid in metres)
-BODY = ((12000, 260, 1.0, 0.003, 0.004, 0.0012), (5000, 110, 0.4, 0.005, 0.010, 0.002), (3200, 60, 0.3, 0.005, 0.010, 0.002),
-        (2200, 36, 0.2, 0.005, 0.010, 0.002))
-SECOND = 8000                                   # the second level: the first one's skin, lightened. The game's own: 4200 .. 240
+# Triangles for each level of detail. The game's own have 4200 .. 240, but are one skin; these are hundreds of plates and cables,
+# and cables and wrists tear first. The first level is what people see of themselves and of whoever stands next to them.
+BODY_TRIS = (18000, 11000, 7500, 5500, 4000)
 VISOR_TRIS = (170, 110, 70, 40, 20)             # the game's own: 132, 96, 61, 31, 13
-ARMS, TORSO_TRIS = ((14700, 520, 1.0, 0.0018, 0.0022, 0.0012),), 4000              # the game's own: 7000 .. 7800, 2400 .. 2600
+ARM_TRIS, TORSO_TRIS = 17000, 5000              # only ever one of these on the screen: one's own
+SHEET = 4096                                    # the game shows a body's picture from its second size on: 2048 of these
 ARM_JOINTS = set(range(20, 24)) | {26, 27} | set(range(29, 43)) | set(range(45, 85)) | set(range(101, 105)) | set(range(119, 125))
 HEAD_JOINT = 24
 UNUSED_JOINTS = {0, 1, 2, 3, 4, 16, 25, 28, 50, 51, 52, 53, 54, 55, 56, 58, 69, 70, 71, 72, 73, 74}  # by all 66 of the Quest's bodies
 HIPS = 5
-FINGERS = ((31, 61, 77), (29, 59, 75), (39, 65, 81), (40, 66, 82), (30, 60, 76), (36, 63, 79), (37, 64, 80), (41, 67, 83), (42, 68, 84), (35, 62, 78))
-LOWER_ARMS = {26, 27, 32, 33, 34, 38} | set(range(29, 43))
-HEAD_SHARP, ARM_SHARP = 2.0, 1.8                # how much larger these count when triangles are shared out
+HEAD_PRICE = 6.0                                # a head's shape counts this much more than the body's: people look at faces
+EYE_PRICE = 8.0                                 # rings of 20 corners around a light: a few less and they cover it
+HAND_PRICE = 4.0                                # thin plates and cables: they tear long before a body's big faces do
+LOWER_ARMS = {26, 27, 32, 33, 34, 38} | set(range(29, 43)) | set(range(49, 85))
 HANDS = {0: 255, 1: 127}                        # vertex blue: left (x > 0), right
 NO_DECAL = -2.5                                 # a texture place that shows nothing of the player's decal
 ICONS = (0x57C8BCCE0355AE83, 0xD61EB3DF90C1F617, 0xC4EF139859107C83, 0xD68D9470C69BB3C5)
@@ -534,8 +535,9 @@ class Atlas:
     """Lays the pieces of many pictures that a model really shows into one picture. A piece is moved, turned and scaled evenly,
     so vertices only get new texture places. Pieces that show the same spot (left and right arm) share it."""
 
-    def __init__(self, g, size, weight, margin=3, cell=8):
-        self.size, self.margin, self.cell = size, margin, cell
+    def __init__(self, g, size, weight):
+        # as wide a rim in a 4096 picture's second size as in a 2048 one
+        self.size, self.margin, self.cell = size, max(3, 6 * size // 4096), max(8, size // 256)
         key = np.c_[g["mat"], np.round(g["uv"] * 20000).astype(np.int64)][g["tris"]].reshape(-1, 9)
         self.g = g
         self.single = np.zeros(len(g["tris"]), bool)  # each triangle of the picture once: the views share many
@@ -942,79 +944,18 @@ class Maker:
     def hand(g):
         return Maker.share(g, set(range(29, 43)) | set(range(49, 85))) > 0.5
 
-    def skins(self, g, voxel, reach, fine):
-        """The body's skin and one for each finger: [(positions, triangles)], still with many triangles"""
-        of = np.stack([self.share(g, f) for f in FINGERS], 1)
-        of = np.where(of.max(1) > 0.5, of.argmax(1), -1)[g["tris"]]
-        of = np.where((of[:, 0] == of[:, 1]) | (of[:, 0] == of[:, 2]), of[:, 0], of[:, 1])
-
-        def one(k):
-            t = g["tris"][of == k]
-            if k < 0:
-                return shell.thin(*shell.wrap(g["pos"], t, voxel, reach), 200000)
-            return shell.thin(*shell.wrap(g["pos"], t, fine, 1.33 * fine), 6000)
-        with ThreadPoolExecutor(6) as ex:
-            return list(ex.map(one, [-1] + [k for k in range(len(FINGERS)) if (of == k).any()]))
-
-    def light(self, name, g, levels, size=2048, around=None):
-        """g as one light skin for each level (as in BODY), all in one picture:
-        ([geometry], metres the picture is wide, {slot: texture}). around: more geometry that hides parts of it"""
-        spots = shell.scene_of(g["pos"], g["tris"])
-
-        def level(want, finger, _, voxel, reach, fine):
-            parts = kept[voxel]
-            v, t = parts[0]
-            _, tri, share = shell.closest(spots, v)
-            j, w = shell.skin(g, tri, share)
-            near = dict(joints=j, weights=w)
-            large = 1 + (HEAD_SHARP - 1) * self.share(near, [HEAD_JOINT]) + (ARM_SHARP - 1) * self.share(near, LOWER_ARMS)
-            middle = np.array([0, 1.5, 0])
-            wide = (middle + (v - middle) * large[:, None]).astype(np.float32)
-            back = shell.scene_of(wide, t)
-            ask = want * 1.4
-            for _ in range(4):
-                a, b = shell.thin(wide, t, int(ask) - finger * (len(parts) - 1))
-                _, tri, share = shell.closest(back, a)
-                skins = [((v[t[tri]] * share[..., None]).sum(1).astype(np.float32), b)] + [shell.thin(*x, finger) for x in parts[1:]]
-                low = join(*(dict(pos=a, tris=b) for a, b in skins))
-                hide = join(low, dict(pos=around["pos"], tris=around["tris"])) if around else low
-                low = cut(low, seen(hide, 96, 3)[0][:len(low["tris"])])
-                if abs(len(low["tris"]) - want) < want * 0.015:
-                    break
-                ask *= want / len(low["tris"])
-            _, tri, share = shell.closest(spots, low["pos"])
-            low["nrm"] = shell.normals(low["pos"], low["tris"])
-            low["joints"], low["weights"] = shell.skin(g, tri, share)
-            first, flat, piece, tris = shell.unwrap(low["pos"], low["tris"], max(60, want // 40))
-            low = {k: x[first] for k, x in low.items() if k != "tris"}
-            low.update(tris=tris, uv=flat, mat=piece.astype(np.uint32))
-            return low
-        kept = {x[3]: self.skins(g, *x[3:]) for x in {x[3]: x for x in levels}.values()}
-        with ThreadPoolExecutor(4) as ex:
-            skins = list(ex.map(lambda x: level(*x), levels))
-        for x, y in zip(skins, skins[1:]):
-            y["mat"] += x["mat"].max() + 1
-        low, sharp = join(*skins), np.concatenate([np.full(len(x["pos"]), y[2]) for x, y in zip(skins, levels)])
-        tris = low["tris"]
-        at = Atlas(low, size, sharp * np.where(self.share(low, [HEAD_JOINT]) > 0.5, 1.7, 1.0))
-        at.pack(np.full(len(at.mat), 1e9))
-        low["uv"], low["mat"] = at.texture_places(), np.zeros(len(low["pos"]), np.uint32)
-        side = np.cross(low["nrm"], np.where(abs(low["nrm"][:, 1:2]) < 0.9, [[0, 1, 0]], [[1, 0, 0]]))
-        low["tan"] = np.c_[side / np.linalg.norm(side, axis=1, keepdims=True), np.ones(len(side))]
-        look = shell.Look(g, low["pos"], low["nrm"], low["uv"], tris, size, 0.006)
-        corner = g["tris"][look.tri]
-        mat, uv = g["mat"][corner[:, 0]], (g["uv"][corner] * look.bary[..., None]).sum(1)
-        c, e = np.zeros((len(mat), 3), np.float32), np.zeros((len(mat), 1), np.float32)
+    def glowing(self, g):
+        """1 for vertices of triangles that glow somewhere (eyes, lights): their outline is what one sees of them"""
+        t = g["tris"]
+        mat, on = g["mat"][t[:, 0]], np.zeros(len(t), bool)
         for m in np.unique(mat):
-            i = mat == m
-            c[i] = self.colour(int(m), 4096, uv[i, 0], uv[i, 1])
-            e[i] = self.emission(int(m), 4096, uv[i, 0], uv[i, 1])
-        many = [len(x["tris"]) for x in skins]
-        print(f"  {name}: {len(g['tris'])} -> {many} triangles in one skin, {len(at.mat)} pieces, {at.density:.0f} pixels a metre, "
-              f"{look.near:.0%} of the picture found straight below", flush=True)
-        self.report[name] = dict(before=len(g["tris"]), after=many, pieces=len(at.mat), pixels_a_metre=round(at.density), full=round(at.filled, 2))
-        ends = np.cumsum(many)
-        return [cut(low, slice(b - a, b)) for a, b in zip(many, ends)], size / at.density, self.pictured(name, look.picture(c), look.picture(e))
+            i = np.flatnonzero(mat == m)
+            for share in ((1 / 3, 1 / 3, 1 / 3), (0.7, 0.15, 0.15), (0.15, 0.7, 0.15), (0.15, 0.15, 0.7)):
+                uv = (g["uv"][t[i]] * np.array(share)[:, None]).sum(1)
+                on[i] |= self.emission(int(m), 512, uv[:, 0], uv[:, 1])[:, 0] > 0.05
+        out = np.zeros(len(g["pos"]))
+        out[t[on].reshape(-1)] = 1
+        return out
 
     def vertices(self, g, uv):
         """The rest of what a Quest vertex holds; places() says which texture place is which"""
@@ -1077,7 +1018,7 @@ class Maker:
         # hidden triangles: glass does not hide what is under it
         keep3, body3["open"] = seen(body3)
         keep1, body1["open"] = seen(body1)
-        before = len(body3["tris"]), len(body1["tris"])
+        before, base = (len(body3["tris"]), len(body1["tris"])), S11
         body3, body1 = cut(body3, keep3), cut(body1, keep1)
         arm = (np.isin(body1["joints"], list(ARM_JOINTS)) * body1["weights"].astype(int)).sum(1) > 127
         arm = arm[body1["tris"]].sum(1) >= 2
@@ -1086,19 +1027,28 @@ class Maker:
               f"{before[1] - len(body1['tris'])} of {before[1]} (first person)", flush=True)
         self.report[key] = dict(third_before=before[0], third_seen=len(body3["tris"]), first_before=before[1], first_seen=len(body1["tris"]))
 
-        # third person: one skin, then lighter ones of the same picture
-        base = S11
-        bodies, metres, tex = self.light(f"{key}_body", body3, BODY)
-        body = bodies[0]
-        (arm,), _, tex1 = self.light(f"{key}_arms", arms, ARMS, around=torso)
+        # one picture for the third person's body and the first person's torso, one for the first person's arms, as the game has
+        head = lambda g: self.share(g, [HEAD_JOINT]) > 0.5  # noqa: E731
+        price = lambda g: (0.3 + 0.7 * g["open"]) * (1 + 14 * self.glowing(g))  # noqa: E731  what lies deep inside may change more
+        both = join(body3, torso)
+        at, tex = self.page(f"{key}_body", both, np.where(head(both), 1.7, 1.0) * (0.5 + 0.5 * both["open"]), SHEET)
+        at1, tex1 = self.page(f"{key}_arms", arms, 0.5 + 0.5 * arms["open"])
+        uv, uv1, n3 = at.texture_places(), at1.texture_places(), len(body3["pos"])
+        metres = at.metres[at.group]
         body_mat = self.material(f"evr_quest_{key}_body", base["body"], tex)
         arms_mat = self.material(f"evr_quest_{key}_arms", FIRST["hands"], tex1)
+
+        # third person
         mesh = MeshList(self.base.read((A["CGMeshListResource"], base["model"])), self.base.read((A["CGMeshListResource#GPU"], base["model"])))
-        on = lambda g, m: np.full(len(g["pos"]), m)  # noqa: E731
-        second = self.decimate(f"{key}_second", body, on(body, metres), np.where(self.share(body, [HEAD_JOINT]) > 0.5, 3.0, 1.0), (SECOND,))[0]
-        bodies.insert(1, dict(body, tris=second))
-        for i, x in zip(base["slots"], bodies):
-            self.fill(mesh, i, self.vertices(x, x["uv"]), x["tris"])
+        light = body3["pos"][head(body3) & (self.glowing(body3) > 0)]
+        eyes = np.where(np.sqrt(((body3["pos"][:, None] - light[None]) ** 2).sum(-1)).min(1) < 0.022, EYE_PRICE, 1)
+        near = eyes * np.where(head(body3), HEAD_PRICE, np.where(self.share(body3, LOWER_ARMS) > 0.5, HAND_PRICE, 1)) * price(body3)
+        far = np.where(head(body3), 1.5, np.where(self.hand(body3), 0.5, 1)) * price(body3)  # far away the whole figure counts
+        lods = self.decimate(f"{key}_third", body3, metres[:n3], near, BODY_TRIS[:3])
+        lods += self.decimate(f"{key}_third_far", body3, metres[:n3], far, BODY_TRIS[3:])
+        v = self.vertices(body3, uv[:n3])
+        for i, t in zip(base["slots"], lods):
+            self.fill(mesh, i, v, t)
         # the glass keeps its texture places: they are the game's own visor's; the second set is an even stretch of it there
         g = cut(glass, slice(None))
         g["mat"] = np.zeros(len(g["pos"]), np.uint32)
@@ -1117,13 +1067,9 @@ class Maker:
 
         # first person
         mesh = MeshList(self.base.read((A["CGMeshListResource"], FIRST["model"])), self.base.read((A["CGMeshListResource#GPU"], FIRST["model"])))
-        self.fill(mesh, 0, self.vertices(arm, arm["uv"]), arm["tris"])
-        # the torso is the third person's skin where the first person has one
-        middle = body["pos"][body["tris"]].mean(1)
-        there = np.linalg.norm(shell.closest(shell.scene_of(torso["pos"], torso["tris"]), middle)[0] - middle, axis=1) < 0.006
-        g = cut(body, there)
-        self.fill(mesh, 2, self.vertices(g, g["uv"]), self.decimate(f"{key}_torso", g, on(g, metres), on(g, 1.0), (TORSO_TRIS,))[0])
-        dot = {k: x[:3].copy() for k, x in self.vertices(g, g["uv"]).items()}  # the neck slot stays empty, as on PC
+        self.fill(mesh, 0, self.vertices(arms, uv1), self.decimate(f"{key}_arms", arms, at1.metres[at1.group], price(arms), (ARM_TRIS,))[0])
+        self.fill(mesh, 2, self.vertices(torso, uv[n3:]), self.decimate(f"{key}_torso", torso, metres[n3:], price(torso), (TORSO_TRIS,))[0])
+        dot = {k: x[:3].copy() for k, x in self.vertices(torso, uv[n3:]).items()}  # the neck slot stays empty, as on PC
         dot["pos"][:] = (0, 1, 0)
         self.fill(mesh, 1, dot, np.array([[0, 1, 2]]))
         self.model(c["first"], FIRST["model"], mesh.write(), {FIRST["body"]: body_mat, FIRST["hands"]: arms_mat})

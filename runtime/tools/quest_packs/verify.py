@@ -94,7 +94,7 @@ def chassis_check(z, stock, tmp):
                         (w is not None and (m.get(i, 5).max() >= 85 or not (abs(w.astype(int).sum(1) - 255) <= 4).all())):
                     bad.append(f"{n:016x} slot {i}")
     check(not missing, f"models: everything they name is there {[f'{t:016x} {n:016x}' for t, n in sorted(missing)[:4]] or ''}")
-    check(meshes == 6 and not bad and most <= 15000, f"models: {meshes} meshes, the largest part {most} triangles {bad or ''}")
+    check(meshes == 6 and not bad and most <= max(*build_chassis.BODY_TRIS, build_chassis.ARM_TRIS) + 100, f"models: {meshes} meshes, the largest part {most} triangles {bad or ''}")
 
 
 TEXTURE_PACKS = ("posters.zip", "posters-xmas.zip", "cosmetics.zip")
