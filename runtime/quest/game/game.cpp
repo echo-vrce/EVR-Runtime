@@ -40,6 +40,7 @@
 #include "features/uitext/uitext_quest.h"
 #include "features/wording/wording_quest.h"
 #include "features/combat/combat_quest.h"
+#include "features/drawset/drawset_quest.h"
 #include "features/fullview/fullview_quest.h"
 #include "features/gameheap/gameheap_quest.h"
 #include "features/nullbuffers/nullbuffers_quest.h"
@@ -597,6 +598,7 @@ void SetUp(const std::string& root) {
     evr::quest::fullview::Install(h, m.bias, root);
     evr::quest::settingspage::Install(h, m.bias);     // before VR starts and the menu loads (evr-on-settingspage)
     evr::quest::profiler::SetViewSource(&evr::quest::fullview::View);
+    evr::quest::drawset::Install(h, m.bias, root);
     evr::quest::profiler::SetPoolSource(&evr::quest::gameheap::Free);
     evr::quest::profiler::Install(h, m.bias, root);   // evr-on-profiler
     evr::quest::actors::Install(h, m.bias);  // the game calls behind evr/actors.h and evr/events.h

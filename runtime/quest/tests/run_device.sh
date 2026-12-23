@@ -54,7 +54,8 @@ t party_object $F/party/tests/test_party_object.cpp $F/party/party_object.cpp $L
 t pipeline_file $F/pipelines/tests/test_pipeline_file.cpp
 t nullbuffers -Wl,--export-dynamic -lvulkan $F/nullbuffers/tests/test_nullbuffers.cpp $F/nullbuffers/nullbuffers_quest.cpp $LOG
 t gameheap $F/gameheap/tests/test_gameheap.cpp $F/gameheap/gameheap_quest.cpp runtime/quest/hook/import_hook.cpp runtime/quest/module/module.cpp $HOOK
-t fullview $F/fullview/tests/test_fullview.cpp $F/fullview/fullview_quest.cpp $F/fullview/draw_once.cpp runtime/quest/hook/import_hook.cpp $HOOK
+t fullview $F/fullview/tests/test_fullview.cpp $F/fullview/fullview_quest.cpp runtime/quest/hook/import_hook.cpp $HOOK
+t drawset $F/drawset/tests/test_drawset.cpp $F/drawset/drawset_quest.cpp runtime/quest/hook/import_hook.cpp $HOOK
 t xr_layers $F/sharpmenu/tests/test_xr_layers.cpp
 t settingspage $F/settingspage/tests/test_settingspage.cpp $F/settingspage/settingspage_quest.cpp $LOG
 t profile_rules $F/profiler/tests/test_profile_rules.cpp

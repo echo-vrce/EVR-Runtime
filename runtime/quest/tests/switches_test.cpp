@@ -22,7 +22,7 @@ static void Check(const char* name, bool ok, const std::string& detail = "") {
 static const std::set<std::string> kDefaultB = {
     "resources", "createjoin", "cosmetics", "wording", "updates", "earlyquit", "social", "friends", "regions", "login",
     "invite", "cdn", "friendspanel", "changeconfig", "scriptpatches", "queue", "combat", "maps", "pipelines", "nullbuffers",
-    "gameheap", "fullview", "drawonce", "sharpmenu", "settingspage", "speed"};
+    "gameheap", "fullview", "drawset", "sharpmenu", "settingspage", "speed"};
 static const std::set<std::string> kStillOff = {"packages", "veilnet", "station", "profiler"};
 
 template <class... F>
@@ -108,7 +108,7 @@ int main() {
                   "updates (default), earlyquit (default), social (default), friends (default), regions (default), login (default), "
                   "invite (default), cdn (default), friendspanel (default), changeconfig (default), scriptpatches (default), "
                   "queue (default), combat (default), maps (default), speed (default), pipelines (default), nullbuffers (default), "
-                  "gameheap (default), fullview (default), drawonce (default), sharpmenu (default), settingspage (default); "
+                  "gameheap (default), fullview (default), drawset (default), sharpmenu (default), settingspage (default); "
                   "stage A: packages (no on-file), veilnet (no on-file), station (no on-file), profiler (no on-file)",
                   0) == 0,
           s);

@@ -115,9 +115,9 @@ void Install(void* libr15) {
                           {kDraw, reinterpret_cast<void*>(&DDraw), &g_draw}};
     for (const Call& c : calls)  // before any slot changes: the game may call at once
         if ((*c.theirs = dlsym(libr15, c.symbol)) == nullptr) return log::Log("profiler: draws not counted: %s not found", c.symbol);
-    for (const Call& c : calls) {
+    for (const Call& c : calls) {  // on top of features/fullview, which hooks most of them
         void* before = nullptr;
-        const hook::Result r = hook::HookImport("libr15.so", c.symbol, c.ours, &before);
+        const hook::Result r = hook::ChainImport("libr15.so", c.symbol, c.ours, &before);
         if (!r.ok) return log::Log("profiler: draws not counted: %s: %s", c.symbol, r.reason.c_str());  // those that went in pass the calls on
         *c.theirs = before;
     }

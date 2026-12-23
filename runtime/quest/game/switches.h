@@ -11,7 +11,7 @@
 //   - `evr-on-<name>` is still accepted and changes nothing (Why::kOnFile in the start line).
 //   - off beats look beats on when several files exist.
 // Since 0.11.1 the rest that players get is on by default too: invite, cdn, friendspanel, changeconfig, scriptpatches,
-// queue, combat, maps, pipelines, nullbuffers, gameheap, fullview, drawonce, sharpmenu, settingspage, speed. In 0.11.0 they still
+// queue, combat, maps, pipelines, nullbuffers, gameheap, fullview, drawset, sharpmenu, settingspage, speed. In 0.11.0 they still
 // waited for their `evr-on-` files, which only the test headset had: a fresh install had none of them. For these,
 // `evr-off-<name>` and `evr-look-<name>` both turn the feature off. A feature for players must be default on here.
 // Still OFF unless their `evr-on-` file exists (no off file), none of them for players: packages (the AddPackage hook:
@@ -66,7 +66,7 @@ inline constexpr Feature kTable[] = {
     {"nullbuffers", true, "evr-on-nullbuffers", "evr-off-nullbuffers", "evr-look-nullbuffers"},  // features/nullbuffers: zeros in the slots a draw leaves empty
     {"gameheap", true, "evr-on-gameheap", "evr-off-gameheap", "evr-look-gameheap"},  // features/gameheap: room in the game's own memory pool
     {"fullview", true, "evr-on-fullview", "evr-off-fullview", "evr-look-fullview"},  // features/fullview: models that vanish in view
-    {"drawonce", true, "evr-on-drawonce", "evr-off-drawonce", "evr-look-drawonce"},  // features/fullview: solid models without a depth draw
+    {"drawset", true, "evr-on-drawset", "evr-off-drawset", "evr-look-drawset"},  // features/drawset: less work for each draw
     {"sharpmenu", true, "evr-on-sharpmenu", "evr-off-sharpmenu", "evr-look-sharpmenu"},  // features/sharpmenu: the headset sharpens the menu's image
     {"settingspage", true, "evr-on-settingspage", "evr-off-settingspage", "evr-look-settingspage"},  // features/settingspage: the page EVR-Runtime in the settings menu
 };

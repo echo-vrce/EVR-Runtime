@@ -45,25 +45,9 @@ of what Echo draws for nothing.
 6. **The ordinary lobby** has combat's hologram too. `afk/evr_sight_plain_movers.bin` and `_plain_blocks.bin` in the combat pack hold it
    alone, cast against that lobby's walls. They count while the lobby is not the Christmas one and the hologram stands in its place.
 
-7. **Solid models were drawn twice** (`draw_once.cpp`). Echo on Quest runs with `EnablePrepass` on (1, and 0 for the full one): every solid
-   draw first writes its depth in a draw of its own, then the main one draws where the depth is EQUAL. For the hologram that was 96,446
-   of its 107,664 triangles a second time. Leaving out the depth draw alone would make it vanish: nothing would be equal. So while its
-   draws are made (`CGMesh::Initialize`), their main one gets a copy of Echo's depth state with LESS_OR_EQUAL and depth writing, the
-   stencil part as it was, and the set loses the two bits by which `RenderCommon` collects depth draws. The picture is the same: the
-   nearest wins, and among equals the last one, as before. Only materials of type 0 and 1; type 10 cuts its holes in the depth draw.
-   Nothing runs per frame. The gain has not been measured on a headset.
-   The same goes for the other models with very many solid triangles (`kModels`): the holograms of Dyson (`202e31502c508f31`, 90,000),
-   Combustion (`c00f28d90b8f1ebd`, 53,000) and Fission (`7c89003d12df93d7`, 51,000), two of each per map, and the Christmas lobby's
-   string of lights (`7f0e0bee8f7fbb1d`, 80,412). Our states are kept per state of Echo's, at most four: its pool is small, and adding
-   to a full one ends the game.
-   Since 0.11.8 every other solid model too (switch `drawonce`; `evr-off-drawonce` goes back to those five). In the Combat maps nearly
-   every solid triangle whose material could be read from the level files has a depth draw that only writes depth. Drawn twice as before, because
-   their depth draw does more: materials of any type but 0 and 1, a set with a depth shader of its own (players and other things with
-   bones; it may cut holes), one that can have an outline (the depth draw marks its stencil), one with a second, instanced depth draw.
-   Echo's main pass on Quest (`CGRenderPassMainAndroid::Render`) draws pools 15, 9 and 10 first and all that needs their depth later,
-   and nothing reads the depth between the two passes (ambient occlusion would, only with the full prepass).
-   What it may cost: a wall no longer hides what is drawn before it, so a pixel can be coloured more than once. Not measured on a headset.
-   Every 900 frames the log says how many draws were made each way, when that changed.
+Not a cause: solid models are not drawn twice on Quest. 0.11.7 and 0.11.8 had a part that made each draw write its own depth so that the
+depth draw before it could go. It never changed a draw: Echo's Quest device makes only `CGRenderPassMainAndroid`, and
+`CGRenderPassPrepass`, for which `RenderCommon` still collects depth draws, is made nowhere. `EnablePrepass` being 1 says nothing.
 
 Tests: `tests/test_fullview.cpp`. On a Quest 3 (2026-12-22): both views reach 54.0 and 55.0 degrees, so 1 changes nothing there, and
 pieces still vanished with 1 and 2 on. That was the pieces' own drawing distance (`features/maps/README.md`). Part 3 did
