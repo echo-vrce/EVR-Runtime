@@ -450,7 +450,7 @@ void Apply(S::Option option, const S::Picks& p) {
             break;
         case S::Option::kRefreshRate: ApplyRate(true); break;
         case S::Option::kHands: g_hands.store(p.hands); break;
-        case S::Option::kRemoveCombat: cdn::UseContent("combat", !p.removeCombat); break;
+        case S::Option::kRemoveCombat: cdn::UseContent(cdn::kCombatLobby, !p.removeCombat); break;
     }
 }
 
@@ -529,11 +529,11 @@ void Prepare(const std::string& root) {
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         g_picks = S::ParsePicks(evr::ReadFile(g_file));
-        g_can.combat = switches::Decide(root, "cdn").stageB && combat::ConfigWants(root, "combat");
+        g_can.combat = switches::Decide(root, "cdn").stageB && combat::Wanted(root, "combat");
     }
     const S::Picks p = Picked();
     if (p.resolution >= 0) cdn::ServeEmpty("eyecap.off");  // EchoCombat would draw smaller again what is larger than stock
-    log::Log("settingspage: on; %s, resolution %s, refresh rate %s, combat %s", g_device.c_str(), p.resolution < 0 ? "not picked" : S::kLevels[static_cast<std::size_t>(p.resolution)],
+    log::Log("settingspage: on; %s, resolution %s, refresh rate %s, lobby combat %s", g_device.c_str(), p.resolution < 0 ? "not picked" : S::kLevels[static_cast<std::size_t>(p.resolution)],
              p.refreshRate == 0 ? "automatic" : std::to_string(p.refreshRate).c_str(), p.removeCombat ? "removed" : "kept");
     g_on.store(true);
 }

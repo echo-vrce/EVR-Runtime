@@ -83,8 +83,9 @@ def make(out):
         (installed / name).parent.mkdir(parents=True, exist_ok=True)
         (installed / name).write_bytes(data)
     base = sha(m)
-    combat = content("combat", {**set_files(STOCK, [(1, 20, b"combat twenty"), (3, 1, b"combat new")], 1),
+    combat = content("combat", {**set_files(STOCK, [(1, 20, b"combat twenty"), (3, 1, b"combat new"), (4, LOBBY, b"combat lobby")], 1),
                                 "lib/arm64-v8a/lib0123456789abcdef.so": b"\x7fELF not really",
+                                "lib/arm64-v8a/libf808c072bb49da47.so": b"\x7fELF loads the section",
                                 "afk/decals.bin": b"decals of combat"}, base, order=10)
     xmas = content("xmas", {**set_files(STOCK, [(1, 20, b"xmas twenty"), (3, 2, b"xmas new"), (4, LOBBY, b"xmas lobby")], 1),
                             **set_files(SECOND, [(3, 1, b"xmas over combat")], 1),

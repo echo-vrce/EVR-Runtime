@@ -402,7 +402,7 @@ void Starts() {
     EXPECT(Unlist(s) && !Unlist(s));
 }
 
-/// "Remove Combat" in the game's menu, and back again.
+/// config.json "combat": false, and back again.
 void RemoveCombat() {
     Settings s = Headset("nocombat", "good");
     StartOf(s);
@@ -411,7 +411,7 @@ void RemoveCombat() {
     const std::string combat = LoadState(s.dir).wanted.at("quest/dev/content-combat.zip");
     const auto line = [&] {
         for (const Listed& l : LoadState(s.dir).inUse)
-            if (l.sha256 == combat) return l.effects ? 1 : 2;
+            if (l.sha256 == combat) return l.part == Part::kEffects ? 1 : l.part == Part::kNoLobby ? 3 : 2;
         return 0;
     };
     const auto listed = [&] { return line() == 2; };
@@ -432,7 +432,7 @@ void RemoveCombat() {
     s.unwanted.insert("combat");  // the next start
     std::vector<Pack> packs = StartOf(s);
     EXPECT(packs.size() == 5 && line() == 1 && IsDir(s.dir + "/packs/" + combat));
-    for (const Pack& p : packs) EXPECT(p.effects == (p.content == "combat"));
+    for (const Pack& p : packs) EXPECT((p.part == Part::kEffects) == (p.content == "combat"));
     const int gets = Count(ServerLog("good"), "GET quest/dev/content-combat.zip");
     SetWanted("combat", true);
     StartIsGood(s);
@@ -441,6 +441,50 @@ void RemoveCombat() {
     EXPECT(StartOf(s).size() == 5);
     Work(s, 1);
     EXPECT(listed() && Count(ServerLog("good"), "GET quest/dev/content-combat.zip") == gets);
+}
+
+/// "Remove Lobby Combat" in the game's menu: everything of the pack but the lobby's section and the script that loads it.
+void RemoveLobbyCombat() {
+    Settings s = Headset("nolobby", "good");
+    StartOf(s);
+    Work(s, 1);
+    EXPECT(BeginStart(s) && StartOf(s).size() == 5);
+    const std::string combat = LoadState(s.dir).wanted.at("quest/dev/content-combat.zip");
+    const auto line = [&] {
+        for (const Listed& l : LoadState(s.dir).inUse)
+            if (l.sha256 == combat) return l;
+        return Listed{};
+    };
+    const auto part = [&](const std::vector<Pack>& packs) {
+        for (const Pack& p : packs)
+            if (p.content == "combat") return static_cast<int>(p.part);
+        return -1;
+    };
+    const std::vector<std::string> scripts{"lib0123456789abcdef.so"};
+    EXPECT(line().part == Part::kAll && line().only.empty());
+    SetWanted(kCombatLobby, false);
+    StartIsGood(s);  // UseContent does these two
+    EXPECT(line().part == Part::kNoLobby && line().only == scripts && LoadState(s.dir).inUse.size() == 3);
+    s.unwanted.insert(kCombatLobby);  // the next start
+    EXPECT(part(StartOf(s)) == static_cast<int>(Part::kNoLobby) && line().only == scripts);
+    SetWanted("xmas", false);  // it does not hang on the season
+    StartIsGood(s);
+    EXPECT(line().part == Part::kNoLobby && LoadState(s.dir).inUse.size() == 2);
+    // The first start after an update: the runtime before this one had listed the VrApi library alone.
+    std::string old = evr::ReadFile(s.dir + "/cdn.json");
+    nlohmann::json j = nlohmann::json::parse(old);
+    for (auto& l : j["in_use"])
+        if (l["sha256"] == combat) l["only"] = nlohmann::json::array({"libvrapi.so"}), l.erase("part");
+    evr::WriteFileAtomic(s.dir + "/cdn.json", j.dump());
+    EXPECT(part(StartOf(s)) == static_cast<int>(Part::kEffects) && line().part == Part::kNoLobby);  // the next one has it
+    EXPECT(part(StartOf(s)) == static_cast<int>(Part::kNoLobby));
+    const int gets = Count(ServerLog("good"), "GET quest/dev/content-combat.zip");
+    SetWanted(kCombatLobby, true);
+    StartIsGood(s);
+    s.unwanted.clear();
+    EXPECT(line().part == Part::kAll && part(StartOf(s)) == static_cast<int>(Part::kAll));
+    Work(s, 1);
+    EXPECT(Count(ServerLog("good"), "GET quest/dev/content-combat.zip") == gets);
 }
 
 /// A switch file of EchoCombat's, set without writing it.
@@ -521,7 +565,7 @@ void Content(const std::string& libs) {
     };
     EXPECT(read(1, 10) == "stock ten" && read(2, 5) == "stock five");
     // Christmas is there, but dormant: every entry it replaces still is what lies below it.
-    EXPECT(read(1, 20) == "combat twenty" && read(3, 1) == "combat new" && read(4, maps::kLobbyLowspec) == "stock lobby");
+    EXPECT(read(1, 20) == "combat twenty" && read(3, 1) == "combat new" && read(4, maps::kLobbyLowspec) == "combat lobby");
     EXPECT(read(3, 2) == "xmas new");  // a new entry: nothing asks for it outside the Christmas lobby
     EXPECT(u.christmas.from == "12-01" && u.christmas.to == "01-07" && u.christmas.key.size() == 64);
     maps::Plan plan;
@@ -559,8 +603,17 @@ void Content(const std::string& libs) {
     EXPECT(!u.chassis);
     EXPECT(read(3, 1) == "absent" && read(3, 2) == "xmas new" && Text(u.side["evr_sight.bin"]) == "seen");
     std::vector<Pack> snow = packs;  // combat is removed, its pack is there for the snow: its rooms are not
-    for (Pack& p : snow) p.effects = p.content == "combat";
+    for (Pack& p : snow) p.part = p.content == "combat" ? Part::kEffects : Part::kAll;
     EXPECT(Text(BuildInUse(snow, data, served, 12, 24).side["evr_sight.bin"]) == "seen");
+    // Without the lobby's section: Combat's own and what it changes elsewhere are there, the lobby is the game's.
+    std::vector<Pack> section = packs;
+    for (Pack& p : section) p.part = p.content == "combat" ? Part::kNoLobby : Part::kAll;
+    u = BuildInUse(section, data, served, 12, 24);
+    EXPECT(u.packs.size() == 5 && read(1, 20) == "combat twenty" && read(3, 1) == "combat new" && read(4, maps::kLobbyLowspec) == "stock lobby");
+    EXPECT(Text(u.side["evr_sight.bin"]) == "seen" && maps::ReadPlan(u.christmas.plan, &plan) && plan.size() == 2);  // the walls closed
+    section.erase(std::remove_if(section.begin(), section.end(), [](const Pack& p) { return p.content == "xmas"; }), section.end());
+    u = BuildInUse(section, data, served, 6, 1);
+    EXPECT(read(1, 20) == "combat twenty" && read(4, maps::kLobbyLowspec) == "stock lobby" && u.christmas.plan.empty());
     InUse none = BuildInUse(one, g_dir + "/nowhere", served, 1, 1);  // no installed set
     EXPECT(none.packs.empty() && none.data.empty() && none.side.empty());
     ::truncate((one[0].dir + "/data/rad15/android/packages/48037dc70b0ecab2_1").c_str(), 3);
@@ -855,10 +908,13 @@ int RealPacks(const std::string& url, const std::string& dir, const std::string&
     t = clock();
     const std::vector<Pack> packs = Prepare(s);
     const double prepare = since(t);
-    for (const char* only : {"combat", "xmas", ""}) {
+    for (const char* only : {"combat", "xmas", "", "nolobby"}) {
+        const bool noLobby = std::strcmp(only, "nolobby") == 0;
         std::vector<Pack> use;
         for (const Pack& p : packs)
-            if (*only == 0 || p.content == only) use.push_back(p);
+            if (*only == 0 || noLobby || p.content == only) use.push_back(p);
+        for (Pack& p : use)
+            if (noLobby && p.content == "combat") p.part = Part::kNoLobby;
         t = clock();
         const InUse u = BuildInUse(use, data, dir + "/served/" + (*only ? only : "all"), 12, 24);
         std::printf("%s: merged in %.2f s (Prepare %.2f s)\n", *only ? only : "all", since(t), prepare);
@@ -901,6 +957,7 @@ int main(int argc, char** argv) {
     SpeedAndOwner(argv[0]);
     Starts();
     RemoveCombat();
+    RemoveLobbyCombat();
     EmptySwitch();
     SpeedSwitches();
     Content(libs);

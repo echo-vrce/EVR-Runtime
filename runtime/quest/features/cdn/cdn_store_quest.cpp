@@ -68,11 +68,29 @@ std::map<std::string, std::string> Strings(const nlohmann::json& j, const char* 
     return out;
 }
 
+constexpr const char* kNoLobbyPart = "no_lobby";  // cdn.json; the loader reads "only"
+constexpr const char* kLibraries = "lib/arm64-v8a/";
+// The lobby's script. EchoCombat's copy loads the Combat section (mpl_lobby_b_combat) on Quest too; the game's own does not.
+// Nothing else loads it. The scripts that let the terminals queue for Combat are others.
+constexpr const char* kLobbyScript = "libf808c072bb49da47.so";
+
+/// The libraries of a pack that `part` uses.
+std::vector<std::string> Libraries(const evr_cdn::Content& c, Part part) {
+    if (part == Part::kEffects) return {"libvrapi.so"};
+    std::vector<std::string> out;
+    const std::string folder = kLibraries;
+    if (part == Part::kNoLobby)
+        for (const auto& [name, f] : c.files)
+            if (name.rfind(folder, 0) == 0 && name.substr(folder.size()) != kLobbyScript) out.push_back(name.substr(folder.size()));
+    return out;
+}
+
 void SaveState(const std::string& dir, const State& s) {
     nlohmann::json list = nlohmann::json::array();
     for (const Listed& l : s.inUse) {
         nlohmann::json one{{"sha256", l.sha256}, {"pack_json_sha256", l.packJson}};
-        if (l.effects) one["only"] = nlohmann::json::array({"libvrapi.so"});
+        if (l.part != Part::kAll) one["only"] = l.only;
+        if (l.part == Part::kNoLobby) one["part"] = kNoLobbyPart;
         list.push_back(std::move(one));
     }
     const nlohmann::json j{{"wanted", s.wanted}, {"packs", s.packs}, {"in_use", list},
@@ -119,16 +137,16 @@ std::vector<Listed> ListInUse(const Settings& s, const std::map<std::string, std
         evr_cdn::Content c;
         std::string error;
         const std::string id = evr_cdn::ContentId(BelowChannel(path));
-        const bool effects = id == "combat" && Unwanted(s, id);
-        if (id.empty() || (Unwanted(s, id) && !effects) || !evr_cdn::ParseContent(evr::ReadFile(index), &c, &error) ||
+        const Part part = id != "combat" ? Part::kAll : Unwanted(s, id) ? Part::kEffects : Unwanted(s, kCombatLobby) ? Part::kNoLobby : Part::kAll;
+        if (id.empty() || (Unwanted(s, id) && part != Part::kEffects) || !evr_cdn::ParseContent(evr::ReadFile(index), &c, &error) ||
             !evr_cdn::InSeason(c.season, day.tm_mon + 1, day.tm_mday))
             continue;
         // The Christmas pack lies over every other one, as its data does (cdn_content_quest.cpp).
         christmas = christmas || c.id == "xmas";
-        all[{c.id == "xmas" ? 1 << 30 : c.order, path}] = {sha, HashFile(index), effects};
+        all[{c.id == "xmas" ? 1 << 30 : c.order, path}] = {sha, HashFile(index), part, Libraries(c, part)};
     }
     if (!christmas)
-        for (auto it = all.begin(); it != all.end();) it = it->second.effects ? all.erase(it) : std::next(it);
+        for (auto it = all.begin(); it != all.end();) it = it->second.part == Part::kEffects ? all.erase(it) : std::next(it);
     std::vector<Listed> out;
     for (auto it = all.rbegin(); it != all.rend(); ++it) out.push_back(it->second);
     return out;
@@ -443,7 +461,17 @@ State LoadState(const std::string& dir) {
     s.memory = evr_cdn::ReadFetchMemory(j);
     if (j.contains("in_use") && j["in_use"].is_array())
         for (const auto& l : j["in_use"])
-            if (l.is_object()) s.inUse.push_back({evr_cdn::Text(l, "sha256"), evr_cdn::Text(l, "pack_json_sha256"), l.contains("only")});
+            if (l.is_object()) {
+                Listed one;
+                one.sha256 = evr_cdn::Text(l, "sha256"), one.packJson = evr_cdn::Text(l, "pack_json_sha256");
+                if (l.contains("only")) {
+                    one.part = evr_cdn::Text(l, "part") == kNoLobbyPart ? Part::kNoLobby : Part::kEffects;
+                    if (l["only"].is_array())
+                        for (const auto& n : l["only"])
+                            if (n.is_string()) one.only.push_back(n.get<std::string>());
+                }
+                s.inUse.push_back(std::move(one));
+            }
     // The file is on shared storage, where anything may write: a value that is no hash never becomes a folder name.
     for (auto* m : {&s.wanted, &s.packs})
         for (auto it = m->begin(); it != m->end();)
@@ -510,12 +538,12 @@ std::vector<Pack> Prepare(const Settings& s) {
     for (const auto& [path, sha] : st.packs) {
         Pack p{path, sha, PackPath(s.dir, sha), evr_cdn::ContentId(BelowChannel(path))};
         if (!IsDir(p.dir)) continue;
-        if (s.unwanted.count(p.content) != 0) {
-            for (const Listed& l : listed) p.effects = p.effects || (l.sha256 == sha && l.effects);
-            if (!p.effects) continue;
-        }
-        bool known = p.content.empty() || !IsDir(p.dir + "/lib");
-        for (const Listed& l : listed) known = known || (l.sha256 == sha && l.effects == p.effects);
+        // The data goes with the scripts the loader gives out in this start, so with what it had listed. A change made since
+        // (the settings, a runtime that knows more parts) counts from the next start.
+        const auto line = std::find_if(listed.begin(), listed.end(), [&p](const Listed& l) { return l.sha256 == p.sha256; });
+        if (line != listed.end()) p.part = line->part;
+        if (s.unwanted.count(p.content) != 0 && p.part != Part::kEffects) continue;
+        const bool known = p.content.empty() || !IsDir(p.dir + "/lib") || line != listed.end();
         if (known) out.push_back(p);
         else Log(LogLevel::Info, "[EVR.CDN] %s has scripts the loader has not seen yet: in use from the next start", path.c_str());
     }

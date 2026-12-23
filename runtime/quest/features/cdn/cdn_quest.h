@@ -34,7 +34,10 @@ void Refuse();
 void Install(const std::string& root, void* libr15, std::uint64_t bias);
 /// Once per frame, on the game-loop thread.
 void OnFrame();
-/// The player wants the content pack `id` ("combat") from the next start on, or not. Nothing is deleted or downloaded, and
+/// EchoCombat's pack is there for the Christmas lobby's snow only (Part::kEffects): its scripts are not, so no server may
+/// take this client for one that can play Combat. Known once the game has read its data.
+bool CombatForSnowOnly();
+/// The player wants the content `id` (kCombatLobby, or a pack's) from the next start on, or not. Nothing is deleted or downloaded, and
 /// the loader's list changes at once: it is read before this runtime is there. The game runs, so this start counts as good.
 void UseContent(const char* id, bool use);
 /// False: the game must not send this event (a press on a terminal while content downloads). Game-loop thread.

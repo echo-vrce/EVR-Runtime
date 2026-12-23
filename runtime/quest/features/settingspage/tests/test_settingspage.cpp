@@ -338,9 +338,9 @@ TEST(SettingsPage, PicksWorkAreSavedAndShownAgain) {
         EXPECT_TRUE(SavedHas("\"sides\""));
         Set("evr|removecombat", 1);
         EXPECT_TRUE(SavedHas("\"combat\": false"));
-        EXPECT_EQ(g_content.at("combat"), false);
+        EXPECT_EQ(g_content.at("combat.lobby"), false);
         Set("evr|removecombat", 0);
-        EXPECT_EQ(g_content.at("combat"), true);
+        EXPECT_EQ(g_content.at("combat.lobby"), true);
         Set("game|HUD", 0);  // the game's own settings are none of our business
         Component again(Loaded(Menu()));
         for (auto& p : again.rows) for (Element* e : p) if (e->path[0] == 'e') e->index = 0;  // the game's copy of the first reading

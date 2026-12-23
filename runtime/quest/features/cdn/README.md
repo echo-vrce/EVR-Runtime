@@ -18,8 +18,12 @@ The Quest twin of `runtime/src/cdn/`, with the PC's own code for the manifest, t
 3. A content pack with scripts waits until the loader has listed it (`cdn.json` "in_use"), so its data and scripts always go together.
 4. The Christmas pack is in the merged manifest but asleep: `features/maps` wakes it only for a server that hosts that lobby.
 5. `config.json` in the EVR folder: `"cdn": false`, `"cdn_channel"`, `"cdn_manifest"`, `"cdn_url"`, `"cdn_kbps"`. When `cdn.readyatdusk.com` does not answer, the rest of that pass comes from `cdn2.readyatdusk.com` (not with a `"cdn_url"`); the manifest itself is on GitHub and has no second address.
-6. "Remove Combat" in the game's menu (`features/settingspage`) takes the combat pack out of "in_use" at once; it stays on disk.
-   While the Christmas pack is in use, its VrApi library, its switches and what it adds to the data stay (`Pack::effects`, "only" in
+6. "Remove Lobby Combat" in the game's menu (`features/settingspage`) leaves out the lobby's Combat section, for frames, and nothing else:
+   the terminals still queue for Combat, and its matches work. The pack stays in use (`Part::kNoLobby`, "part" in `cdn.json`) but for the
+   lobby's own resources (its walls and collision with the openings) and for the lobby's script `f808c072bb49da47`: Combat's copy of it
+   loads the section on Quest, the game's own does not, and nothing else does. The terminals' pages are 20 other scripts. In the Christmas
+   lobby the wall to the section stays closed.
+   `"combat": false` in `config.json` turns all of EchoCombat off; its pack goes out of "in_use" but stays on disk. While the Christmas pack is in use, its VrApi library, its switches and what it adds to the data stay (`Part::kEffects`, "only" in
    `cdn.json`): the Quest game draws no particles itself, so without them the Christmas lobby has no snow. None of the game's own
    resources is replaced, no script is used, and `features/combat` stays silent. **Not seen on a headset yet.**
 

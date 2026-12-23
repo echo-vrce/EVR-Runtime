@@ -173,9 +173,9 @@ inline bool LayOver(Layered* base, const Bytes& manifest, const std::map<std::ui
   return true;
 }
 
-/// Takes out of `pack` every resource that `base` (repacked) has already: laid over it, the pack then only adds. False:
-/// not a manifest.
-inline bool KeepOnlyNew(const Bytes& base, Bytes* pack) {
+/// Takes out of `pack` the resources that `base` (repacked) has already, all of them or only those called `name`: laid over
+/// it, the pack then leaves the base's own in place. False: not a manifest.
+inline bool KeepOnlyNew(const Bytes& base, Bytes* pack, const std::uint64_t* name = nullptr) {
   using namespace quest_manifest_detail;
   evr_combat::RawManifest b, p;
   if (!evr_combat::ReadRawManifest(base, &b) || !evr_combat::ReadRawManifest(*pack, &p)) return false;
@@ -184,7 +184,8 @@ inline bool KeepOnlyNew(const Bytes& base, Bytes* pack) {
   for (std::size_t i = 0; i < b.resources; ++i) has.insert(key(b.res + 32 * i));
   Bytes res, info;
   for (std::size_t i = 0; i < p.resources; ++i) {
-    if (has.count(key(p.res + 32 * i)) != 0) continue;
+    const auto k = key(p.res + 32 * i);
+    if ((name == nullptr || k.second == *name) && has.count(k) != 0) continue;
     res.insert(res.end(), p.res + 32 * i, p.res + 32 * i + 32);
     info.insert(info.end(), p.info + 40 * i, p.info + 40 * i + 40);
   }

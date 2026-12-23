@@ -13,13 +13,14 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python -I leaves it out
-from radstore import ANDROID, MAIN, XMAS, Store  # noqa: E402
+from radstore import ANDROID, MAIN, XMAS, Store, symbol  # noqa: E402
 
 ap = argparse.ArgumentParser()
 for n in ("work", "packs", "served"):
     ap.add_argument("--" + n, type=Path, required=True)
 a = ap.parse_args()
 bad = 0
+LOBBY = symbol("mpl_lobby_b2_lowspec")
 with tempfile.TemporaryDirectory(dir=a.work) as t:
     part = {}
     for p, name in (("combat", MAIN), ("xmas", MAIN), ("xmas", XMAS)):
@@ -29,14 +30,16 @@ with tempfile.TemporaryDirectory(dir=a.work) as t:
             part[p, name] = Store(f, {})
     base = Store(a.work / "base" / ANDROID / "manifests" / MAIN, {})
     for case, parts in (("combat", [("combat", MAIN)]), ("xmas", [("xmas", MAIN)]),
-                        ("all", [("combat", MAIN), ("xmas", MAIN), ("xmas", XMAS)])):
+                        ("all", [("combat", MAIN), ("xmas", MAIN), ("xmas", XMAS)]),
+                        ("nolobby", [("combat", MAIN), ("xmas", MAIN)])):  # "Remove Lobby Combat": the lobby is the game's own
         got = Store(a.served / case / "manifests" / MAIN, {})
         want = {k: (("base", MAIN), base) for k in base.rows}
         below = dict(want)  # the same without the Christmas pack
         for p in parts:
-            want.update({k: (p, part[p]) for k in part[p].rows})
+            rows = {k: (p, part[p]) for k in part[p].rows if (case, p[0]) != ("nolobby", "combat") or k[1] != LOBBY or k not in base.rows}
+            want.update(rows)
             if p[0] != "xmas":
-                below.update({k: (p, part[p]) for k in part[p].rows})
+                below.update(rows)
         extra = [k for k in got.rows if k not in want]
         wrong, dormant, package = [k for k in want if k not in got.rows], 0, {}
 

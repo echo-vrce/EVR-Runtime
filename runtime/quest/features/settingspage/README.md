@@ -8,7 +8,7 @@ page's JSON are in `runtime/src/menu/evr_settings.h`, which knows no platform: t
 | Texture Resolution | Very Low .. Ultra, sizes per headset | 0.7 s after the last press, live | a headset without a size table: no row |
 | Refresh Rate | Automatic and what the headset reports | live | no `XR_FB_display_refresh_rate`, or one rate only: no row |
 | Flip Hands | Off, Turn Palms Over, Swap Left And Right | live | - |
-| Remove Combat (Requires Restart) | Off, On | from the next start | cdn off: no row |
+| Remove Lobby Combat (Requires Restart) | Off, On | from the next start | cdn off: no row |
 
 ## How
 - **Page.** The game reads its settings pages from JSON. For the menu's component (a GAMEPLAY page and AUDIO) one page is appended; the
@@ -24,8 +24,9 @@ page's JSON are in `runtime/src/menu/evr_settings.h`, which knows no platform: t
 - **Refresh rate.** The only owner is here: whoever asks OpenXR for a rate through a VrApi library (the game, EchoCombat's `hz*` files)
   gets the pick instead. Automatic: they get what they ask for.
 - **Hands.** The game's `vrapi_` imports for buttons, poses and vibration. The menu button stays on the game's left hand.
-- **Remove combat.** The pack is left out of `cdn.json` "in_use" at once, so the loader leaves its scripts and libraries out of the next
-  start; the pack stays on disk and comes back without a download. The start counts as good, so quitting is no failed start.
+- **Remove lobby Combat.** Only the lobby's Combat section goes, for frames; the terminals still queue for Combat. `cdn.json` "in_use" says so
+  at once, for the next start (`features/cdn`, point 6). The pack stays on disk and in use. The start counts as good, so quitting is no
+  failed start. Until 0.11.13 this row removed all of EchoCombat; the pick is kept under the same key.
 
 Cost: one atomic read per frame, and a compare per controller call. All functions are pinned to their first bytes; one that differs costs
 only its own row.
@@ -51,4 +52,5 @@ menu, and has no size table or OpenXR. **Not tested on a headset.**
 2. Texture Resolution High: sharper about a second later, no black eye, no crash? Then Low, then one while in a lobby.
 3. Each Refresh Rate, with the headset's own frame counter; keep one, restart, look again.
 4. Flip Hands: each value; hands, buttons, sticks, vibration. Without EchoCombat too: our library turns no palms.
-5. Remove Combat on, quit, start: stock lobby, no combat station? Off, quit, start: combat back, no download?
+5. Remove Lobby Combat on, quit, start: no Combat section, its wall closed, more frames? Can the terminal still find a Combat match, and is
+   that match whole? Off, quit, start: the section is back, no download?

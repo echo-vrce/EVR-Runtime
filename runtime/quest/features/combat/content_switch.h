@@ -1,7 +1,9 @@
 // config.json "combat" and "maps", as on PC (runtime/src/runtime_main.cpp CombatSetting / MapsSetting): on unless the
 // file says false. Two files may say it: the EVR folder's own config.json, then the game's (<media>/<pkg>/config.json,
-// which social reads too); one `false` is enough. Nothing of either file is ever logged. With the page EVR-Runtime
-// (features/settingspage) the player's own file counts as well: "combat": false there is "Remove Combat".
+// which social reads too); one `false` is enough. Nothing of either file is ever logged.
+//
+// "combat": false in the player's own file (evr-settings.json, the page EVR-Runtime, features/settingspage) is another thing:
+// "Remove Lobby Combat". The lobby's Combat section is left out, for frames; Combat itself stays, so the terminals queue for it.
 //
 // For whoever mounts content (features/cdn): mount the combat pack only when Wanted(root, "combat"), the Christmas pack
 // only when Wanted(root, "maps").
@@ -27,14 +29,14 @@ inline bool SettingOn(const std::string& text, const char* key) {
     return it == j.end() || !it->is_boolean() || it->get<bool>();
 }
 
-// What the two files say, whatever the player picked in the game's menu.
-inline bool ConfigWants(const std::string& root, const char* key) {
+inline bool Wanted(const std::string& root, const char* key) {
     return SettingOn(evr::ReadFile(root + "/config.json"), key) &&
            SettingOn(evr::ReadFile(social::GameConfigPathFromRoot(root)), key);
 }
 
-inline bool Wanted(const std::string& root, const char* key) {
-    return ConfigWants(root, key) && (!switches::Decide(root, "settingspage").stageB || SettingOn(evr::ReadFile(root + "/" + settings::kFile), key));
+/// Whether the player wants the lobby's Combat section.
+inline bool LobbyWanted(const std::string& root) {
+    return !switches::Decide(root, "settingspage").stageB || SettingOn(evr::ReadFile(root + "/" + settings::kFile), "combat");
 }
 
 }  // namespace evr::quest::combat

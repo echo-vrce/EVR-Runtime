@@ -35,7 +35,7 @@ static void Check(const char* name, bool ok) {
 
 // ---- stand-ins ----
 static unsigned char* g_lib = nullptr;  // "libvrapi.so"
-static bool g_libLoaded = false, g_content = true;
+static bool g_libLoaded = false, g_content = true, g_snowOnly = false;
 static std::string g_config;
 static const veilnet::Bridge* g_bridge = nullptr;
 static uint64_t g_imp = 0, g_type = 0, g_level = 0;
@@ -87,6 +87,9 @@ namespace evr::quest::maps {
 Presence InManifest(uint64_t, uint64_t) { return g_content ? Presence::kYes : Presence::kNo; }
 int LobbyToReport() { return 1; }
 }  // namespace evr::quest::maps
+namespace evr::quest::cdn {
+bool CombatForSnowOnly() { return g_snowOnly; }
+}  // namespace evr::quest::cdn
 namespace evr::quest::veilnet {
 void SetBridge(const Bridge* b) { g_bridge = b; }
 bool Current(uint64_t* i, uint64_t* t, uint64_t* l) { return *i = g_imp, *t = g_type, *l = g_level, true; }
@@ -189,6 +192,7 @@ int main(int argc, char** argv) {
     const std::string mode = argc > 2 ? argv[2] : "";
     MakeLib();
     if (mode == "nocontent") g_content = false;
+    if (mode == "snow") g_snowOnly = true;  // the content is there, its scripts are not
     combat::Install(root);
     if (mode == "off") {
         Check("Off_NoBridge", g_bridge == nullptr);
@@ -221,7 +225,7 @@ int main(int argc, char** argv) {
         sendto(fd, &p, sizeof p, 0, reinterpret_cast<sockaddr*>(&game), sizeof game);
     };
     Check("Game_SendsPass", Send(g, data, sizeof data, server) == sizeof data && Got(s) == ".");
-    if (mode == "nocontent") {
+    if (mode == "nocontent" || mode == "snow") {
         Check("NoContent_HelloSwallowed", Send(g, &hello, 16, server) == 16 && Got(s).empty());
         from(s, 'A');
         Check("NoContent_NothingIn", In(g, true).empty());

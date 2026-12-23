@@ -33,6 +33,7 @@ done <<EOF
 test_seam $R/on
 test_seam $R/on twice
 test_seam $R/on nocontent
+test_seam $R/on snow
 test_seam $R/none off
 test_bridge
 test_lobby $R/on yes

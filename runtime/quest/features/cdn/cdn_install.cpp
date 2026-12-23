@@ -27,6 +27,7 @@ using evr::LogLevel;
 
 std::atomic<bool> g_on{false};
 std::atomic<unsigned> g_frames{0};
+std::atomic<bool> g_snowOnly{false};
 Settings g_settings;  // set by Start, before g_on
 
 constexpr unsigned kGoodAfterFrames = 600;  // about 8 s of the game's loop: the menu's level has loaded
@@ -66,6 +67,8 @@ void Prepare(const std::string& root) {
                 it = packs.erase(it);
             }
         if (go) {
+            for (const Pack& p : packs)
+                if (p.part == Part::kEffects) g_snowOnly.store(true);
             const std::time_t now = std::time(nullptr);
             std::tm day{};
             ::localtime_r(&now, &day);
@@ -94,6 +97,7 @@ void Start(const std::string& root) {
     g_settings = ReadSettings(root, data);
     g_settings.loaderChannel = &LoaderChannel;
     if (!combat::Wanted(root, "combat")) g_settings.unwanted.insert("combat");
+    if (!combat::LobbyWanted(root)) g_settings.unwanted.insert(kCombatLobby);
     if (!combat::Wanted(root, "maps")) g_settings.unwanted.insert(kChristmasId);
     if (!switches::Decide(root, "cdn").stageB || !g_settings.on) {
         if (Unlist(g_settings)) Log(LogLevel::Info, "[EVR.CDN] off: the loader stops using the packs from the next start");
@@ -123,6 +127,8 @@ void Install(const std::string& root, void* libr15, std::uint64_t bias) {
     InstallTerminal(libr15, bias, root);
     StartDownloads(g_settings);
 }
+
+bool CombatForSnowOnly() { return g_snowOnly.load(); }
 
 void UseContent(const char* id, bool use) {
     if (!g_on.load()) return;

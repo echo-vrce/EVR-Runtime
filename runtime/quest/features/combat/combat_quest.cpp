@@ -19,6 +19,7 @@
 #include <mutex>
 
 #include "crash/guard.h"
+#include "features/cdn/cdn_quest.h"
 #include "features/combat/content_switch.h"
 #include "features/combat/link_rules.h"
 #include "features/maps/manifest_mem.h"
@@ -199,7 +200,7 @@ void LookForContent() {
     const maps::Presence p = maps::InManifest(kLevelInfo, kCombatWing);
     if (p == maps::Presence::kUnknown) return;
     g_contentKnown = true;
-    const bool there = p == maps::Presence::kYes;
+    const bool there = p == maps::Presence::kYes && !cdn::CombatForSnowOnly();
     {
         const std::lock_guard<std::mutex> hold(g_mu);
         g_link.SetMuted(!g_wanted || !there);

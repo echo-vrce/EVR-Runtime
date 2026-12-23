@@ -137,6 +137,24 @@ TEST(QuestManifest, KeepOnlyNewLeavesTheGamesOwnAlone) {
   EXPECT_FALSE(KeepOnlyNew(base.repacked, &junk));
 }
 
+TEST(QuestManifest, KeepOnlyNewOfOneName) {
+  Layered base;
+  ASSERT_TRUE(StartFrom(Stock(), &base));
+  Bytes combat = Quest(2, {{1, 1, 0, 0xA1}, {1, 5, 3, 0xB1}, {2, 7, 1, 0xA3}, {3, 3, 4, 0xB2}},
+                       {{0, 0, 10, 100}, {0, 10, 11, 101}, {0, 21, 777, 0}, {1, 0, 20, 200}, {1, 20, 21, 201}, {1, 41, 0, 0}});
+  const Bytes all = combat;
+  Layered whole = base;
+  std::string why;
+  ASSERT_TRUE(LayOver(&whole, all, {{1, "combat_1"}}, &why)) << why;
+  const std::uint64_t five = 5, three = 3;
+  ASSERT_TRUE(KeepOnlyNew(base.repacked, &combat, &three));  // new under that name: it stays
+  EXPECT_EQ(all, combat);
+  ASSERT_TRUE(KeepOnlyNew(base.repacked, &combat, &five));
+  ASSERT_TRUE(LayOver(&base, combat, {{1, "combat_1"}}, &why)) << why;
+  EXPECT_EQ(whole.added, base.added);
+  EXPECT_EQ(whole.replaced - 1, base.replaced);
+}
+
 TEST(QuestManifest, RefusesWhatItCannotRead) {
   Layered base;
   std::string why;

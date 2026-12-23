@@ -139,7 +139,7 @@ struct Picks {
     int resolution = -1;        // index into kLevels; -1: never picked
     int refreshRate = 0;        // Hz; 0: automatic
     int hands = -1;             // Hands; -1: never picked
-    bool removeCombat = false;
+    bool removeCombat = false;  // the lobby's Combat section only; Combat can still be played
     bool operator==(const Picks& o) const {
         return resolution == o.resolution && refreshRate == o.refreshRate && hands == o.hands && removeCombat == o.removeCombat;
     }
@@ -216,7 +216,7 @@ inline std::vector<Row> Rows(const Picks& p, const Can& can) {
     if (can.hands)
         rows.push_back({Option::kHands, "evr|hands", "Flip Hands", {kHandsShown.begin(), kHandsShown.end()}, static_cast<int>(can.handsNow)});
     if (can.combat)
-        rows.push_back({Option::kRemoveCombat, "evr|removecombat", "Remove Combat (Requires Restart)", {"Off", "On"}, p.removeCombat ? 1 : 0});
+        rows.push_back({Option::kRemoveCombat, "evr|removecombat", "Remove Lobby Combat (Requires Restart)", {"Off", "On"}, p.removeCombat ? 1 : 0});
     return rows;
 }
 

@@ -190,7 +190,9 @@ bool AddContent(const Pack& p, const evr_cdn::Content& c, const std::set<std::st
         const auto so_far = next.find(onto);
         const evr_cdn::Layered* under = so_far != next.end() ? &so_far->second : base->Get(onto, why);
         if (under == nullptr || !ReadSet(p.dir, hash, packages, &manifest, &files, why)) return false;
-        if (p.effects && !evr_cdn::KeepOnlyNew(under->repacked, &manifest)) return *why = "its manifest has an unknown layout", false;
+        const bool lobbyStays = p.part == Part::kNoLobby && onto == kStockSet;  // its walls, its collision, no openings
+        if ((p.part == Part::kEffects || lobbyStays) &&
+            !evr_cdn::KeepOnlyNew(under->repacked, &manifest, lobbyStays ? &maps::kLobbyLowspec : nullptr)) return *why = "its manifest has an unknown layout", false;
         evr_cdn::Layered l = *under;
         const std::size_t added = l.added, replaced = l.replaced;
         if (!evr_cdn::LayOver(&l, manifest, files, why)) return false;
@@ -295,7 +297,7 @@ InUse BuildInUse(const std::vector<Pack>& packs, const std::string& dataDir, con
         std::string why;
         evr_cdn::Content c;
         if (CheckContent(p, month, day, &c, &why)) {
-            if (!p.effects) used.insert(c.id);  // the Christmas lobby's wall to the combat wing stays closed
+            if (p.part == Part::kAll) used.insert(c.id);  // the Christmas lobby's wall to the combat wing stays closed
             content.emplace_back(p, std::move(c));
         } else {
             Log(why == "out of season" ? LogLevel::Info : LogLevel::Warning, "[EVR.CDN] content pack %s left off: %s", p.path.c_str(),
@@ -314,7 +316,8 @@ InUse BuildInUse(const std::vector<Pack>& packs, const std::string& dataDir, con
         if (ok) u.packs.push_back({p.path, p.content, p.sha256, p.dir});
         else used.erase(c.id);
         Log(ok ? LogLevel::Info : LogLevel::Warning, "[EVR.CDN] content pack %s %s%s", p.path.c_str(),
-            !ok ? "left off: " : p.effects ? "in use for the Christmas lobby's snow only (EchoCombat is removed)" : "in use",
+            !ok ? "left off: " : p.part == Part::kEffects ? "in use for the Christmas lobby's snow only (EchoCombat is off)"
+                : p.part == Part::kNoLobby ? "in use, without the lobby's Combat section" : "in use",
             why.c_str());
     }
     if (used.count("combat") != 0) UseCombatSight(&u.side);
