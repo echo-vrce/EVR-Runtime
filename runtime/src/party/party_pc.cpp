@@ -1,6 +1,6 @@
 // party/party_pc.cpp: our Social object for the stock Win10 echovr.exe (timestamp 0x6452dff6). Every address is
 // checked against its bytes before it is used. Layouts and slot meanings were read from the game's own call sites;
-// HANDOFF.md ("Parties on PC") has the evidence.
+// the evidence is in the git history: HANDOFF.md ("Parties on PC"), up to f0e264b.
 //
 // How it fits together:
 //   - Social accessor (0x1406169C0, called once from CR15NetGame::Initialize): the stock one asks the platform DLL
