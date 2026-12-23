@@ -26,6 +26,7 @@
 #include "features/maps/lobby_swap.h"
 #include "features/maps/maps_quest.h"
 #include "features/resources/resources_core.h"
+#include "features/uitext/uitext_quest.h"
 #include "friends/friends_package.h"
 #include "platform/platform.h"
 
@@ -678,12 +679,34 @@ void Terminal(const std::string& libs) {
     EXPECT(flags[2] == 1 && AllowEvent(addr(space), event(press)));
     find(1, 2);
     EXPECT(*finds == 2);
+    // Someone leaves the party: the line about them goes, once, and the scripts are asked to write what still holds.
+    static std::vector<std::pair<std::uint64_t, std::string>> written;
+    evr::quest::uitext::Targets t;
+    t.setText = [](void*, std::uint64_t, std::uint64_t i, const char* s) -> std::uint32_t { return written.emplace_back(i, s), 1; };
+    evr::quest::uitext::InstallAt(t);
+    const auto said = [&](std::uint64_t i, const char* s) { evr::quest::uitext::SawText(addr(system), 0x70001, i, s); };
+    said(7, "Party Member Needs Combat");
+    said(8, "Party Member In Match");
+    said(8, "PLAY");  // the game took this one off itself
+    said(9, "Matchmaking Lockout");
+    frame();
+    EXPECT(written.empty() && *sends == 2);
+    evr_cdn::g_partySmaller = true;
+    frame();
+    EXPECT(written.size() == 1 && written[0].first == 7 && written[0].second.empty() && *sends == 3);
+    evr_cdn::g_partySmaller = true;
+    frame();
+    EXPECT(written.size() == 1 && *sends == 3);
+    said(7, "Party Member Needs Combat");
     // The level has gone: its canvas is another one's now, so it is not written.
     pool[(0xb8 + 0xb0) / 8] = 0x9999;
     const int before = *texts;
     SetProgressForTests(p);
     frame();
     EXPECT(*texts == before);
+    evr_cdn::g_partySmaller = true;
+    frame();
+    EXPECT(written.size() == 1);
     find(1, 2);
     EXPECT(*finds == 3);  // no terminal here: a search is not held
     SetProgressForTests({});

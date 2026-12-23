@@ -108,6 +108,9 @@ bool SendComponentEvent(std::uint64_t space, const void* event) {
 }
 void OnUiTextSet(UiTextFilter fn) { g_filters.push_back(fn); }
 void WatchUiText(std::uint64_t, UiTextWatch fn) { g_watches.push_back(fn); }
+// Reasons the scripts wrote on the terminal: these tests have none.
+void FollowUiText(bool (*)(const char*)) {}
+int BlankFollowedUiText() { return 0; }
 UiTextResult PostUiText(std::uint64_t, std::uint64_t item, const std::string& text) {
   const std::lock_guard lock(g_mutex);
   g_posted[item] = text;

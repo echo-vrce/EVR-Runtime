@@ -21,11 +21,14 @@
 #include "cdn/cdn_progress.h"
 #include "crash/guard.h"
 #include "evr/events.h"
+#include "evr/ui_text.h"
 #include "features/cdn/cdn_pins.h"
 #include "features/cdn/cdn_quest.h"
 #include "hook/hook.h"
 #include "hook/import_hook.h"
+#include "features/uitext/canvas_place.h"
 #include "platform/platform.h"
+#include "party/party_download.h"
 
 namespace evr::quest::cdn {
 namespace {
@@ -52,11 +55,7 @@ std::atomic<bool> g_holding{false};  // a pass runs
 // held while the game's own code runs.
 std::mutex g_mutex;
 
-struct Header {
-    std::uint64_t system, handle;         // SetText's first two arguments
-    std::uint64_t vtable, space, canvas;  // what they led to
-    bool operator<(const Header& o) const { return system != o.system ? system < o.system : handle < o.handle; }
-};
+using Header = uitext::CanvasPlace;
 std::set<Header> g_headers;  // under g_mutex
 std::string g_header;        // what the headers show now; empty: stock; under g_mutex
 Progress g_shown;            // TerminalFrame only, with g_next
@@ -64,20 +63,8 @@ std::chrono::steady_clock::time_point g_next;
 std::atomic<int> g_dropped{0};
 guard::Site g_site("cdn.terminal");
 
-/// Follows a canvas system and a pool handle, as CCanvasUICS::SetText does (libr15+0x139111c).
-bool Look(std::uint64_t system, std::uint64_t handle, Header* out) {
-    std::uint64_t slots = 0, pool = 0;
-    std::uint16_t dense = 0;
-    *out = {system, handle, 0, 0, 0};
-    return guard::TryRead(system, &out->vtable, 8) && guard::TryRead(system + 0x80, &out->space, 8) &&
-           guard::TryRead(system + 0xc8, &slots, 8) && guard::TryRead(slots + 4 * (handle & 0xffff), &dense, 2) &&
-           guard::TryRead(system + 0xf8, &pool, 8) && guard::TryRead(pool + 0xb8ull * dense + 0xb0, &out->canvas, 8) &&
-           out->space != 0 && out->canvas != 0;
-}
-bool Same(const Header& h) {
-    Header now;
-    return Look(h.system, h.handle, &now) && now.vtable == h.vtable && now.space == h.space && now.canvas == h.canvas;
-}
+bool Look(std::uint64_t system, std::uint64_t handle, Header* out) { return uitext::LookAt(system, handle, out); }
+bool Same(const Header& h) { return uitext::StillThere(h); }
 
 void Write(const Header& h, const std::string& text) {
     if (void* f = g_text.load()) reinterpret_cast<TextFn>(f)(h.system, h.handle, evr_cdn::kTerminalHeaderItem, text.c_str());
@@ -120,6 +107,11 @@ std::uint64_t DStatus(std::uint64_t node, std::uint8_t* out, std::uint64_t a2, s
 }
 
 void DFind(std::uint64_t game, std::uint64_t settings) {
+    std::uint64_t type = ~0ull;  // SR15NetMatchSettings +8: the match type
+    if (evr_cdn::g_partyWait.load(std::memory_order_relaxed) >= 0 && guard::TryRead(settings + 8, &type, 8) &&
+        evr_party::WaitsForDownload(type, evr_cdn::g_partyWait.load())) {
+        return Log(LogLevel::Info, "[EVR.CDN] a match search waits: a party member downloads assets");
+    }
     if (g_holding.load(std::memory_order_relaxed)) {
         bool terminal = false;
         {
@@ -137,6 +129,20 @@ bool Send(std::uint64_t space, std::uint64_t symbol) {
     if (g_send == nullptr || !guard::TryRead(space + 0x58, &ev[1], 8)) return false;
     g_send(space, ev, 1);
     return true;
+}
+
+/// Someone left our party: a reason that names the party goes, and the scripts write it again if it still holds.
+void ClearPartyReasons() {
+    const int cleared = evr::BlankFollowedUiText();
+    if (cleared == 0) return;
+    std::set<std::uint64_t> spaces;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        for (const Header& h : g_headers)
+            if (Same(h)) spaces.insert(h.space);
+    }
+    for (std::uint64_t space : spaces) Send(space, evr_cdn::kRedraw);
+    Log(LogLevel::Info, "[EVR.CDN] terminals: %d party reason(s) taken off, someone left the party", cleared);
 }
 
 }  // namespace
@@ -162,7 +168,9 @@ void TerminalFrame() {
     const auto now = std::chrono::steady_clock::now();
     if (now < g_next) return;
     g_next = now + std::chrono::milliseconds(250);
-    const Progress p = CurrentProgress();
+    if (evr_cdn::g_partySmaller.exchange(false)) ClearPartyReasons();
+    Progress p = CurrentProgress();
+    p.party = evr_cdn::g_partyWait.load();
     if (!evr_cdn::LabelChanged(g_shown, p)) {
         g_shown = p;
         return;
@@ -226,6 +234,7 @@ int HookTerminal(void* const* at) {
     }
     const hook::Result f = hook::Install(at[kTerminalFind], reinterpret_cast<void*>(&DFind), const_cast<void**>(&g_find));
     if (!f.ok) Log(LogLevel::Warning, "[EVR.CDN] match searches are not held: %s", f.reason.c_str());
+    evr::FollowUiText(&evr_cdn::IsPartyReason);
     g_on.store(true);
     Log(LogLevel::Info, "[EVR.CDN] terminals show the download progress");
     return 2;

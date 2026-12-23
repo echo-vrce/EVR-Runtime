@@ -6,7 +6,9 @@
 // (IsButtonPress). A pass that ends (everything done, refused, or waiting for a retry) lets matchmaking go again, so a broken CDN never locks a player out.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
+#include <cstring>
 #include <string>
 
 namespace evr_cdn {
@@ -20,10 +22,16 @@ struct Progress {
   int file = 0;             // 1-based: the file being worked on
   int files = 0;            // files in this pass
   std::uint64_t rate = 0;   // bytes per second measured so far in this pass (logged); 0: not yet
+  int party = -1;           // we lead a party and a member downloads: how far the slowest is (party/party_download.h)
 };
 
-/// Matchmaking waits while a pass runs.
-inline constexpr bool HoldsMatchmaking(const Progress& p) { return p.phase != Phase::Idle; }
+/// Matchmaking waits while a pass runs, and while a member of the party we lead downloads.
+inline constexpr bool HoldsMatchmaking(const Progress& p) { return p.phase != Phase::Idle || p.party >= 0; }
+
+/// Set by the party, read by the terminals (Progress::party). Any thread.
+inline std::atomic<int> g_partyWait{-1};
+/// Set by the party when someone left it: what the terminals say about a member may be out of date. Any thread.
+inline std::atomic<bool> g_partySmaller{false};
 
 /// 0..100: by bytes when the sizes are known, else by files done.
 inline int Percent(const Progress& p) {
@@ -42,7 +50,7 @@ inline std::string TerminalHeader(const Progress& p) {
   const std::string count = p.files > 1 ? " " + std::to_string(p.file) + "/" + std::to_string(p.files) : "";
   switch (p.phase) {
     case Phase::Idle:
-      return {};
+      return p.party < 0 ? std::string{} : "PARTY DOWNLOADING " + std::to_string(p.party) + "%";
     case Phase::Downloading:
       return "DOWNLOADING " + std::to_string(Percent(p)) + "%" + count;
     case Phase::Installing:
@@ -97,6 +105,13 @@ inline bool IsLockReason(const std::string& text) {
   for (const char* s : {"Matchmaking Lockout", "Party Member In Match", "Party Member Needs Combat"})
     if (text == s) return true;
   return false;
+}
+
+/// The reasons that name the party. The scripts write one and never take it off again, not even when that member has left;
+/// the buttons do follow. So the text is ours to clear.
+inline bool IsPartyReason(const char* text) {
+  return text != nullptr && (std::strcmp(text, "Party Member In Match") == 0 || std::strcmp(text, "Party Member Needs Combat") == 0 ||
+                             std::strncmp(text, "Party Too Big: ", 15) == 0);
 }
 
 /// Whether the terminals need writing again: the header changed, or the hold started or ended.

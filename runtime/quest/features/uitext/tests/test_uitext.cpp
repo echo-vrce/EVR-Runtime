@@ -42,6 +42,15 @@ std::uint32_t Set(void* canvas, std::uint64_t handle, std::uint64_t item, const 
     return 1;
 }
 
+std::map<std::uint64_t, std::pair<float, float>> g_moved;
+std::uint32_t Position(void* canvas, std::uint64_t handle, std::uint64_t item, const float* xy, int space) {
+    EXPECT_EQ(canvas, &g_canvas);
+    EXPECT_EQ(handle, 0x70003u);
+    EXPECT_NE(space, 2);
+    g_moved[item] = {xy[0], xy[1]};
+    return 1;
+}
+
 TEST(UiText, RefusedUntilInstalled) {
     EXPECT_EQ(evr::PostUiText(1, 2, "x"), evr::UiTextResult::Refused);
 }
@@ -67,6 +76,21 @@ TEST(UiText, WaitsForThePageAndKeepsTheNewestText) {
     usleep(550 * 1000);
     ut::OnFrame(g_game);
     EXPECT_TRUE(g_written.empty());  // once
+}
+
+TEST(UiText, MovesWaitForThePageToo) {
+    EXPECT_EQ(evr::PostUiMove(0xAA, 5, 1, 2), evr::UiTextResult::Refused);  // this game has no SetElementPosition
+    ut::InstallAt({&Space, &Find, &Set, &Position});
+    g_loaded = 0;
+    EXPECT_EQ(evr::PostUiMove(0xAA, 5, 1, 2), evr::UiTextResult::Queued);
+    usleep(550 * 1000);
+    ut::OnFrame(g_game);
+    EXPECT_TRUE(g_moved.empty());
+    g_loaded = 0xAA;
+    EXPECT_EQ(evr::PostUiMove(0xAA, 5, 3, 4), evr::UiTextResult::Queued);
+    usleep(550 * 1000);
+    ut::OnFrame(g_game);
+    EXPECT_EQ(g_moved[5], (std::pair<float, float>{3, 4}));
 }
 
 TEST(UiText, OnlyWhatTheFontHas) {

@@ -25,6 +25,17 @@ TEST(CdnProgress, IdleHoldsNothingAndShowsNothing) {
   EXPECT_EQ(TerminalHeader(p), "");
 }
 
+TEST(CdnProgress, APartyMembersDownloadHoldsToo) {
+  Progress p;
+  p.party = 43;
+  EXPECT_TRUE(HoldsMatchmaking(p));
+  EXPECT_EQ(TerminalHeader(p), "PARTY DOWNLOADING 43%");
+  EXPECT_TRUE(LabelChanged(Progress{}, p));
+  Progress own = Downloading(370, 1000, 2, 4);
+  own.party = 43;
+  EXPECT_EQ(TerminalHeader(own), "DOWNLOADING 37% 2/4");  // ours first
+}
+
 TEST(CdnProgress, PercentByBytesThenByFiles) {
   EXPECT_EQ(Percent(Downloading(250, 1000, 1, 1)), 25);
   EXPECT_EQ(Percent(Downloading(1200, 1000, 1, 1)), 100);  // a server that sent more than it said
@@ -65,6 +76,12 @@ TEST(CdnProgress, EveryTerminalPressIsDropped) {
   EXPECT_FALSE(IsButtonPress(evr::Symbol64("delegate_onmatchmakingcanceled")));
   EXPECT_TRUE(IsLockReason("Matchmaking Lockout"));
   EXPECT_FALSE(IsLockReason("PUBLIC MATCH"));
+}
+
+TEST(CdnProgress, OnlyReasonsAboutThePartyGoWithAMember) {
+  for (const char* yes : {"Party Member In Match", "Party Member Needs Combat", "Party Too Big: 5/4"}) EXPECT_TRUE(IsPartyReason(yes)) << yes;
+  for (const char* no : {"Matchmaking Lockout", "PUBLIC MATCH", "Combat Unavailable on Quest", ""}) EXPECT_FALSE(IsPartyReason(no)) << no;
+  EXPECT_FALSE(IsPartyReason(nullptr));
 }
 
 TEST(CdnProgress, TerminalsToldOnlyWhenTheLabelMoves) {

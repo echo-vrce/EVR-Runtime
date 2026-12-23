@@ -27,6 +27,7 @@
 #include "evr/events.h"
 #include "evr/frame.h"
 #include "evr/ui_text.h"
+#include "party/party_download.h"
 
 namespace evr_cdn {
 namespace {
@@ -80,11 +81,26 @@ bool Send(std::uint64_t space, std::uint64_t symbol) {
   return evr::SendComponentEvent(space, ev);
 }
 
+/// Someone left our party: a reason that names the party goes, and the scripts write it again if it still holds.
+void ClearPartyReasons() {
+  const int cleared = evr::BlankFollowedUiText();
+  if (cleared == 0) return;
+  std::set<std::uint64_t> spaces;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    for (const Target& t : g_headers) spaces.insert(t.first);
+  }
+  for (std::uint64_t space : spaces) Send(space, kRedraw);
+  Log(LogLevel::Info, "[EVR.CDN] terminals: %d party reason(s) taken off, someone left the party", cleared);
+}
+
 void OnFrame() {
   const ULONGLONG now = GetTickCount64();
   if (now < g_nextPoll) return;
   g_nextPoll = now + kPollMs;
-  const Progress p = CurrentProgress();
+  if (g_partySmaller.exchange(false)) ClearPartyReasons();
+  Progress p = CurrentProgress();
+  p.party = g_partyWait.load();
   if (!LabelChanged(g_shown, p)) {
     g_shown = p;
     return;
@@ -150,12 +166,31 @@ void StatusDetour(void* node, std::uint8_t* out, void* ctx, void* binder) {
   std::memcpy(out, grey.b, 8);
 }
 
+// CR15NetGame::FindMatch(this, SR15NetMatchSettings*): every search of the player's own; +8 of the settings is the match type.
+using FindFn = void (*)(void*, const std::uint8_t*);
+FindFn g_find = nullptr;
+constexpr std::uint64_t kFindVA = 0x14016AFC0;
+constexpr std::uint8_t kFindPrologue[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x40,
+                                          0x48, 0x8B, 0xF9, 0x48, 0x8B, 0xDA, 0x48, 0x8B, 0x89, 0xC8, 0x47, 0x06, 0x00};
+
+void FindDetour(void* game, const std::uint8_t* settings) {
+  std::uint64_t type = ~0ULL;
+  if (settings != nullptr) std::memcpy(&type, settings + 8, 8);
+  if (evr_party::WaitsForDownload(type, g_partyWait.load())) {
+    Log(LogLevel::Info, "[EVR.CDN] a match search waits: a party member downloads assets");
+    return;
+  }
+  g_find(game, settings);
+}
+
 void InstallTerminal() {
+  evr::HookVA(kFindVA, kFindPrologue, reinterpret_cast<void*>(&FindDetour), reinterpret_cast<void**>(&g_find), "FindMatch");
   evr::HookVA(kStatusVA, kStatusPrologue, reinterpret_cast<void*>(&StatusDetour), reinterpret_cast<void**>(&g_status),
               "R15NetMatchmakingStatusExpression");
   evr::GateComponentEvents(&PressGate);
   evr::WatchUiText(kTerminalHeaderItem, &OnTerminalText);
   evr::OnUiTextSet(&TerminalFilter);
+  evr::FollowUiText(&IsPartyReason);
   evr::OnFrame(&OnFrame);
 }
 

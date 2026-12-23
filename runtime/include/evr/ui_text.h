@@ -18,6 +18,10 @@ enum class UiTextResult { Queued, Refused };
 /// cannot draw (outside printable ASCII).
 UiTextResult PostUiText(std::uint64_t actor, std::uint64_t item, const std::string& text);
 
+/// Moves canvas element `item` so that its pivot is at (x, y) in its parent, in the canvas's own units, as the script
+/// node SetUIElementPosition does. Queued like a text; its children and its pointer area move with it.
+UiTextResult PostUiMove(std::uint64_t actor, std::uint64_t item, float x, float y);
+
 /// Called for every text the game itself sets (not ours), on whichever thread sets it, several at once while the game
 /// loads. Return a replacement (it must stay alive until this thread's next call: a constant, or KeepText of a string that
 /// can change) or nullptr to keep `text`. Register at runtime start (before the game loop runs);
@@ -40,6 +44,12 @@ inline const char* KeepText(const std::string& text) {
 /// Register at runtime start; never removed.
 using UiTextWatch = void (*)(std::uint64_t space, std::uint64_t actor, std::uint64_t item, const char* text);
 void WatchUiText(std::uint64_t item, UiTextWatch fn);
+
+/// A text the game sets and never takes off again: every place where it sets a text that `is` accepts is remembered until it
+/// sets another text there. One at a time; register at runtime start.
+void FollowUiText(bool (*is)(const char* text));
+/// Game loop: blanks every remembered place that is still there, and forgets them all. Returns how many were blanked.
+int BlankFollowedUiText();
 
 /// Dev aid: logs the first `limit` distinct (item, text) pairs the game itself sets ([EVR.TEXT] game sets ...).
 void ProbeUiText(int limit);
