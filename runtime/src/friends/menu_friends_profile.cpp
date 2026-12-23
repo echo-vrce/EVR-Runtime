@@ -83,7 +83,7 @@ struct State {
   std::uint64_t generation = 0;   // one per opening; a fetch for an older one is dropped
   std::uint64_t rosterId = 0;
   std::string name;
-  std::string userId;             // the friend's service user id, once the fetch found it
+  std::string userId;             // the friend's service user id, from the roster
   Mode mode = Mode::kArena;
   bool confirming = false;        // UNFRIEND clicked once: the stats column asks, the buttons are CANCEL / YES
   bool removed = false;
@@ -246,15 +246,13 @@ std::string ActiveGroup(const std::string& base, const std::string& token) {
   }
 }
 
-// Worker: the friend's profile.
+// Worker: the friend's profile. `userId` is the roster's: names are not unique, and the Quest cuts long ones.
 void FetchProfile(std::uint64_t generation, std::string userId) {
   const std::string base = nevr_friends_platform::ServiceBase();
   const std::string token = nevr_friends_platform::Token();
-  const auto finish = [generation](const std::string& userId, const std::string& note, const StatLines& arena,
-                                   const StatLines& combat) {
+  const auto finish = [generation](const std::string& note, const StatLines& arena, const StatLines& combat) {
     std::lock_guard<std::mutex> lock(G().mutex);
     if (G().state.generation != generation) return;
-    G().state.userId = userId;
     G().state.statsNote = note;
     G().state.arena = arena;
     G().state.combat = combat;
@@ -262,7 +260,7 @@ void FetchProfile(std::uint64_t generation, std::string userId) {
   };
   if (base.empty() || token.empty()) {
     Log(Level::Info, "[NEVR.MENU] friend profile stats skipped reason=%s", token.empty() ? "no_token" : "no_http_uri");
-    finish(userId, "STATS UNAVAILABLE", {}, {});
+    finish("STATS UNAVAILABLE", {}, {});
     return;
   }
   std::string body;
@@ -275,7 +273,7 @@ void FetchProfile(std::uint64_t generation, std::string userId) {
   if (!Http("POST", std::string(base) + "/v2/rpc/player/profile?unwrap", token, request.dump(), &body, &status) ||
       status != 200) {
     Log(Level::Warning, "[NEVR.MENU] friend profile stats request failed status=%ld", status);
-    finish(userId, "STATS UNAVAILABLE", {}, {});
+    finish("STATS UNAVAILABLE", {}, {});
     return;
   }
   StatLines arena{}, combat{};
@@ -283,12 +281,12 @@ void FetchProfile(std::uint64_t generation, std::string userId) {
     ReadStats(nlohmann::json::parse(body), &arena, &combat);
   } catch (const nlohmann::json::exception&) {
     Log(Level::Warning, "[NEVR.MENU] friend profile stats unreadable bytes=%zu", body.size());
-    finish(userId, "STATS UNAVAILABLE", {}, {});
+    finish("STATS UNAVAILABLE", {}, {});
     return;
   }
   Log(Level::Info, "[NEVR.MENU] friend profile stats loaded bytes=%zu group=%s", body.size(),
       group.empty() ? "friend_default" : "own_active");
-  finish(userId, "", arena, combat);
+  finish("", arena, combat);
 }
 
 // Worker: removes the friend on the service, then drops them from the roster and asks the game's list to refresh.
@@ -335,7 +333,7 @@ bool OpenForFriend(std::uint64_t id, std::uint64_t event) {
     generation = ++G().state.generation;
     G().state.rosterId = id;
     G().state.name = name;
-    G().state.userId.clear();
+    G().state.userId = f->userId;
     G().state.mode = Mode::kArena;
     G().state.confirming = false;
     G().state.removed = false;

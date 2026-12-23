@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstring>
 #include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -36,6 +37,10 @@ std::map<std::uint64_t, std::string> g_texts;  // what the panel's items show
 int g_posts = 0;
 std::map<std::uint64_t, std::array<float, 2>> g_places;
 std::atomic<int> g_asked{0};
+
+std::string g_base, g_token;  // the service; empty: no request is made
+std::mutex g_httpMutex;       // the requests come from the panel's workers
+std::vector<std::string> g_profileRequests;
 
 struct Canvas {
     void** vtable = nullptr;
@@ -107,7 +112,17 @@ UiTextResult PostUiMove(std::uint64_t, std::uint64_t item, float x, float y) {
     return UiTextResult::Queued;
 }
 bool RegisterResourceTransform(std::uint64_t, std::uint64_t, ResourceTransform, void*, const char*) { return true; }
-HttpReply Http(const char*, const std::string&, const std::string&, const std::string&, std::size_t) { return {}; }
+HttpReply Http(const char*, const std::string& url, const std::string&, const std::string& payload, std::size_t) {
+    HttpReply r;
+    if (url.find("/v2/rpc/player/profile") == std::string::npos) return r;
+    std::lock_guard<std::mutex> lock(g_httpMutex);
+    g_profileRequests.push_back(payload);
+    r.ok = true;
+    r.status = 200;
+    r.body = R"({"stats":{"arena":{"Level":{"cnt":1,"op":"add","val":50},"ArenaWins":{"cnt":1132,"op":"add","val":751},)"
+             R"("ArenaLosses":{"cnt":1132,"op":"add","val":381},"Goals":{"cnt":1132,"op":"add","val":1347}}}})";
+    return r;
+}
 void Log(LogLevel, const char*, ...) {}
 }  // namespace evr
 namespace evr::quest::resources {
@@ -121,8 +136,8 @@ CanvasRef FindCanvas(std::uint64_t actor) { return actor == kPanelActor ? Canvas
 }  // namespace evr::quest::uitext
 namespace evr_social {
 std::shared_ptr<const Roster> Friends() { return std::make_shared<Roster>(g_roster); }
-std::string ServiceBase() { return ""; }
-std::string Token() { return ""; }
+std::string ServiceBase() { return g_base; }
+std::string Token() { return g_token; }
 void Remove(std::uint64_t) {}
 void RefreshSoon() {}
 std::uint64_t AccountId() { return 0; }
@@ -248,6 +263,27 @@ TEST_F(Panel, DBAnEmptyLineStillReplacesTheStockText) {
     const int posts = g_posts;
     for (int i = 0; i < 100; ++i) fq::OnPanelFrame();
     EXPECT_EQ(g_posts, posts);  // then no more
+}
+
+TEST_F(Panel, DTheProfileAsksForTheFriendOfThatRowAndShowsTheirStats) {
+    const auto roster = g_roster;
+    g_roster.friends_ = {{11, "u1", "same_name", "", true}, {12, "u2", "same_name", "", false}};
+    g_base = "http://service";
+    g_token = "token";
+    Click row("evt_friend1_btn_clicked", "friend1_btn", 0xFFFFFFFF0001ull);
+    row.Send();
+    for (int i = 0; i < 10 && Text("stat1_value") != "751 / 381"; ++i) Frame();
+    {
+        std::lock_guard<std::mutex> lock(g_httpMutex);
+        ASSERT_EQ(g_profileRequests.size(), 1u);
+        EXPECT_NE(g_profileRequests[0].find("\"u2\""), std::string::npos) << g_profileRequests[0];
+    }
+    EXPECT_EQ(Text("stat0_value"), "50");
+    EXPECT_EQ(Text("stat1_value"), "751 / 381");
+    EXPECT_EQ(Text("stat3_value"), "1,347");
+    g_base.clear();
+    g_token.clear();
+    g_roster = roster;
 }
 
 TEST_F(Panel, EPicturesAreAskedForOnlyFromALiveCanvas) {
