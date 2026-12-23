@@ -1,4 +1,3 @@
-0.11.9
-- New friends menu, with stats
-- Party fixes
-- Quest: lighter effects
+0.11.10
+- Create makes the match you choose
+- Quest: lighter Christmas lobby
