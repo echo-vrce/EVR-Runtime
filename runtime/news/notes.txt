@@ -1,3 +1,2 @@
-0.11.11
-- Safer content downloads
-- Quest: quitting keeps the Xmas lobby on
+0.11.12
+- Quest: ready for new cosmetics
