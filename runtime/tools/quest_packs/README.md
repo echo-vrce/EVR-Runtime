@@ -21,6 +21,9 @@ same. An audit then measures each draw anew with random points; a draw that fail
 and `verify.py` checks that nothing else changed. Test: `runtime/tools/test_quest_slim.py`. Most models are already near their smallest:
 Christmas 630,000 -> 564,000 triangles, combat 1,473,000 -> 1,379,000.
 
+New picture items (tags, decals ...) are listed in a file like `runtime/tools/cosmetics/eml_tags.json`. `runtime/tools/add_cosmetics.py` puts them in the
+PC's `cosmetics.zip`; `build_textures.py` then takes them over into the Quest's. Who owns them is Atlas's: its cosmetics catalogue.
+
 `build_chassis.py` with `shell.py` and `decimate.cpp` makes the Quest's versions of the PC's added models, under the PC's names. Triangles:
 
 | | PC | Quest, near to far | the Quest's own |

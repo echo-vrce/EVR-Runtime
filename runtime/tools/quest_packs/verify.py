@@ -9,7 +9,7 @@
 3. for each of the three, nothing a changed or new resource names is missing, neither a resource nor a script;
 4. the Christmas lobby holds together: xmas_check.py (no stock piece inside a Christmas one, nothing that vanishes, ...);
 5. the texture packs: every entry's hash, and its size is the size of the Quest's own texture; a texture the Quest does not
-   have comes with a record of its own that says that size; an item's new name is for an item the Quest has;
+   have comes with a record of its own that says that size; an item's new name is for an item the Quest has, a new item copies one it has and brings its pictures;
 6. the light chassis and boosters in cosmetics.zip: chassis_check() below.
 The one departure from manifest_merge.h: the Quest's stock manifest has one end record and no zero record, so the merged
 one keeps the stock records in place and adds each package's records and end record behind them, as the add-on does.
@@ -39,7 +39,7 @@ from radstore import ANDROID, MAIN, XMAS, Store, build_manifest, pack_manifest, 
 
 DATA = "data/rad15/android"
 TEXTURE, TEXTURE_GPU = symbol("CGTextureResourceAndroid"), symbol("CGTextureResourceAndroidGPU")
-STOCK_FIX = symbol("evr_cdn_stock_fix")
+STOCK_FIX, SPEC = symbol("evr_cdn_stock_fix"), symbol("evr_cdn_cosmetic")
 failures = []
 
 
@@ -111,7 +111,7 @@ def texture_packs(packs, stock, tmp, names):
                 if int(e["type"], 16) == record and e["size"] == 248:
                     own_size[int(e["name"], 16)] = struct.unpack_from("<I", z.read("files/" + e["sha256"]), 244)[0]
             pictures = {int(e["name"], 16) for e in j["entries"] if int(e["type"], 16) == gpu}
-            named = 0
+            named = new = 0
             for e in j["entries"]:
                 d, k = z.read("files/" + e["sha256"]), (int(e["type"], 16), int(e["name"], 16))
                 known = stock.rows[k].size if k in stock.rows else None
@@ -122,6 +122,14 @@ def texture_packs(packs, stock, tmp, names):
                             or e["platform"] != "quest":
                         bad.append(e["id"])
                     continue
+                if k[0] == SPEC:  # a new item: from one the Quest has, under a new name, with pictures of its own in this pack
+                    new += 1
+                    it = json.loads(d) if hashlib.sha256(d).hexdigest() == e["sha256"] else None
+                    if it is None or symbol(it["template"]) not in items or symbol(it["internal_name"]) != k[1] or k[1] in items \
+                            or e["platform"] != "quest" or any(len(v.encode()) > 63 for v in it.values()) \
+                            or any(int(it[x], 16) not in pictures or int(it[x], 16) not in own_size for x in ("thumbnail", "texture")):
+                        bad.append(e["id"])
+                    continue
                 fits = known is None and len(d) == 248 and k[1] in pictures if k[0] == record else \
                     k[0] == gpu and len(d) == (own_size.get(k[1]) if known is None else known)
                 if hashlib.sha256(d).hexdigest() != e["sha256"] or len(d) != e["size"] or e["platform"] != "quest" or not fits:
@@ -129,7 +137,7 @@ def texture_packs(packs, stock, tmp, names):
             files = {"files/" + e["sha256"] for e in j["entries"]} | {"evr_cdn.json"}
             models = {n for n in z.namelist() if n.startswith("data/")} if f == "cosmetics.zip" else set()
             check(not bad and files == set(z.namelist()) - models and j["schema"] == (2 if any("when" in e for e in j["entries"]) else 1),
-                  f"{f}: {named} item names, {len(j['entries']) - named} textures, each with its hash and the size of the Quest's own {bad or ''}")
+                  f"{f}: {named} item names, {new} new items, {len(j['entries']) - named - new} textures, each with its hash and the size of the Quest's own {bad or ''}")
             if models:
                 chassis_check(z, stock, tmp)
 

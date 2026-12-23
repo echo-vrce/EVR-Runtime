@@ -8,6 +8,7 @@ mips the Quest's own texture has, so its descriptor stays as it is and only the 
 A layer the PC shows as the Quest already does keeps the Quest's own bytes. A texture of ours that the game never had (the
 lobby poster, evr_lobby_poster) gets a record of its own. Its copy for the Christmas lobby is made here, with --frost: on PC
 the lobby itself lays the frost over the main board, on the Quest it has to be in the picture. Other entries without a Quest resource are listed.
+New items in the PC's cosmetics.zip (add_cosmetics.py) go in as they are, their pictures as new textures.
 The names cosmetics.zip gives the game's own items are the same on the Quest. --models: what build_chassis.py wrote, the light
 chassis and boosters, which go into cosmetics.zip.
 Made from the game's files: never commit or upload the output from here.
@@ -32,6 +33,7 @@ from radstore import ANDROID, Store, symbol  # noqa: E402
 
 PC_GPU = "beac1969cb7b8861"
 STOCK_FIX = f"{symbol('evr_cdn_stock_fix'):016x}"  # a new name for one of the game's own items
+SPEC = f"{symbol('evr_cdn_cosmetic'):016x}"  # a new item
 TEX, GPU = symbol("CGTextureResourceAndroid"), symbol("CGTextureResourceAndroidGPU")
 LOBBY_POSTER = symbol("evr_lobby_poster")
 FORMATS = {74: (4, "-cs"), 88: (8, "-cs")}  # a Quest texture's format number: ASTC block size, sRGB
@@ -46,9 +48,9 @@ def descriptor(d):
     return w, h, mips, layers, *FORMATS[fmt]
 
 
-def new_descriptor(w, h, mips, size):
-    """A Quest texture record as the game's own single pictures have it: one layer, ASTC 8x8, sRGB"""
-    return b"\xff" * 192 + struct.pack("<14I", 1, w, h, mips, 1, 0, 88, 1, 0, 0, w, h, mips, size)
+def new_descriptor(w, h, mips, size, fmt=88):
+    """A Quest texture record as the game's own single pictures have it: one layer, ASTC 8x8 (88) or 4x4 (74), sRGB"""
+    return b"\xff" * 192 + struct.pack("<14I", 1, w, h, mips, 1, 0, fmt, 1, 0, 0, w, h, mips, size)
 
 
 def mip_sizes(w, h, mips, block, unit=16):
@@ -56,7 +58,7 @@ def mip_sizes(w, h, mips, block, unit=16):
 
 
 def pc_layers(dds):
-    """[[RGBA image per mip] per layer] of a PC texture: BC1, BC3 or plain BGRA with a DX10 header"""
+    """[[RGBA image per mip] per layer] of a PC texture: BC1, BC3, BC7 or plain BGRA with a DX10 header"""
     if dds[:4] != b"DDS " or dds[84:88] != b"DX10":
         raise ValueError("not a DX10 DDS")
     h, w = struct.unpack_from("<2I", dds, 12)
@@ -73,6 +75,8 @@ def pc_layers(dds):
                 size, get = mip_sizes(mw, mh, 1, 4, 8)[0], texture2ddecoder.decode_bc1
             elif fmt in (77, 78):
                 size, get = mip_sizes(mw, mh, 1, 4)[0], texture2ddecoder.decode_bc3
+            elif fmt in (98, 99):
+                size, get = mip_sizes(mw, mh, 1, 4)[0], texture2ddecoder.decode_bc7
             else:
                 raise ValueError(f"DXGI format {fmt}")
             raw = dds[at:at + size]
@@ -120,22 +124,23 @@ class Cooker:
         return self.pool.submit(run)
 
     def new_texture(self, dds, frost=None):
-        """(record, picture data) of a texture the Quest does not have: one layer, all mips"""
-        pc, block = pc_layers(dds), 8
+        """(record, picture data) of a texture the Quest does not have: one layer, all mips; a picture of at
+        most 128 pixels is sharper (ASTC 4x4) and has one mip, as the game's later thumbnails"""
+        pc = pc_layers(dds)
         if len(pc) != 1:
             raise ValueError("a new texture has one layer")
         first = pc[0][0]()
         if frost is not None:
             first = frosted(first, frost)
         w, h = first.size
-        mips = max(w, h).bit_length()
+        block, fmt, mips = (4, 74, 1) if max(w, h) <= 128 else (8, 88, max(w, h).bit_length())
         done = [self.encode(lambda m=m: first.resize((max(1, w >> m), max(1, h >> m)), Image.BOX), block, "-cs")
                 for m in range(mips)]
         data = b"".join(f.result() for f in done)
         if len(data) != sum(mip_sizes(w, h, mips, block)):
             raise ValueError("the cooked texture has another size")
-        print(f"  new: {w}x{h}, {mips} mips, ASTC 8x8, error {rms(first, astc_image(data[:mip_sizes(w, h, 1, block)[0]], w, h, block)):.1f}")
-        return new_descriptor(w, h, mips, len(data)), data
+        print(f"  new: {w}x{h}, {mips} mips, ASTC {block}x{block}, error {rms(first, astc_image(data[:mip_sizes(w, h, 1, block)[0]], w, h, block)):.1f}")
+        return new_descriptor(w, h, mips, len(data), fmt), data
 
     def texture(self, name, base, dds, keep_stock=True):
         """The new picture data for the Quest texture `name`, or None when it equals the stock one."""
@@ -205,18 +210,20 @@ def main():
                             "asset": e["asset"].replace("-pc", "-quest"), "title": e["title"].replace("(pc)", "(Quest)")})
 
         with zipfile.ZipFile(src) as z:
-            for e in json.loads(z.read("evr_cdn.json"))["entries"]:
+            listed = json.loads(z.read("evr_cdn.json"))["entries"]
+            items = {e["asset"] for e in listed if e["type"] == SPEC}
+            for e in listed:
                 name = int(e["name"], 16)
-                if e["type"] == STOCK_FIX:
+                if e["type"] in (STOCK_FIX, SPEC):
                     new = z.read("files/" + e["sha256"])
                     if hashlib.sha256(new).hexdigest() != e["sha256"]:
                         sys.exit(f"{src}: {e['id']} does not match its hash")
-                    put(e, symbol("evr_cdn_stock_fix"), new, "")
+                    put(e, int(e["type"], 16), new, "")
                     continue
                 if e["type"] != PC_GPU:
                     continue  # descriptors stay the Quest's own
                 own = (GPU, name) not in base.rows
-                if own and name != LOBBY_POSTER:
+                if own and name != LOBBY_POSTER and e["asset"] not in items:
                     missing.append(e["name"] + " " + e["title"])
                     continue
                 data = z.read("files/" + e["sha256"])
