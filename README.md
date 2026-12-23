@@ -113,7 +113,7 @@ launches the game and prints `plugins\evr-runtime.log`. Manual test plans are in
 
 ## Releases
 
-Releases are signed manifests: `evr-sign` builds them and the loader only accepts one signed by a key pinned in
+Releases are signed manifests: `evr-sign` builds them and the loader only accepts one that matches a public key pinned in
 `keys/pinned.txt`. The branch, review and signing rules are in `docs/PLAN.md`.
 
 ## Credits
@@ -137,7 +137,6 @@ It also builds on these projects:
   the design of the PC platform stand-in (`runtime/ovrplatform`).
 - [EchoCombat](https://github.com/heisthecat31/EchoCombat): the combat content pack.
 - EchoConstruct (MIT): the map loader, `EvrMapLoader.dll`.
-- [nevr-runtime](https://github.com/EchoTools/nevr-runtime): a design reference; none of its code is used.
 - Libraries: [MinHook](https://github.com/TsudaKageyu/minhook), [nlohmann/json](https://github.com/nlohmann/json),
   [zstd](https://github.com/facebook/zstd), [zlib](https://github.com/madler/zlib),
   [GoogleTest](https://github.com/google/googletest), the [OpenXR SDK](https://github.com/KhronosGroup/OpenXR-SDK), and the
