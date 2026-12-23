@@ -11,8 +11,9 @@ using namespace evr::quest::invite;
 TEST(InviteLogic, CreateClickCarriesRegionAndExpiry) {
     const Click c = ParseClick(
         R"({"panel_type":"deep_linking","panel_name":"create_game_review_settings","event_name":"create_invite",)"
-        R"("event_detail":{"Server_region":"US WEST","Expires_after":"3 HOURS"}})");
+        R"("event_detail":{"game_type":"Arena / Standard","Password":"","Server_region":"US WEST","Expires_after":"3 HOURS"}})");
     EXPECT_EQ(c.kind, Click::kCreate);
+    EXPECT_EQ(c.gameType, "Arena / Standard");
     EXPECT_EQ(c.region, "US WEST");
     EXPECT_EQ(c.expires, "3 HOURS");
 }
@@ -124,10 +125,8 @@ TEST(InviteLogic, StagesOnlyWhenNoOtherRouteIsPending) {
 }
 
 // 0.10.4 (invite_pc.cpp): the picked guild goes with invite/regions and invite/create, and only when picked.
-TEST(InviteLogic, GuildGoesWithRegionsAndCreateOnlyWhenPicked) {
+TEST(InviteLogic, GuildGoesWithRegionsOnlyWhenPicked) {
     EXPECT_EQ(RegionsBody(""), R"({"experience":"social"})");
     EXPECT_EQ(RegionsBody("g7"), R"({"experience":"social","group_id":"g7"})");
-    EXPECT_EQ(CreateBody("default", 10800, ""), R"({"experience":"social","expires_s":10800,"region":"default"})");
-    EXPECT_EQ(CreateBody("gb-eng-london", 0, "g7"),
-              R"({"experience":"social","expires_s":0,"group_id":"g7","region":"gb-eng-london"})");
+    EXPECT_EQ(RegionsBody("", "arena"), R"({"experience":"arena"})");
 }

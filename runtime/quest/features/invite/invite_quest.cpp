@@ -11,6 +11,7 @@
 #include <cstring>
 #include <ctime>
 #include <mutex>
+#include <optional>
 #include <thread>
 
 #include <nlohmann/json.hpp>
@@ -24,6 +25,7 @@
 #include "log/log.h"
 #include "game/switches.h"
 #include "menu/invite_texts.h"
+#include "menu/match_type.h"
 #include "platform/platform.h"
 
 namespace evr::quest::invite {
@@ -53,7 +55,8 @@ struct State {
     uint8_t nil[16] = {};
     bool joinReady = false;
     evr_invite::Result last;
-    std::string lastRegion, lastExpires, lastGuild;
+    Click lastCreate;  // for REGENERATE
+    std::string lastGuild;
     std::function<std::string()> baseSource;  // features/social ServiceBase (lane B14), when kAddressFile is absent
     std::function<std::string(const std::string&)> codeForLabel;  // features/regions CodeForLabel (0.10.4)
     std::function<std::string()> chosenGuild;                     // features/regions ChosenGuild (0.10.4)
@@ -133,25 +136,28 @@ void ShowCreated(const evr_invite::Result& r) {
 
 // 0.10.4 (invite_pc.cpp RegionCode/Create): a label the regions feature wrote is its code; else the invite/regions
 // match as before, now for the picked guild; the create goes to that guild (group_id, "" = main).
-void Create(std::string region, std::string expires, std::string guild) {
+void Create(Click want, std::string guild) {
+    const std::string& region = want.region;
     std::function<std::string(const std::string&)> ours;
     {
         std::lock_guard<std::mutex> lock(S().mutex);
-        S().lastRegion = region;
-        S().lastExpires = expires;
+        S().lastCreate = want;
         S().lastGuild = guild;
         ours = S().codeForLabel;
     }
-    const long long seconds = ExpirySeconds(expires);
+    const std::optional<evr_invite::MatchType> type = evr_invite::ReadMatchType(want.gameType);
+    const long long seconds = ExpirySeconds(want.expires);
     std::string code = "default";
     const std::string known = (ours && RegionNeedsLookup(region)) ? ours(region) : std::string();
     if (!known.empty()) {
         code = known;
-    } else if (RegionNeedsLookup(region)) {
-        const Rpc rr = Call("invite/regions", RegionsBody(guild));
+    } else if (type && RegionNeedsLookup(region)) {
+        const Rpc rr = Call("invite/regions", RegionsBody(guild, type->experience));
         code = RegionCode(region, rr.ok, rr.body);
     }
-    const Rpc r = Call("invite/create", CreateBody(code, seconds, guild));
+    Rpc r;
+    if (type) r = Call("invite/create", evr_invite::CreateBody(*type, code, seconds, guild));
+    else r.error = evr_invite::kUnknownType;
     const evr_invite::Result out = ReadCreate(r.ok, r.body, r.error);
     Store(out);
     std::function<void()> created;
@@ -162,7 +168,9 @@ void Create(std::string region, std::string expires, std::string guild) {
     ShowCreated(out);
     S().repostFrames = kAfterCreate;
     if (created) created();  // 0.10.6: the share page opens for a refused create too
-    log::Log("invite create guild=%s region=%s (%s) expires_s=%lld -> %s code_len=%zu lobby_len=%zu status=%ld",
+    log::Log("invite create type=%s%s%s%s%s guild=%s region=%s (%s) expires_s=%lld -> %s code_len=%zu lobby_len=%zu status=%ld",
+             type ? type->experience.c_str() : "unreadable", type && !type->map.empty() ? "/" : "",
+             type ? type->map.c_str() : "", type && !type->ai.empty() ? "/ai-" : "", type ? type->ai.c_str() : "",
              guild.empty() ? "main" : "picked", code.c_str(), known.empty() ? "matched" : "regions feature", seconds,
              out.ok ? "ok" : out.error.c_str(), out.code.size(), out.matchId.size(), r.status);
 }
@@ -178,18 +186,18 @@ std::string PickedGuild() {
 
 void Regenerate() {
     const evr_invite::Result last = evr_invite::Last();
-    std::string region, expires, guild;
+    Click want;
+    std::string guild;
     {
         std::lock_guard<std::mutex> lock(S().mutex);
-        region = S().lastRegion;
-        expires = S().lastExpires;
+        want = S().lastCreate;
         guild = S().lastGuild;
     }
     if (last.kind == evr_invite::Kind::Create && last.ok) {
         const Rpc r = Call("invite/revoke", nlohmann::json{{"code", last.code}}.dump());
         log::Log("invite revoke code_len=%zu -> %s status=%ld", last.code.size(), r.ok ? "ok" : r.error.c_str(), r.status);
     }
-    Create(region, expires, guild);
+    Create(want, guild);
 }
 
 void Resolve(std::string code) {
@@ -197,8 +205,8 @@ void Resolve(std::string code) {
     const evr_invite::Result out = ReadResolve(code, r.ok, r.body, r.error);
     Store(out);
     if (out.ok) QueueJoin(out.matchId);
-    log::Log("invite join code_len=%zu -> %s lobby_len=%zu status=%ld", code.size(), out.ok ? "ok" : out.error.c_str(),
-             out.matchId.size(), r.status);
+    log::Log("invite join code_len=%zu -> %s mode=%s level=%s lobby_len=%zu status=%ld", code.size(),
+             out.ok ? "ok" : out.error.c_str(), out.mode.c_str(), out.level.c_str(), out.matchId.size(), r.status);
 }
 
 template <class F, class... A>
@@ -345,7 +353,7 @@ void OnMetricLog(uint64_t line, uint64_t length) {
     log::Log("invite wizard click %s", ClickName(c.kind));
     switch (c.kind) {
         case Click::kCreate:
-            Spawn(Create, c.region, c.expires, PickedGuild());
+            Spawn(Create, c, PickedGuild());
             break;
         case Click::kJoinCreated: {
             const evr_invite::Result last = evr_invite::Last();

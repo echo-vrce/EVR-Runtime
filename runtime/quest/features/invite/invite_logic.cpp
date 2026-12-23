@@ -41,6 +41,7 @@ Click ParseClick(const std::string& line) {
     const std::string panel = Text(doc, "panel_name"), event = Text(doc, "event_name");
     if (panel == "create_game_review_settings" && event == "create_invite") {
         c.kind = Click::kCreate;
+        c.gameType = Text(doc, "game_type");
         c.region = Text(doc, "Server_region");
         c.expires = Text(doc, "Expires_after");
     } else if (panel == "create_game_summary" && event == "join") {
@@ -102,16 +103,10 @@ bool RegionNeedsLookup(const std::string& label) {
     return !(want.empty() || want == "default" || want == "auto" || want == "notset");
 }
 
-std::string RegionsBody(const std::string& guild) {
-    nlohmann::json ask{{"experience", "social"}};
+std::string RegionsBody(const std::string& guild, const std::string& experience) {
+    nlohmann::json ask{{"experience", experience}};
     if (!guild.empty()) ask["group_id"] = guild;
     return ask.dump();
-}
-
-std::string CreateBody(const std::string& code, long long seconds, const std::string& guild) {
-    nlohmann::json req{{"experience", "social"}, {"region", code}, {"expires_s", seconds}};
-    if (!guild.empty()) req["group_id"] = guild;
-    return req.dump();
 }
 
 std::string RegionCode(const std::string& label, bool regionsOk, const std::string& regionsBody) {

@@ -61,6 +61,7 @@ add_executable(evr_tests
   tests/menu/test_config_switch.cpp src/menu/config_switch.cpp
   tests/menu/test_evr_settings.cpp
   tests/menu/test_multiplayer.cpp
+  tests/menu/test_match_type.cpp
   tests/social/test_roster_cell.cpp
   tests/social/test_recents.cpp
   tests/friends/test_friends_layout.cpp

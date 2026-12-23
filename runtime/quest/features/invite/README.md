@@ -40,8 +40,11 @@ Quest numbers MEASURED on libr15 md5 2b58d424... (`nm -D -S`, `objdump -d` range
 Requests (PC :295-389 through `evr_social::CallRpc`; Quest `invite_logic.cpp CallRpc`): all `POST
 <address>/v2/rpc/<id>?unwrap`, `Authorization: Bearer <token>`, JSON body, 64 KiB reply cap, through `evr::Http`
 (runtime/quest/platform: the same-origin token rule on redirects, platform/CONTRACT.md):
-- `invite/regions` `{"experience":"social"}`, only when the wizard's region label is not default/auto/empty.
-- `invite/create` `{"experience":"social","region":<code>,"expires_s":<n>}`; reply `code`, `match_id`, `expires_at`.
+- `invite/regions` `{"experience":<chosen>}`, only when the wizard's region label is not default/auto/empty.
+- `invite/create` `{"experience":"social"|"arena"|"combat","region":<code>,"expires_s":<n>}`, with `"map":<level name>` for
+  a chosen combat map and `"ai":<difficulty>` for AI TEAMMATES; reply `code`, `match_id`, `expires_at`. The choice is the
+  click's `game_type` text, read by `runtime/src/menu/match_type.h` (shared with PC); a text it cannot read creates
+  nothing and shows an error, never a lobby. An Atlas without `ai` ignores it: a private arena without bots.
 - `invite/revoke` `{"code":<code>}` (REGENERATE), then a new create with the last settings.
 - `invite/resolve` `{"code":<typed code>}`; reply `match_id`, `mode`, `level`; a match id queues a join.
 Address: the file `evr-invite-service` (no address is compiled in). Token: `SetTokenSource` (who provides the player's

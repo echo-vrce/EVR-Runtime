@@ -155,7 +155,11 @@ void Click(const std::string& line) { iv::OnMetricLog(reinterpret_cast<std::uint
 
 const std::string kCreate =
     R"({"panel_type":"deep_linking","panel_name":"create_game_review_settings","event_name":"create_invite",)"
-    R"("event_detail":{"Server_region":"US WEST","Expires_after":"3 HOURS"}})";
+    R"("event_detail":{"game_type":"Lobby","Password":"","Server_region":"US WEST","Expires_after":"3 HOURS"}})";
+std::string CreateLine(const std::string& gameType) {
+    std::string line = kCreate;
+    return line.replace(line.find("Lobby"), 5, gameType);
+}
 const std::string kJoin =
     R"({"panel_type":"deep_linking","panel_name":"join_via_code","event_name":"join","join_code":"Q7X2"})";
 
@@ -214,6 +218,65 @@ TEST(InviteStandIn, CreateSendsRegionsThenCreate) {
     EXPECT_EQ(r.code, "Q7X2");
 }
 
+// Every match type of the wizard: Atlas is asked for that match, and JOIN goes into the match Atlas made.
+TEST(InviteStandIn, EveryMatchTypeIsCreatedAsChosenAndJoined) {
+    const struct { const char *text, *experience, *map, *ai; } kAll[] = {
+        {"Lobby", "social", "", ""},
+        {"Arena / Standard", "arena", "", ""},
+        {"Arena / AI Teammates / BEGINNER", "arena", "", "beginner"},
+        {"Arena / AI Teammates / INTERMEDIATE", "arena", "", "intermediate"},
+        {"Arena / AI Teammates / ADVANCED", "arena", "", "advanced"},
+        {"Arena / AI Teammates / EXPERT", "arena", "", "expert"},
+        {"Arena / AI Teammates / MASTER", "arena", "", "master"},
+        {"Combat / Random", "combat", "", ""},
+        {"Combat / Capture Point / Dyson", "combat", "mpl_combat_dyson", ""},
+        {"Combat / Capture Point / Combustion", "combat", "mpl_combat_combustion", ""},
+        {"Combat / Payload / Fission", "combat", "mpl_combat_fission", ""},
+        {"Combat / Payload / Surge", "combat", "mpl_combat_gauss", ""},
+    };
+    for (const auto& c : kAll) {
+        Click(CreateLine(c.text));
+        iv::WaitIdleForTest();
+        const std::vector<Seen> s = Server().Take();
+        ASSERT_EQ(s.size(), 2u) << c.text;
+        const auto field = [&](const char* key, const std::string& value) {
+            const std::string want = "\"" + std::string(key) + "\":\"" + value + "\"";
+            if (value.empty()) EXPECT_EQ(s[1].body.find("\"" + std::string(key) + "\""), std::string::npos) << s[1].body;
+            else EXPECT_NE(s[1].body.find(want), std::string::npos) << c.text << " sent " << s[1].body;
+        };
+        field("experience", c.experience);
+        field("map", c.map);
+        field("ai", c.ai);
+        const int before = g_begins;
+        Click(R"({"panel_type":"deep_linking","panel_name":"create_game_summary","event_name":"join","event_detail":{}})");
+        iv::OnFrame(g_game.data());
+        EXPECT_EQ(g_begins, before + 1) << c.text;
+        const std::uint8_t id[4] = {0x64, 0x48, 0xfc, 0xe4};  // e4fc4864-..., the created match
+        EXPECT_EQ(std::memcmp(g_consumed, id, 4), 0) << c.text;
+    }
+}
+
+TEST(InviteStandIn, RegenerateMakesTheSameMatchAgain) {
+    Click(CreateLine("Combat / Payload / Surge"));
+    iv::WaitIdleForTest();
+    Server().Take();
+    Click(R"({"panel_type":"deep_linking","panel_name":"current_code","event_name":"regenerate_code"})");
+    iv::WaitIdleForTest();
+    const std::vector<Seen> s = Server().Take();
+    ASSERT_EQ(s.size(), 3u);  // revoke, regions, create
+    EXPECT_NE(s[2].body.find(R"("map":"mpl_combat_gauss")"), std::string::npos) << s[2].body;
+}
+
+TEST(InviteStandIn, AnUnreadableTypeMakesNoLobby) {
+    Click(CreateLine("Something new"));
+    iv::WaitIdleForTest();
+    EXPECT_EQ(Server().Take().size(), 0u);
+    EXPECT_EQ(evr_invite::Last().error, "unknown match type");
+    Click(kCreate);  // the tests below read the lobby's code
+    iv::WaitIdleForTest();
+    EXPECT_EQ(Server().Take().size(), 2u);
+}
+
 TEST(InviteStandIn, TheSummaryPageShowsTheCode) {  // after a create: "<notset>" in the code's item becomes the code
     const auto last = evr_invite::Last();
     ASSERT_TRUE(last.ok);
@@ -225,6 +288,7 @@ TEST(InviteStandIn, TheSummaryPageShowsTheCode) {  // after a create: "<notset>"
 }
 
 TEST(InviteStandIn, JoinCodeResolvesStagesAndBegins) {
+    const int begun = g_begins;
     Click(kJoin);
     iv::WaitIdleForTest();
     const std::vector<Seen> s = Server().Take();
@@ -232,33 +296,35 @@ TEST(InviteStandIn, JoinCodeResolvesStagesAndBegins) {
     EXPECT_EQ(s[0].path, "/v2/rpc/invite/resolve?unwrap");
     EXPECT_EQ(s[0].body, R"({"code":"Q7X2"})");
     iv::OnFrame(g_game.data());
-    EXPECT_EQ(g_begins.load(), 1);
+    EXPECT_EQ(g_begins.load(), begun + 1);
     const std::uint8_t want[16] = {0x44, 0x33, 0x22, 0x11, 0x66, 0x55, 0x88, 0x77,
                                    0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00};
     EXPECT_EQ(std::memcmp(g_consumed, want, 16), 0);
     EXPECT_EQ(g_game[iv::route::kTeam], 0xFF);
     iv::OnFrame(g_game.data());  // nothing queued: no second begin
-    EXPECT_EQ(g_begins.load(), 1);
+    EXPECT_EQ(g_begins.load(), begun + 1);
 }
 
 TEST(InviteStandIn, JoinRefusedWhileAnotherRouteIsPending) {
+    const int begun = g_begins;
     g_game[iv::route::kGroupId] = 1;
     Click(kJoin);
     iv::WaitIdleForTest();
     EXPECT_EQ(Server().Take().size(), 1u);  // resolved, so a join is queued
     iv::OnFrame(g_game.data());
-    EXPECT_EQ(g_begins.load(), 1);  // refused: the lobby-group route is pending
+    EXPECT_EQ(g_begins.load(), begun);  // refused: the lobby-group route is pending
     EXPECT_EQ(g_game[iv::route::kLobbyId], 0);
     g_game[iv::route::kGroupId] = 0;
 }
 
 TEST(InviteStandIn, JoinWithoutTheGameFunctionStartsNothing) {
+    const int begun = g_begins;
     iv::InstallAt(iv::Targets{}, true, Server().Base(), RealHttp);
     Click(kJoin);
     iv::WaitIdleForTest();
     Server().Take();
     iv::OnFrame(g_game.data());
-    EXPECT_EQ(g_begins.load(), 1);
+    EXPECT_EQ(g_begins.load(), begun);
 }
 
 #include <fstream>
