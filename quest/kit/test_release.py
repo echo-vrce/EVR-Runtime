@@ -117,6 +117,7 @@ released("the manifest has another number", False, "the manifest says 9.8.6", ve
 released("the manifest is for another channel", False, "not beta", channel="stable")
 released("the kit has another number", False, "the kit says 9.8.6", patch("version", "9.8.6"))
 released("the kit is for another channel", False, "the kit is for stable", patch("channel", "stable"))
+released("the kit has no licence", False, "the kit has no LICENSES/EVR-Runtime.txt", lambda up: kit(up, lambda m: m.pop("LICENSES/EVR-Runtime.txt")))
 released("no changelog", False, "no changelog", notes=())
 released("no kit", False, "nobody could install", lambda up: (up / KIT).unlink())
 released("the kit's checksum is another file's", False, "sha256 does not fit", lambda up: (up / (KIT + ".sha256")).write_text("0 x"))

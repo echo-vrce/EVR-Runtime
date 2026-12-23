@@ -75,6 +75,8 @@ def main():
     patch = json.loads(z.read("patch.json"))
     check(patch["version"] == a.version, f"the kit says {patch['version']}, not {a.version}")
     check(patch["channel"] == a.channel, f"the kit is for {patch['channel']}, not {a.channel}")
+    for n in ("LICENSES/EVR-Runtime.txt", "LICENSES/EVR-Runtime-NOTICE.txt"):
+        check(n in z.namelist(), f"the kit has no {n}")
     lib = "lib/arm64-v8a/"
     loader(z.read(lib + "libevr_loader.so"), "the kit's loader")
     for name, path in (("libevr_loader.so", "libevr_loader.so"), ("libevr_runtime.so", "evr-runtime.so")):

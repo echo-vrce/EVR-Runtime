@@ -231,6 +231,10 @@ jobs:
           cp pc/hid.dll pkg/
           cp -r rel/pc/. "pkg/plugins/versions/$ver/"
           cp upload/manifest.signed.json "pkg/plugins/versions/$ver/"
+          # The licence, inside the release folder: the launcher copies that folder whole and nothing from the zip's root.
+          mkdir -p "pkg/plugins/versions/$ver/LICENSES"
+          cp LICENSE "pkg/plugins/versions/$ver/LICENSES/EVR-Runtime.txt"
+          cp NOTICE "pkg/plugins/versions/$ver/LICENSES/EVR-Runtime-NOTICE.txt"
           printf '{"installed":"%s","skipped":null,"pending":null,"last_good":null,"boot_fails":0,"bad":[],"ok":[]}\n' "$ver" \
             > pkg/plugins/state.json
           (cd pkg && 7z a -tzip -mx=7 ../upload/evr-runtime-pc.zip . >/dev/null)

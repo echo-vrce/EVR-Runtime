@@ -56,6 +56,8 @@ def main():
     members["patch.json"] = json.dumps(patch, indent=1).encode() + b"\n"
     licences = HERE / "../vrapi/shim/LICENSE"
     members["LICENSES/EchoFrame.txt"] = licences.read_bytes()
+    members["LICENSES/EVR-Runtime.txt"] = (HERE / "../../LICENSE").read_bytes()
+    members["LICENSES/EVR-Runtime-NOTICE.txt"] = (HERE / "../../NOTICE").read_bytes()
     out = pathlib.Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out / NAME, "w", zipfile.ZIP_DEFLATED) as z:

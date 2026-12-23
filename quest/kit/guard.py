@@ -9,7 +9,7 @@ LIBS = {"evr-runtime.so", "libevr_loader.so"}
 NEWS, NEWS_SIZE = "news/ui_mnu_news_latest.astc", 699104
 KIT = {"lib/arm64-v8a/" + n for n in ("libevr_loader.so", "libevr_runtime.so", "libvrapi.so", "libevr_vrapi.so",
                                       "libopenxr_loader.so", "libovrplatformloader.so")}
-KIT_TEXT = {"patch.json", "LICENSES/EchoFrame.txt"}
+KIT_TEXT = {"patch.json", "LICENSES/EchoFrame.txt", "LICENSES/EVR-Runtime.txt", "LICENSES/EVR-Runtime-NOTICE.txt"}
 # What only our own build of a library carries: Meta's or the game's library under the same name has none of it.
 MARK = {"evr-runtime.so": b"[EVR", "libevr_runtime.so": b"[EVR", "libevr_loader.so": b"EvrLoaderEnter", "libvrapi.so": b"libevr_loader.so",
         "libevr_vrapi.so": b"[EVR.VRAPI]", "libovrplatformloader.so": b"[EVR.OVR]", "libopenxr_loader.so": b"org.khronos.openxr"}
