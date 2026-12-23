@@ -200,7 +200,9 @@ PackCounts ServePacks(const std::vector<Pack>& packs, const std::string& root, b
         g_items.insert(g_items.begin(), std::make_move_iterator(release.begin()), std::make_move_iterator(release.end()));
     }
     n.fixes = g_fixes.size();
-    if (n.items + n.chassis + n.fixes > 0) Register(evr_cdn::kRewardItemType, evr_cdn::kRewardItemName, &PatchItemList, nullptr, "cdn items");
+    if (n.items + n.chassis + n.fixes > 0)
+        for (const std::uint64_t list : {evr_cdn::kRewardItemName, evr_cdn::kRewardItemNameLowspec})
+            Register(evr_cdn::kRewardItemType, list, &PatchItemList, nullptr, "cdn items");
     if (!sources.empty()) cosmetics::SetSourceLines(std::move(sources));
     return n;
 }

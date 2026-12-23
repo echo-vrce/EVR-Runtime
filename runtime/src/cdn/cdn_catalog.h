@@ -44,11 +44,15 @@ namespace evr_cdn {
 inline constexpr std::uint64_t kRewardItemClass = 0x6183F3221C4905AEULL;  // CR15NetRewardItemCR
 inline constexpr std::uint64_t kRewardItemType = 0x32F30FE361939DEEULL;   // Make(class, "Win10")
 inline constexpr std::uint64_t kRewardItemName = 0x43934C379CF1E366ULL;
+// A Quest has the same list under a second name and a Quest 3 reads that one (seen 2026-12-23): change both.
+inline constexpr std::uint64_t kRewardItemNameLowspec = 0xBB75979F708E523BULL;
 inline constexpr std::uint64_t kCosmeticItemType = evr::Symbol64("evr_cdn_cosmetic");  // index entries holding a spec
 inline constexpr std::uint64_t kStockFixType = evr::Symbol64("evr_cdn_stock_fix");  // index entries holding a rename
 inline constexpr const char* kStockFixKind = "stock_fix";
 inline constexpr std::uint64_t kLobbyPoster = evr::Symbol64("evr_lobby_poster");
 static_assert(kRewardItemType == evr::Symbol64("Win10", kRewardItemClass), "the list's on-disk type");
+static_assert(kRewardItemName == evr::Symbol64("r14_glb_global_root") &&
+              kRewardItemNameLowspec == evr::Symbol64("r14_glb_global_root_lowspec"));
 static_assert(kLobbyPoster == 0x85C8A8EC5D6C774AULL, "Atlas names this texture");
 
 inline constexpr std::size_t kEntryBytes = 664;

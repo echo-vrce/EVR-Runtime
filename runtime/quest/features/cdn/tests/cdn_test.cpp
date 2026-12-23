@@ -4,6 +4,7 @@
 //            [<real files> [<small disk>]]
 // <real files>: base_48037dc70b0ecab2, addon_48037dc70b0ecab2, quest_items.bin (game data, never in git); <small disk>:
 // a mounted file system of a few MB. Exit code: the number of failed checks.
+#include <algorithm>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -685,6 +686,10 @@ void Textures(const char* real) {
     EXPECT(n.textures == 4 && n.items == 1 && n.fixes == 1 && n.christmas == 1);
     EXPECT(last(payload, poster) == std::string(4096, 'P') && last(payload, 0xabcde) == std::string(2048, 'p'));
     EXPECT(g_sources.size() == 1 && g_sources.begin()->second == "Test Item");
+    for (const std::uint64_t list : {evr_cdn::kRewardItemName, evr_cdn::kRewardItemNameLowspec})
+        EXPECT(std::count_if(g_registered.begin(), g_registered.end(), [&](const Registered& r) {
+                   return r.type == evr_cdn::kRewardItemType && r.name == list;
+               }) == 1);  // which of the two a headset reads depends on its spec
     if (real != nullptr) {
         const std::string list = Text(std::string(real) + "/quest_items.bin");
         std::string out;
