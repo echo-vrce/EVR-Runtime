@@ -45,6 +45,14 @@ of what Echo draws for nothing.
 6. **The ordinary lobby** has combat's hologram too. `afk/evr_sight_plain_movers.bin` and `_plain_blocks.bin` in the combat pack hold it
    alone, cast against that lobby's walls. They count while the lobby is not the Christmas one and the hologram stands in its place.
 
+7. **The Christmas lobby from combat's rooms.** Those rooms (x 14 to 87) are a level of their own, in the combat pack, so the tables were
+   cast without their walls: from inside, 97 % of all directions met no wall, and nearly everything counted as seen. By the
+   tables, looking from (36, 2, -20) at the window to the main lobby: 534 of 741 pieces, all of the light string, all 38 bulbs behind
+   the spawn, about 340 draws and 1,040,000 triangles, of which 182 pieces, 4 lights, no bulb, about 160 draws and 400,000 triangles
+   are in the line of sight. The Christmas pack has a second set, `evr_sight_combat*.bin`, cast with those walls and with the wall
+   between open. `features/cdn` puts it in place of the first when all of the combat pack is in use, not when it is there for the snow
+   only (log: `the Christmas lobby as seen with combat's rooms: 3 of 3 tables`). **Not measured on a headset yet.**
+
 Not a cause: solid models are not drawn twice on Quest. 0.11.7 and 0.11.8 had a part that made each draw write its own depth so that the
 depth draw before it could go. It never changed a draw: Echo's Quest device makes only `CGRenderPassMainAndroid`, and
 `CGRenderPassPrepass`, for which `RenderCommon` still collects depth draws, is made nowhere. `EnablePrepass` being 1 says nothing.

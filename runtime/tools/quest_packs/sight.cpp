@@ -46,11 +46,49 @@ static void Build(int node, int b, int e) {
             for (int k = 0; k < 3; ++k) lo.a[k] = std::min(lo[k], p[k]), hi.a[k] = std::max(hi[k], p[k]);
     g_nodes[node] = {lo, hi, b, e - b};
     if (e - b <= 4) return;
-    const V d = hi - lo;
-    const int k = int(std::max_element(d.a, d.a + 3) - d.a), m = (b + e) / 2;
-    std::nth_element(g_tris.begin() + b, g_tris.begin() + m, g_tris.begin() + e, [k](const Triangle& p, const Triangle& q) {
-        return 3 * p.a[k] + p.e1[k] + p.e2[k] < 3 * q.a[k] + q.e1[k] + q.e2[k];
-    });
+    // Cut where the two halves have the least surface for their number of triangles; in the middle if no cut is found.
+    constexpr int kBins = 32;
+    const auto middle = [](const Triangle& t, int k) { return t.a[k] + (t.e1[k] + t.e2[k]) / 3; };
+    const auto surface = [](V l, V h) {
+        const V d = h - l;
+        return d[0] * d[1] + d[1] * d[2] + d[2] * d[0];
+    };
+    float best = 1e30f, from = 0, step = 0;
+    int axis = 0, cut = -1;
+    for (int k = 0; k < 3; ++k) {
+        float l = 1e9f, h = -1e9f;
+        for (int i = b; i < e; ++i) l = std::min(l, middle(g_tris[i], k)), h = std::max(h, middle(g_tris[i], k));
+        if (!(h - l > 1e-4f)) continue;
+        const float s = (h - l) / kBins * 1.0001f;
+        V bl[kBins], bh[kBins];
+        int count[kBins] = {0};
+        for (int j = 0; j < kBins; ++j) bl[j] = {{1e9f, 1e9f, 1e9f}}, bh[j] = {{-1e9f, -1e9f, -1e9f}};
+        for (int i = b; i < e; ++i) {
+            const Triangle& t = g_tris[i];
+            const int j = std::clamp(int((middle(t, k) - l) / s), 0, kBins - 1);
+            ++count[j];
+            for (V p : {t.a, t.a + t.e1, t.a + t.e2})
+                for (int x = 0; x < 3; ++x) bl[j].a[x] = std::min(bl[j][x], p[x]), bh[j].a[x] = std::max(bh[j][x], p[x]);
+        }
+        float right[kBins] = {0};
+        V rl{{1e9f, 1e9f, 1e9f}}, rh{{-1e9f, -1e9f, -1e9f}}, ll = rl, lh = rh;
+        for (int j = kBins - 1, n = 0; j > 0; --j) {
+            for (int x = 0; x < 3; ++x) rl.a[x] = std::min(rl[x], bl[j][x]), rh.a[x] = std::max(rh[x], bh[j][x]);
+            n += count[j], right[j] = n != 0 ? surface(rl, rh) * float(n) : 1e30f;
+        }
+        for (int j = 0, n = 0; j + 1 < kBins; ++j) {
+            for (int x = 0; x < 3; ++x) ll.a[x] = std::min(ll[x], bl[j][x]), lh.a[x] = std::max(lh[x], bh[j][x]);
+            n += count[j];
+            const float cost = n != 0 ? surface(ll, lh) * float(n) + right[j + 1] : 1e30f;
+            if (cost < best) best = cost, axis = k, cut = j, from = l, step = s;
+        }
+    }
+    int m = b;
+    if (cut >= 0)
+        m = int(std::partition(g_tris.begin() + b, g_tris.begin() + e,
+                               [&](const Triangle& t) { return std::clamp(int((middle(t, axis) - from) / step), 0, kBins - 1) <= cut; }) -
+                g_tris.begin());
+    if (m == b || m == e) m = (b + e) / 2;
     const int child = int(g_nodes.size());
     g_nodes.resize(child + 2);
     g_nodes[node].first = child, g_nodes[node].count = 0;
@@ -75,7 +113,7 @@ static bool Stops(const Triangle& t, V o, V d, float far) {
 /// `last`: the triangle that stopped the ray to this point before; tried first.
 static bool Blocked(V o, V d, float far, int* last) {
     if (Stops(g_tris[*last], o, d, far)) return true;
-    int stack[96] = {0}, n = 1;
+    int stack[256] = {0}, n = 1;
     while (n != 0) {
         const Node& node = g_nodes[stack[--n]];
         float t0 = 0, t1 = far;
@@ -126,7 +164,7 @@ static bool Outside(V eye) {
         const V d{{r * std::cos(a) + 1e-6f, y, r * std::sin(a) + 1e-6f}};
         float far = 1e6f;
         bool isBack = false;
-        int stack[96] = {0}, n = 1;
+        int stack[256] = {0}, n = 1;
         while (n != 0) {
             const Node& node = g_nodes[stack[--n]];
             float t0 = 0, t1 = far;

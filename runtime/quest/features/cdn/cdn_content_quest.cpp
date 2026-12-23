@@ -257,6 +257,17 @@ bool AddChristmas(const Pack& p, const evr_cdn::Content& c, const std::set<std::
     return true;
 }
 
+/// Which of the Christmas lobby's pieces can be seen from where (features/fullview) depends on combat's rooms, whose walls are
+/// there only with all of combat's content. Its tables for that take the place of the others, each by itself.
+void UseCombatSight(std::map<std::string, std::string>* side) {
+    int n = 0;
+    for (const char* rest : {".bin", "_movers.bin", "_blocks.bin"}) {
+        const auto it = side->find(std::string("evr_sight_combat") + rest);
+        if (it != side->end()) (*side)[std::string("evr_sight") + rest] = it->second, ++n;
+    }
+    if (n != 0) Log(LogLevel::Info, "[EVR.CDN] the Christmas lobby as seen with combat's rooms: %d of 3 tables", n);
+}
+
 }  // namespace
 
 InUse BuildInUse(const std::vector<Pack>& packs, const std::string& dataDir, const std::string& servedDir, int month, int day,
@@ -301,6 +312,7 @@ InUse BuildInUse(const std::vector<Pack>& packs, const std::string& dataDir, con
             !ok ? "left off: " : p.effects ? "in use for the Christmas lobby's snow only (EchoCombat is removed)" : "in use",
             why.c_str());
     }
+    if (used.count("combat") != 0) UseCombatSight(&u.side);
     for (const auto& [hash, l] : base.sets()) {
         if (l.files.empty()) continue;
         evr_cdn::Bytes m;

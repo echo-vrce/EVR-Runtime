@@ -1,4 +1,5 @@
-"""sight.py: a cell's sight spreads to the cells around it, and an empty table is refused.  python runtime/tools/test_quest_sight.py"""
+"""sight.py: a cell's sight spreads to the cells around it, an empty table is refused, and what counts as a wall of combat's
+rooms.  python runtime/tools/test_quest_sight.py"""
 import struct
 import sys
 import tempfile
@@ -49,4 +50,41 @@ with tempfile.TemporaryDirectory() as tmp:
         pass
     else:
         raise AssertionError("an empty table was made")
+
+
+def model(first, far):
+    """A model of 3 meshes with a draw each (solid, not solid, another detail's), as combat_walls reads it. first: mesh, meshes"""
+    raw = bytearray(1000 + 152 * 3 + 112 * 3 + 24)
+    for i in range(3):
+        struct.pack_into("<2I", raw, 1000 + 152 * i + 52, i, 1)  # mesh i: draw i
+        struct.pack_into("<I", raw, 1456 + 112 * i + 40, 1 if i == 1 else 0)  # its material
+        struct.pack_into("<2I", raw, 1456 + 112 * i + 76, 3, 3)  # the second of its two triangles
+    struct.pack_into("<2Q", raw, 1792, 70, 71)
+    rows = [struct.pack("<2I4f", *first, 0, 0, 10, 10), struct.pack("<2I4f", 2, 1, 10, 10, far, far)]
+    struct.pack_into("<Q", raw, 0x2B8, 48)
+    return bytes(raw) + b"".join(rows) + bytes(8)
+
+
+corner = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], float)
+stands = {1: (100, 1), 2: (100, 2 * F.HIDDEN), 3: (300, 0.5), 4: (300, 0.2), 5: (99, 1)}  # piece: how far its model is drawn, its size
+at = {e: (0, 0, 0, 1, 10 * e, 0, 0, size, size, size) for e, (_, size) in stands.items()}
+fakes = {"placed_models": lambda raw: {e: e for e in stands}, "Actors": lambda raw: types.SimpleNamespace(get=at.get),
+         "_tables": lambda raw: [(1000, 3, 456), (1456, 3, 336), None, None, None, (1700, 0, 92)],
+         "model_meshes": lambda raw: [0, 1, 2],
+         "triangles": lambda gpu, i: np.array([corner + 1000, corner + [0, 0, i]])}
+kept = {n: getattr(F, n) for n in fakes}
+was = sight.blocks.solid
+try:
+    for n, f in fakes.items():
+        setattr(F, n, f)
+    sight.blocks.solid = lambda read: lambda m: m == 70
+    room = struct.pack("<4I", 0, 0, 1, 0)[:12] + np.arange(10, dtype="<f4").tobytes()
+    walls, look = sight.combat_walls(lambda k: model((0, 2), stands[k[1]][0]) if k[0] == F.MODEL else room if k[0] == sight.CELLS[0] else b"")
+finally:
+    sight.blocks.solid = was
+    for n, f in kept.items():
+        setattr(F, n, f)
+assert (look == np.arange(10)).all()
+assert len(walls) == 2, len(walls)  # not the hidden piece, nor the two that end within the lobby
+assert (walls[0] == corner + [10, 0, 0]).all() and (walls[1] == corner / 2 + [30, 0, 0]).all()  # one solid triangle, the nearest detail, in place
 print("ok")

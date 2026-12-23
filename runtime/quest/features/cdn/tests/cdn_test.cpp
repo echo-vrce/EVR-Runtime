@@ -466,14 +466,18 @@ void Content(const std::string& libs) {
     EXPECT(read(fp::kAndroid.payload_type, 0xabcde).size() > 1000);
     EXPECT(u.data.count("manifests/f1125a8b2192945f") == 1);  // content-other's own set, as it is
     EXPECT(u.side.count("season.xmas") == 0 && u.side.count("xmasfx.on") == 1);  // never the marker, only its effects
-    EXPECT(u.side.size() == 5 && Text(u.side["decals.bin"]) == "decals of xmas");
+    EXPECT(u.side.size() == 7 && Text(u.side["decals.bin"]) == "decals of xmas");
+    EXPECT(Text(u.side["evr_sight.bin"]) == "seen with combat" && u.side.count("evr_sight_movers.bin") == 0);
     EXPECT(HashFile(data + "/" + stock) == before);
 
     std::vector<Pack> one;
     for (const Pack& p : packs)
         if (p.content == "xmas") one.push_back(p);
     u = BuildInUse(one, data, served, 1, 1);  // xmas alone
-    EXPECT(read(3, 1) == "absent" && read(3, 2) == "xmas new");
+    EXPECT(read(3, 1) == "absent" && read(3, 2) == "xmas new" && Text(u.side["evr_sight.bin"]) == "seen");
+    std::vector<Pack> snow = packs;  // combat is removed, its pack is there for the snow: its rooms are not
+    for (Pack& p : snow) p.effects = p.content == "combat";
+    EXPECT(Text(BuildInUse(snow, data, served, 12, 24).side["evr_sight.bin"]) == "seen");
     InUse none = BuildInUse(one, g_dir + "/nowhere", served, 1, 1);  // no installed set
     EXPECT(none.packs.empty() && none.data.empty() && none.side.empty());
     ::truncate((one[0].dir + "/data/rad15/android/packages/48037dc70b0ecab2_1").c_str(), 3);
