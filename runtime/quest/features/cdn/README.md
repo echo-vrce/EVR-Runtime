@@ -8,7 +8,7 @@ The Quest twin of `runtime/src/cdn/`, with the PC's own code for the manifest, t
 | `cdn_store_quest` | reads the manifest once per start, downloads (at most 6 MB/s, resumable), checks sha256, unpacks; `cdn.json` |
 | `cdn_content_quest` | merges the content packs into one manifest over the installed one; scripts and side files |
 | `cdn_redirect` | swaps the import slots for `open`, `fopen`, `stat`, `access`, so the game opens the merged files. No instruction is patched |
-| `cdn_packs_quest` | poster and cosmetic textures, new items, item fixes, through `features/resources` |
+| `cdn_packs_quest` | poster and cosmetic textures, new items, item fixes, through `features/resources`; Delta-13, Jack and their boosters (`src/cosmetics/cosmetics_items.h`) when a cosmetics pack in use has their models |
 | `cdn_terminal_quest` | download progress on the lobby's terminals |
 | `cdn_install` | the order, the switch, the way out |
 

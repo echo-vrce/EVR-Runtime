@@ -45,9 +45,9 @@ Registers: READ from each entry's disassembly (`objdump`, `P1/dis.py`, which als
 | card colour send, script +0x32a0 | hooked: grey 0.855 text -> pink | same script, `SETCOLORUINODE::Execute(EXECUTION_THREAD&)` @ 0x43be4 (452) | x0 node, x1 thread (by the mangled name) | candidate: settled by `card SetColorNode #1` appearing when an item panel opens |
 | card default node +0x10ec0 | prologue check only | NOT FOUND: no 0.855 literal in the Quest script (searched every aligned word for 0x3f5ad000-0x3f5ae000: 0 hits, MEASURED) | - | not found |
 
-Release chassis records (PC: `RegisterResourceTransform` on the item list, `AppendChassis`): no game function; NOT
-ported (no Quest resource transform yet). The pure part (`ChassisItems`, `AppendCosmeticItems`) is platform-free and
-its PC test passes on arm64 (below).
+Release chassis records (PC: `AppendChassis`): added by `features/cdn/cdn_packs_quest.cpp` with `QuestChassisItems()`, only
+when the models are in the merged manifest. A Quest loads the light models (record +576 first person, +624 third
+person and booster; READ in `LoadAndApplyItem` 0x212f3c4). **Not seen on a headset yet.**
 
 ## The x8 result (read before touching RarityStr / AssignmentStr)
 On PC the label functions take `char out[64]` as an argument. On Quest they return a 64-byte fixed string by value,
@@ -127,6 +127,5 @@ lane P1's scripts; the card script's asset name `ui_cst_inf_item_panel` is from 
 - Stage B is written and compiled but never run: it waits for the headset lane's stage A lines to agree with the table.
 - Card text colour: ported 2026-12-21 behind `evr-on-scriptpatches`. The rarity getter is `expression_2eeb386c_condition` (+0x408b0), the
   grey default `execute_node_5b70d02f` (its 0.855 is a `mov`/`movk`, so the word search above missed it). Not seen in the game yet.
-- Release chassis records: needs a Quest resource transform (item-list rewrite) first.
 - Element types holding rgb at +0x78: types 1-3 kept from PC (INFERRED); Quest's SetColor has a 7-way switch that
   was not decoded case by case (only the +0x78/+0x7c/+0x80 store case was READ).

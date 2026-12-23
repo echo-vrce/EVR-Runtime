@@ -47,9 +47,10 @@ void InstallObservers(const std::string& root, void* libr15, std::uint64_t bias)
 /// Registers the textures and items of the posters and cosmetics packs with the resource registry
 /// (features/resources). "when": "christmas_lobby" entries win while the Christmas lobby is the one that was loaded.
 struct PackCounts {
-    std::size_t textures = 0, items = 0, fixes = 0, christmas = 0;
+    std::size_t textures = 0, items = 0, fixes = 0, christmas = 0, chassis = 0;
 };
-PackCounts ServePacks(const std::vector<Pack>& packs, const std::string& root);
+/// `chassis`: the release's chassis and boosters join the item list (InUse::chassis: their models are there to load).
+PackCounts ServePacks(const std::vector<Pack>& packs, const std::string& root, bool chassis = false);
 
 /// A poster pack in use brings evr_lobby_poster: the lobby's news board can show it (features/friends, DynLoadApply).
 bool HasLobbyPoster();

@@ -39,6 +39,7 @@ struct InUse {
     std::vector<UsedPack> packs;
     Christmas christmas;
     std::vector<std::uint64_t> names;         // new texture names the merged manifest lists
+    bool chassis = false;                     // the light Delta-13 and Jack models are in the merged manifest
     bool friends = false;                     // the FRIENDS panel's pictures are in the merged manifest
 };
 

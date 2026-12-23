@@ -1,6 +1,7 @@
 """Checks the built packs against the working add-on and against pack.json. Exit code 0 only when everything holds.
 
     python -I verify.py --work <work of prepare.py> --packs <folder with the zips> [--pc-scripts <win10/scripts folder>]
+                        [--only cosmetics.zip]
 
 1. every file in pack.json is there with that size and sha256, and nothing else is in the zip;
 2. each pack is merged over the stock manifest by the rules of runtime/src/combat/manifest_merge.h: combat alone, xmas alone,
@@ -8,7 +9,8 @@
 3. for each of the three, nothing a changed or new resource names is missing, neither a resource nor a script;
 4. the Christmas lobby holds together: xmas_check.py (no stock piece inside a Christmas one, nothing that vanishes, ...);
 5. the texture packs: every entry's hash, and its size is the size of the Quest's own texture; a texture the Quest does not
-   have comes with a record of its own that says that size.
+   have comes with a record of its own that says that size; an item's new name is for an item the Quest has;
+6. the light chassis and boosters in cosmetics.zip: chassis_check() below.
 The one departure from manifest_merge.h: the Quest's stock manifest has one end record and no zero record, so the merged
 one keeps the stock records in place and adds each package's records and end record behind them, as the add-on does.
 """
@@ -26,6 +28,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python -I leaves it out
+import build_chassis  # noqa: E402
 import slim  # noqa: E402
 import xmas_check  # noqa: E402
 from combat_sound import BANK, BANK_FILE  # noqa: E402
@@ -35,6 +38,8 @@ from xmas_fix import MESH_GPU, MODEL, MODEL_GPU  # noqa: E402
 from radstore import ANDROID, MAIN, XMAS, Store, build_manifest, pack_manifest, sha256_file, symbol  # noqa: E402
 
 DATA = "data/rad15/android"
+TEXTURE, TEXTURE_GPU = symbol("CGTextureResourceAndroid"), symbol("CGTextureResourceAndroidGPU")
+STOCK_FIX = symbol("evr_cdn_stock_fix")
 failures = []
 
 
@@ -42,6 +47,91 @@ def check(ok, text):
     print(("ok    " if ok else "FAIL  ") + text, flush=True)
     if not ok:
         failures.append(text)
+    return ok
+
+
+def item_symbols(stock):
+    """Every cosmetic item's symbol, from the game's own item list (runtime/src/cdn/cdn_catalog.h)"""
+    b = stock.read((symbol("CR15NetRewardItemCRAndroid"), 0x43934C379CF1E366))
+    n, = struct.unpack_from("<Q", b, 40)
+    return {struct.unpack_from("<Q", b, 56 + 664 * i)[0] for i in range(n)}
+
+
+def chassis_check(z, stock, tmp):
+    """The set build_chassis.py makes: whole, only new names, all it names is there, its meshes and records right and light"""
+    names = [n for n in z.namelist() if n.startswith("data/")]
+    where = f"{DATA}/{{}}/{build_chassis.SET_ID}"
+    if not check(names == [where.format("manifests"), where.format("packages") + "_0"], f"cosmetics.zip: one model set {names[2:] or ''}"):
+        return
+    shutil.rmtree(tmp / "cosmetics", ignore_errors=True)
+    z.extractall(tmp / "cosmetics", names)
+    st = Store.open(tmp / "cosmetics" / DATA, build_chassis.SET_ID)
+    check(not set(st.rows) & set(stock.rows), f"models: {len(st.rows)} resources, none of them the game's own")
+    there = {**stock.rows, **st.rows}
+    # what the game's own lists name without having it
+    gaps = {q for b in (build_chassis.S10, build_chassis.S11, build_chassis.FIRST, build_chassis.BOOSTER)
+            for q in build_chassis.archive_read(stock.read((ARCHIVE, b["model"])))[0] if q not in stock.rows}
+    gaps |= {(TEXTURE, struct.unpack_from("<Q", d, at)[0]) for b in (build_chassis.S10, build_chassis.S11, build_chassis.FIRST, build_chassis.BOOSTER)
+             for k in ("body", "glass", "hands") if k in b for d in (stock.read((build_chassis.A["CGMaterialResource"], b[k])),)
+             for at in build_chassis.material_slots(d).values()} - set(stock.rows)
+    missing, meshes, bad, most = set(), 0, [], 0
+    for (t, n) in st.rows:
+        d = st.read((t, n))
+        if t == ARCHIVE:
+            missing |= {q for q in build_chassis.archive_read(d)[0] if q not in there and q not in gaps}
+        elif t == build_chassis.A["CGMaterialResource"]:
+            missing |= {(TEXTURE, struct.unpack_from("<Q", d, at)[0]) for at in build_chassis.material_slots(d).values()} - set(there) - gaps
+        elif t == TEXTURE:
+            if (TEXTURE_GPU, n) not in st.rows or struct.unpack_from("<I", d, 244)[0] != st.rows[(TEXTURE_GPU, n)].size:
+                bad.append(f"{n:016x}: its record and its picture differ")
+        elif t == build_chassis.A["CGMeshListResource"]:
+            meshes += 1
+            m = build_chassis.MeshList(d, st.read((build_chassis.A["CGMeshListResource#GPU"], n)))
+            for i, s in enumerate(m.slots):
+                p, w = m.position(s), m.get(i, 6) if any(e[0] == 6 for e in s["decl"]) else None
+                most = max(most, len(s["tris"]))
+                if not len(s["tris"]) or s["tris"].max() >= len(p) or not (abs(p) < 3).all() or \
+                        (w is not None and (m.get(i, 5).max() >= 85 or not (abs(w.astype(int).sum(1) - 255) <= 4).all())):
+                    bad.append(f"{n:016x} slot {i}")
+    check(not missing, f"models: everything they name is there {[f'{t:016x} {n:016x}' for t, n in sorted(missing)[:4]] or ''}")
+    check(meshes == 6 and not bad and most <= 15000, f"models: {meshes} meshes, the largest part {most} triangles {bad or ''}")
+
+
+TEXTURE_PACKS = ("posters.zip", "posters-xmas.zip", "cosmetics.zip")
+
+
+def texture_packs(packs, stock, tmp, names):
+    gpu, record = symbol("CGTextureResourceAndroidGPU"), symbol("CGTextureResourceAndroid")
+    items = item_symbols(stock)
+    for f in names:
+        with zipfile.ZipFile(packs / f) as z:
+            j, bad = json.loads(z.read("evr_cdn.json")), []
+            own_size = {}  # {new texture: the picture's size its record gives}
+            for e in j["entries"]:
+                if int(e["type"], 16) == record and e["size"] == 248:
+                    own_size[int(e["name"], 16)] = struct.unpack_from("<I", z.read("files/" + e["sha256"]), 244)[0]
+            pictures = {int(e["name"], 16) for e in j["entries"] if int(e["type"], 16) == gpu}
+            named = 0
+            for e in j["entries"]:
+                d, k = z.read("files/" + e["sha256"]), (int(e["type"], 16), int(e["name"], 16))
+                known = stock.rows[k].size if k in stock.rows else None
+                if k[0] == STOCK_FIX:
+                    named += 1
+                    fix = json.loads(d) if hashlib.sha256(d).hexdigest() == e["sha256"] else None
+                    if fix is None or symbol(fix["internal_name"]) not in items or not 0 < len(fix["display_name"].encode()) < 64 \
+                            or e["platform"] != "quest":
+                        bad.append(e["id"])
+                    continue
+                fits = known is None and len(d) == 248 and k[1] in pictures if k[0] == record else \
+                    k[0] == gpu and len(d) == (own_size.get(k[1]) if known is None else known)
+                if hashlib.sha256(d).hexdigest() != e["sha256"] or len(d) != e["size"] or e["platform"] != "quest" or not fits:
+                    bad.append(e["id"])
+            files = {"files/" + e["sha256"] for e in j["entries"]} | {"evr_cdn.json"}
+            models = {n for n in z.namelist() if n.startswith("data/")} if f == "cosmetics.zip" else set()
+            check(not bad and files == set(z.namelist()) - models and j["schema"] == (2 if any("when" in e for e in j["entries"]) else 1),
+                  f"{f}: {named} item names, {len(j['entries']) - named} textures, each with its hash and the size of the Quest's own {bad or ''}")
+            if models:
+                chassis_check(z, stock, tmp)
 
 
 def unpack_checked(zp, out):
@@ -153,7 +243,12 @@ def main():
     ap.add_argument("--work", type=Path, required=True)
     ap.add_argument("--packs", type=Path, required=True)
     ap.add_argument("--pc-scripts", type=Path)
+    ap.add_argument("--only", choices=TEXTURE_PACKS, help="check this zip alone (needs only <work>/base)")
     a = ap.parse_args()
+    if a.only:
+        texture_packs(a.packs, Store.open(a.work / "base" / ANDROID), a.work, (a.only,))
+        shutil.rmtree(a.work / "cosmetics", ignore_errors=True)
+        return finish()
     s = Sets(a.work)
     tmp = a.work / "check"
     if tmp.exists():
@@ -266,28 +361,14 @@ def main():
     check(not set(lib["xmas"]) & set(s.orig), "xmas replaces none of the APK's own scripts")
     check(HUB != 0 and (PHYSICS in own["both"]), "with both, the lobby collision comes from the second Christmas manifest")
 
-    gpu, record = symbol("CGTextureResourceAndroidGPU"), symbol("CGTextureResourceAndroid")
-    for f in ("posters.zip", "posters-xmas.zip", "cosmetics.zip"):
-        with zipfile.ZipFile(a.packs / f) as z:
-            j, bad = json.loads(z.read("evr_cdn.json")), []
-            own_size = {}  # {new texture: the picture's size its record gives}
-            for e in j["entries"]:
-                if int(e["type"], 16) == record and e["size"] == 248:
-                    own_size[int(e["name"], 16)] = struct.unpack_from("<I", z.read("files/" + e["sha256"]), 244)[0]
-            pictures = {int(e["name"], 16) for e in j["entries"] if int(e["type"], 16) == gpu}
-            for e in j["entries"]:
-                d, k = z.read("files/" + e["sha256"]), (int(e["type"], 16), int(e["name"], 16))
-                known = s.base.rows[k].size if k in s.base.rows else None
-                fits = known is None and len(d) == 248 and k[1] in pictures if k[0] == record else \
-                    k[0] == gpu and len(d) == (own_size.get(k[1]) if known is None else known)
-                if hashlib.sha256(d).hexdigest() != e["sha256"] or len(d) != e["size"] or e["platform"] != "quest" or not fits:
-                    bad.append(e["id"])
-            files = {"files/" + e["sha256"] for e in j["entries"]} | {"evr_cdn.json"}
-            check(not bad and files == set(z.namelist()) and j["schema"] == (2 if any("when" in e for e in j["entries"]) else 1),
-                  f"{f}: {len(j['entries'])} textures, each with its hash and the size of the Quest's own {bad or ''}")
-    for q in (tmp / "combat", tmp / "xmas"):
+    texture_packs(a.packs, s.base, tmp, TEXTURE_PACKS)
+    for q in (tmp / "combat", tmp / "xmas", tmp / "cosmetics"):
         shutil.rmtree(q, ignore_errors=True)
     s = None
+    return finish()
+
+
+def finish():
     print("all checks hold" if not failures else f"{len(failures)} checks failed")
     return 1 if failures else 0
 

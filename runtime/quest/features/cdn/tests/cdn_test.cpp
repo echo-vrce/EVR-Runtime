@@ -510,6 +510,7 @@ void Content(const std::string& libs) {
     const std::string served = s.privateDir + "/served";
     InUse u = BuildInUse(packs, data, served, 12, 24);
     EXPECT(u.packs.size() == 5 && u.names.size() == 2);
+    EXPECT(u.chassis);  // the cosmetics pack has the set of that name
     const auto read = [&](std::uint64_t type, std::uint64_t name) {
         const auto package = [&](std::uint32_t n) {
             const std::string key = std::string("packages/") + kStockSet + "_" + std::to_string(n);
@@ -554,6 +555,7 @@ void Content(const std::string& libs) {
     for (const Pack& p : packs)
         if (p.content == "xmas") one.push_back(p);
     u = BuildInUse(one, data, served, 1, 1);  // xmas alone
+    EXPECT(!u.chassis);
     EXPECT(read(3, 1) == "absent" && read(3, 2) == "xmas new" && Text(u.side["evr_sight.bin"]) == "seen");
     std::vector<Pack> snow = packs;  // combat is removed, its pack is there for the snow: its rooms are not
     for (Pack& p : snow) p.effects = p.content == "combat";

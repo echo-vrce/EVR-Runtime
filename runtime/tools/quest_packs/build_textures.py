@@ -3,10 +3,13 @@ mips the Quest's own texture has, so its descriptor stays as it is and only the 
 
     python -I build_textures.py --work <work> --pc <folder with posters.zip, posters-xmas.zip> --cosmetics cosmetics.zip
                                 --astcenc astcenc.exe --frost frost.png --out <folder>
+                                [--models <folder>]
 
 A layer the PC shows as the Quest already does keeps the Quest's own bytes. A texture of ours that the game never had (the
 lobby poster, evr_lobby_poster) gets a record of its own. Its copy for the Christmas lobby is made here, with --frost: on PC
 the lobby itself lays the frost over the main board, on the Quest it has to be in the picture. Other entries without a Quest resource are listed.
+The names cosmetics.zip gives the game's own items are the same on the Quest. --models: what build_chassis.py wrote, the light
+chassis and boosters, which go into cosmetics.zip.
 Made from the game's files: never commit or upload the output from here.
 """
 import argparse
@@ -28,6 +31,7 @@ from PIL import Image  # noqa: E402
 from radstore import ANDROID, Store, symbol  # noqa: E402
 
 PC_GPU = "beac1969cb7b8861"
+STOCK_FIX = f"{symbol('evr_cdn_stock_fix'):016x}"  # a new name for one of the game's own items
 TEX, GPU = symbol("CGTextureResourceAndroid"), symbol("CGTextureResourceAndroidGPU")
 LOBBY_POSTER = symbol("evr_lobby_poster")
 FORMATS = {74: (4, "-cs"), 88: (8, "-cs")}  # a Quest texture's format number: ASTC block size, sRGB
@@ -174,6 +178,7 @@ def main():
     for n in ("work", "pc", "cosmetics", "astcenc", "out"):
         ap.add_argument("--" + n, type=Path, required=True)
     ap.add_argument("--frost", type=Path, required=True, help="the Christmas screen's overlay, texture 78e6a545b690b943, as a picture")
+    ap.add_argument("--models", type=Path, help="build_chassis.py's --out, for cosmetics.zip")
     ap.add_argument("--only", help="make this zip alone")
     a = ap.parse_args()
     base = Store.open(a.work / "base" / ANDROID)
@@ -202,8 +207,14 @@ def main():
         with zipfile.ZipFile(src) as z:
             for e in json.loads(z.read("evr_cdn.json"))["entries"]:
                 name = int(e["name"], 16)
+                if e["type"] == STOCK_FIX:
+                    new = z.read("files/" + e["sha256"])
+                    if hashlib.sha256(new).hexdigest() != e["sha256"]:
+                        sys.exit(f"{src}: {e['id']} does not match its hash")
+                    put(e, symbol("evr_cdn_stock_fix"), new, "")
+                    continue
                 if e["type"] != PC_GPU:
-                    continue  # descriptors stay the Quest's own; item names: see README.md
+                    continue  # descriptors stay the Quest's own
                 own = (GPU, name) not in base.rows
                 if own and name != LOBBY_POSTER:
                     missing.append(e["name"] + " " + e["title"])
@@ -239,8 +250,9 @@ def main():
         if missing:
             print("  no such texture on the Quest:", "; ".join(missing))
         (pack / "evr_cdn.json").write_text(json.dumps({"schema": 1, "entries": entries}), encoding="utf-8")
+        models = ["--data", a.models] if a.models and what == "cosmetics" else []
         subprocess.run([sys.executable, "-I", Path(__file__).resolve().parents[1] / "make_cdn_pack.py", "--atlas", pack,
-                        "--platform", "quest", "--what", what, "--out", a.out / zname], check=True)
+                        "--platform", "quest", "--what", what, "--out", a.out / zname, *models], check=True)
         shutil.rmtree(pack)
     tmp.rmdir()
 

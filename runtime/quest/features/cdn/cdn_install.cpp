@@ -72,7 +72,7 @@ void Prepare(const std::string& root) {
             const bool textures = switches::Decide(root, "resources").stageB;
             u = BuildInUse(packs, files + kDataBelowFiles, g_settings.privateDir + "/served", day.tm_mon + 1, day.tm_mday,
                            switches::Decide(root, "friendspanel").stageB);
-            if (textures && !u.data.empty()) n = ServePacks(packs, root);
+            if (textures && !u.data.empty()) n = ServePacks(packs, root, u.chassis);
             if (!u.christmas.plan.empty()) maps::UseChristmas(u.christmas.plan, u.christmas.key, u.christmas.from, u.christmas.to);
             if (!textures) Log(LogLevel::Warning, "[EVR.CDN] no textures and items: the resources feature does not serve");
         }
@@ -82,8 +82,8 @@ void Prepare(const std::string& root) {
     }
     const std::size_t files = u.data.size(), side = u.side.size(), packs = u.packs.size();
     if (SetInUse(std::move(u)))
-        Log(LogLevel::Info, "[EVR.CDN] ready: %zu packs, %zu data files, %zu side files, %zu textures, %zu items, %zu fixes", packs,
-            files, side, n.textures, n.items, n.fixes);
+        Log(LogLevel::Info, "[EVR.CDN] ready: %zu packs, %zu data files, %zu side files, %zu textures, %zu items, %zu release cosmetics, %zu fixes", packs,
+            files, side, n.textures, n.items, n.chassis, n.fixes);
 }
 
 }  // namespace

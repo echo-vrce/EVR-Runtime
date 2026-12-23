@@ -119,7 +119,7 @@ def make(out):
           json.dumps({"internal_name": "rwd_booster_s10", "display_name": "Fixed"}).encode())
     (atlas / "evr_cdn.json").write_text(json.dumps({"schema": 1, "entries": entries}), encoding="utf-8")
     models = out / "models"
-    for name, data in set_files("cbaf2dbd018797f2", [(7, 7, b"a model")], 0).items():
+    for name, data in set_files("c96127ee5f10ed19", [(7, 7, b"a model")], 0).items():
         f = models / name[len("data/"):]
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_bytes(data)

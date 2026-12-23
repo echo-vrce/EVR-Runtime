@@ -9,8 +9,10 @@ is made from the game's files: it never goes to git, GitHub or a release.
     python -I build_content.py  --work <work> --out <out> --slim <slim.cpp, built with -O2>
     python -I sight.py ...           # its own text says how: puts afk/evr_sight.bin, _movers.bin and _blocks.bin into content-xmas.zip (minutes of ray casting)
                                      # and again with --combat <content-combat.zip>: afk/evr_sight_combat*.bin
-    python -I build_textures.py --work <work> --pc <PC packs> --cosmetics cosmetics.zip --astcenc astcenc.exe --frost <the Christmas overlay, a picture> --out <out>
-    python -I verify.py         --work <work> --packs <out>          # must end with everything holding
+    python -I build_chassis.py  --pc <PC cosmetics.zip, unpacked> --base <work>/base/_data/5932408047/rad15/android
+                                --astcenc astcenc.exe --decimate <decimate.cpp, built with -O2> --tmp <folder> --out <models>   # minutes; needs open3d
+    python -I build_textures.py --work <work> --pc <PC packs> --cosmetics cosmetics.zip --astcenc astcenc.exe --frost <the Christmas overlay, a picture> --models <models> --out <out>
+    python -I verify.py         --work <work> --packs <out>          # must end with everything holding; --only cosmetics.zip: that one alone
     python -I manifest_entries.py <out> [<CDN folder>]               # entries for cdn-manifest/manifest.json
 
 `slim.py` with `slim.cpp` takes triangles nobody can see out of the packs' own models: a vertex goes only where place (0.3 mm on small
@@ -18,6 +20,19 @@ models, 0.7 mm on large ones, 1.2 mm on the lights overhead, more for far levels
 same. An audit then measures each draw anew with random points; a draw that fails keeps all its triangles. Only index lists get shorter,
 and `verify.py` checks that nothing else changed. Test: `runtime/tools/test_quest_slim.py`. Most models are already near their smallest:
 Christmas 630,000 -> 564,000 triangles, combat 1,473,000 -> 1,379,000.
+
+`build_chassis.py` with `decimate.cpp` makes the Quest's versions of the PC's added models, under the PC's names. Triangles:
+
+| | PC | Quest, near to far | the Quest's own |
+|---|---|---|---|
+| Delta-13 | 64,325 | 9,000 / 5,500 / 3,600 / 2,400 / 1,800 | about 4,200 / 3,000 / 1,600 / 800 / 270 |
+| Jack | 76,249 | the same | the same |
+| first person, arms and torso | 59,856 and 66,540 | 15,000 + 3,200 | about 7,800 + 2,400 |
+| boosters, Delta-13 and Jack | 1,036 and 3,510 | 800 .. 90 and 1,500 .. 130 | 270 .. 2,000 |
+
+Each body is one draw with one 2048 picture, as the game's own are, in place of up to 13 materials. With fewer triangles than these
+the far models lose limbs. Test: `runtime/tools/test_quest_decimate.py`. A runtime from before these items ignores the models;
+the item names in the pack need no such runtime.
 
 `blocks.py` cuts the lobby-wide models into blocks (same triangles in another order). Test: `runtime/tools/test_quest_blocks.py`.
 

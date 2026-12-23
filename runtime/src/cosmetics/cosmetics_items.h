@@ -84,4 +84,19 @@ inline std::vector<evr_cdn::CosmeticItem> ChassisItems() {
   };
 }
 
+/// The same records for a Quest, whose set of that name holds light models under the same names
+/// (tools/quest_packs/build_chassis.py). The two material fields stay empty, as in 86 of the
+/// Quest's own 92 chassis and boosters.
+inline std::vector<evr_cdn::CosmeticItem> QuestChassisItems() {
+  std::vector<evr_cdn::CosmeticItem> items = ChassisItems();
+  for (evr_cdn::CosmeticItem& it : items) {
+    it.lightModel3p = it.model3p;
+    it.hasLightModel3p = it.hasModel3p;
+    it.lightModel1p = it.model1p;
+    it.hasLightModel1p = it.hasModel1p;
+    it.emptyMaterials = true;
+  }
+  return items;
+}
+
 }  // namespace evr_cosmetics

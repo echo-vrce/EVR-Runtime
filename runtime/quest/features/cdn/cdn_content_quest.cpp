@@ -3,12 +3,14 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <set>
 
 #include <dirent.h>
 
 #include "cdn/cdn_catalog.h"
 #include "cdn/quest_manifest.h"
+#include "cosmetics/cosmetics_items.h"
 #include "features/cdn/cdn_net.h"
 #include "features/maps/lobby_swap.h"
 #include "platform/platform.h"
@@ -76,8 +78,9 @@ std::vector<std::string> SetMembers(const std::string& dir) {
     return out;
 }
 
-/// The model sets of a cosmetics pack, each a whole set of its own, over the stock set.
-void AddModels(const Pack& p, Base* base) {
+/// The model sets of a cosmetics pack, each a whole set of its own, over the stock set. True: the release chassis are among them.
+bool AddModels(const Pack& p, Base* base) {
+    bool chassis = false;
     for (const auto& [hash, members] : evr_cdn::PackagesOf(SetMembers(p.dir))) {
         std::string why;
         evr_cdn::Bytes manifest;
@@ -89,7 +92,9 @@ void AddModels(const Pack& p, Base* base) {
         if (ok) base->Put(kStockSet, std::move(next));
         Log(ok ? LogLevel::Info : LogLevel::Warning, "[EVR.CDN] %s: model set %s %s%s", p.path.c_str(), hash.c_str(),
             ok ? "in use" : "left off: ", why.c_str());
+        chassis |= ok && std::strtoull(hash.c_str(), nullptr, 16) == evr_cosmetics::kChassisSet;
     }
+    return chassis;
 }
 
 /// The texture names of the posters and cosmetics packs that the game's data does not list, plus evr_lobby_poster: a
@@ -279,7 +284,7 @@ InUse BuildInUse(const std::vector<Pack>& packs, const std::string& dataDir, con
     if (friends) u.friends = AddFriendsPictures(servedDir, &base);
     for (const Pack& p : packs) {
         if (!p.content.empty()) continue;
-        AddModels(p, &base);
+        u.chassis |= AddModels(p, &base);
         u.packs.push_back({p.path, {}, p.sha256, p.dir});
         Log(LogLevel::Info, "[EVR.CDN] pack %s in use", p.path.c_str());
     }

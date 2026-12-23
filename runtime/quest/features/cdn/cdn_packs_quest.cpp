@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <set>
@@ -15,6 +16,7 @@
 
 #include "cdn/cdn_catalog.h"
 #include "cdn/cdn_pack.h"
+#include "cosmetics/cosmetics_items.h"
 #include "evr/resources.h"
 #include "features/cdn/cdn_quest.h"
 #include "features/cosmetics/cosmetics_quest.h"
@@ -160,7 +162,7 @@ std::size_t ServeOne(const Key& key, const Found& f, const std::string& root, ev
 
 bool HasLobbyPoster() { return g_ownPoster.load(std::memory_order_relaxed); }
 
-PackCounts ServePacks(const std::vector<Pack>& packs, const std::string& root) {
+PackCounts ServePacks(const std::vector<Pack>& packs, const std::string& root, bool chassis) {
     PackCounts n;
     std::map<Key, Found> all, only;
     for (const Pack& p : packs)
@@ -192,8 +194,13 @@ PackCounts ServePacks(const std::vector<Pack>& packs, const std::string& root) {
     }
     for (const auto& [key, f] : only) n.christmas += ServeOne(key, f, root, &ServeChristmasTexture);  // after the plain ones
     n.items = g_items.size();
+    if (chassis) {
+        std::vector<evr_cdn::CosmeticItem> release = evr_cosmetics::QuestChassisItems();
+        n.chassis = release.size();
+        g_items.insert(g_items.begin(), std::make_move_iterator(release.begin()), std::make_move_iterator(release.end()));
+    }
     n.fixes = g_fixes.size();
-    if (n.items + n.fixes > 0) Register(evr_cdn::kRewardItemType, evr_cdn::kRewardItemName, &PatchItemList, nullptr, "cdn items");
+    if (n.items + n.chassis + n.fixes > 0) Register(evr_cdn::kRewardItemType, evr_cdn::kRewardItemName, &PatchItemList, nullptr, "cdn items");
     if (!sources.empty()) cosmetics::SetSourceLines(std::move(sources));
     return n;
 }

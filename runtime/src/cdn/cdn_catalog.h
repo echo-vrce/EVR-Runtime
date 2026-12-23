@@ -62,6 +62,8 @@ inline constexpr std::size_t kInternalSym = 0, kInternalSym2 = 32, kInternalName
 // Model fields (NewCosmetics cosmeticdb): UnknownSymbol6 = the 3p body material, UnknownSymbol7 mirrors the 3p model,
 // AssetSymbol6 = the 1p model, AssetSymbol12 = the 3p model. AssetSymbol<k> sits at 544 + 8 (k - 1).
 inline constexpr std::size_t kMaterial3p = 144, kModel3pMirror = 152, kModel1p = 584, kModel3p = 632;
+// The light models: what a Quest loads (LoadAndApplyItem looks at the two above only when these are empty, ~0).
+inline constexpr std::size_t kLightModel1p = 576, kLightModel3p = 624;
 
 template <typename T>
 T Get(const std::string& b, std::size_t at) {
@@ -116,6 +118,9 @@ struct CosmeticItem {
   bool hasRarity = false, hasThumbnail = false, hasTexture = false;
   std::uint64_t model3p = 0, model1p = 0, material3p = 0;
   bool hasModel3p = false, hasModel1p = false, hasMaterial3p = false;
+  std::uint64_t lightModel3p = 0, lightModel1p = 0;  // Quest
+  bool hasLightModel3p = false, hasLightModel1p = false;
+  bool emptyMaterials = false;  // nothing (~0) in kMaterial3p and kModel3pMirror, as nearly all the Quest's own items have it
   bool mirrorModel3p = true;  // a chassis' UnknownSymbol7 mirrors its 3p model; a booster's does not
   std::vector<float> colors;  // 3 per colour
   bool hasColors = false;
@@ -236,7 +241,13 @@ inline bool AppendCosmeticItems(const std::string& list, const std::vector<Cosme
       if (it.mirrorModel3p) Put<std::uint64_t>(&e, kModel3pMirror, it.model3p);
     }
     if (it.hasModel1p) Put<std::uint64_t>(&e, kModel1p, it.model1p);
+    if (it.hasLightModel3p) Put<std::uint64_t>(&e, kLightModel3p, it.lightModel3p);
+    if (it.hasLightModel1p) Put<std::uint64_t>(&e, kLightModel1p, it.lightModel1p);
     if (it.hasMaterial3p) Put<std::uint64_t>(&e, kMaterial3p, it.material3p);
+    if (it.emptyMaterials) {
+      Put<std::uint64_t>(&e, kMaterial3p, ~0ULL);
+      Put<std::uint64_t>(&e, kModel3pMirror, ~0ULL);
+    }
     if (it.hasColors) {
       other.assign(it.colors.size() * 4, '\0');
       std::memcpy(&other[0], it.colors.data(), other.size());
