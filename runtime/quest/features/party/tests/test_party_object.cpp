@@ -128,8 +128,19 @@ F Slot(std::size_t i) {
 }
 
 int g_gameState = evr_party::PopupPlace::kUnknown;
+std::uint64_t g_matchType = 0;
+bool g_netGame = true;
+std::vector<Account> g_profileAsks;
 void Fresh() {
     GameOps ops;
+    g_matchType = 0;
+    g_netGame = true;
+    g_profileAsks.clear();
+    ops.matchType = [] { return g_matchType; };
+    ops.requestProfile = [](std::uint64_t platform, std::uint64_t account) {
+        if (g_netGame) g_profileAsks.push_back({platform, account});
+        return g_netGame;
+    };
     g_gameState = evr_party::PopupPlace::kUnknown;
     ops.jsonDecode = FakeDecode;
     ops.jsonReset = FakeReset;
@@ -413,6 +424,56 @@ TEST(PartyObject, MembersAreFoundByTheirGameAccount) {
     Dispatch(g_broadcaster, sym::kDataNotify, kPeer, older.data(), older.size());
     Update();
     EXPECT_EQ(MemberByAccount(aliceAccount), -1);
+}
+
+// What the tablet's stats page, "is in another lobby", "needs Combat" and the place line start from.
+TEST(PartyObject, AMemberIsTheirGameAccountToTheGame) {
+    Fresh();
+    std::uint8_t login[32] = {};
+    const std::uint64_t number = 4242424242424242ULL, platform = 4, alice = 801234567890123457ULL, aliceAccount = 3999888777666555ULL;
+    std::memcpy(login + 16, &platform, 8);
+    std::memcpy(login + 24, &number, 8);
+    Dispatch(g_broadcaster, kLoginSuccess, kPeer, login, sizeof login);
+    Slot<void (*)(void*, std::uint64_t)>(8)(Object(), kAliceKey);
+    Frame();
+    Dispatch(g_broadcaster, sym::kCreateSuccess, kPeer, Two(kParty, kMe).data(), 16);
+    g_gameState = PopupPlace::kInGame;
+    g_matchType = evr::Symbol64("social_2.0");
+    Update();
+    Frame();
+    EXPECT_EQ(FromParty(LastShared(kScopeMember)).platform, 4u);
+    EXPECT_EQ(FromParty(LastShared(kScopeMember)).place, g_matchType);
+    EXPECT_STREQ(MemberPlace(0), "Social Lobby");
+    EXPECT_EQ(Slot<std::uint64_t (*)(void*)>(24)(Object()), number);  // Host is us: the same id as MemberId(0)
+
+    const auto id = Slot<std::uint64_t (*)(void*, std::uint32_t)>(28);
+    const auto joined = [] {
+        int n = 0;
+        for (const auto& c : g_calls) n += c.first == 109 ? 1 : 0;
+        return n;
+    };
+    Dispatch(g_broadcaster, sym::kJoinNotify, kPeer, Two(kParty, alice).data(), 16);
+    Update();
+    EXPECT_EQ(id(Object(), 1), alice);  // nothing said yet
+    EXPECT_EQ(MemberPlace(1), nullptr);
+    EXPECT_EQ(joined(), 0);             // the game reads name and account once: it is told when they are here
+    g_netGame = false;
+    const auto data = DataMsg(alice, 1, ForSending("{\"status\":\"Echo VR\"}", aliceAccount, -1, 7, evr::Symbol64("echo_combat")));
+    Dispatch(g_broadcaster, sym::kDataNotify, kPeer, data.data(), data.size());
+    MarkAsked({alice});
+    Update();
+    EXPECT_EQ(joined(), 1);
+    EXPECT_EQ(id(Object(), 1), aliceAccount);
+    EXPECT_EQ(MemberPlatform(1), 7u);
+    EXPECT_EQ(MemberPlatform(0), 0u);
+    EXPECT_STREQ(MemberPlace(1), "Public Combat Match");
+    EXPECT_TRUE(g_profileAsks.empty());
+    g_netGame = true;
+    Update();
+    Update();
+    ASSERT_EQ(g_profileAsks.size(), 1u);  // once, when the game can take it
+    EXPECT_EQ(g_profileAsks[0].platform, 7u);
+    EXPECT_EQ(g_profileAsks[0].number, aliceAccount);
 }
 
 TEST(PartyObject, FriendSlotsReadTheRoster) {

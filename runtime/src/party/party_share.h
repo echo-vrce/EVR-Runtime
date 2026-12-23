@@ -11,6 +11,9 @@
 //     leader without them, a rounded id of a known match type is put back.
 //   - What the search is for. The game says "Finding Match" to members whenever the leader's shared status starts a
 //     search, also for the way back to a lobby. Members are pulled along then, so that search reads as no search.
+//     It adds its platform ("evr|platform") too, as an account is only whole with it.
+//   - Where they are. A member's runtime says which match type they are in ("evr|matchtype"; -1: the main menu). Without
+//     it, Atlas's own "matchtype" counts, which it writes when a match is joined.
 //   - Who still downloads. The leader waits for a member whose runtime says so under "evr|download" (party_download.h).
 // The game never sees our keys.
 #pragma once
@@ -22,10 +25,15 @@
 
 #include <nlohmann/json.hpp>
 
+#include "party/party_members.h"
+
 namespace evr_party {
 
 inline constexpr char kAccountKey[] = "evr|account";
 inline constexpr char kDownloadKey[] = "evr|download";  // a member's own: how far its download of assets is, 0..100
+inline constexpr char kPlatformKey[] = "evr|platform";
+inline constexpr char kPlaceKey[] = "evr|matchtype";    // as text: 64 bits
+inline constexpr char kServerPlaceKey[] = "matchtype";
 inline constexpr char kExactKey[] = "evr|exact";
 inline constexpr char kStatusKey[] = "mm|status";
 inline constexpr char kGameTypeKey[] = "mm|gametype";
@@ -45,12 +53,16 @@ inline std::string DumpShared(const nlohmann::json& j) {
 
 /// Our data as it is sent: with our account number (0: not known, or not a member's data) and exact copies of every
 /// number a double cannot hold, and while we download assets how far that is (0..100; -1: nothing to say). `json` as it is when it is no object or would grow past what Atlas takes.
-inline std::string ForSending(const std::string& json, std::uint64_t account, int download = -1) {
+/// `platform` and `place` (a match type, ~0: the main menu) as in party_members.h; 0: not known.
+inline std::string ForSending(const std::string& json, std::uint64_t account, int download = -1, std::uint64_t platform = 0,
+                              std::uint64_t place = 0) {
   nlohmann::json j = nlohmann::json::parse(json, nullptr, false);
   if (j.is_discarded() || !j.is_object()) return json;
   j.erase(kAccountKey);
   j.erase(kExactKey);
   j.erase(kDownloadKey);
+  j.erase(kPlatformKey);
+  j.erase(kPlaceKey);
   nlohmann::json exact = nlohmann::json::object();
   constexpr std::int64_t kWhole = std::int64_t{1} << 53;
   for (const auto& [key, value] : j.items()) {
@@ -64,6 +76,8 @@ inline std::string ForSending(const std::string& json, std::uint64_t account, in
   }
   if (!exact.empty()) j[kExactKey] = exact;
   if (account != 0) j[kAccountKey] = std::to_string(account);
+  if (account != 0 && platform != 0) j[kPlatformKey] = platform;
+  if (place != 0) j[kPlaceKey] = std::to_string(static_cast<std::int64_t>(place));
   if (download >= 0) j[kDownloadKey] = download;
   std::string out = DumpShared(j);
   return out.size() <= kMaxShared ? out : json;
@@ -73,11 +87,13 @@ struct Received {
   std::string json;           // for the game
   std::uint64_t account = 0;  // the member's game account number; 0: their runtime does not say
   int download = -1;          // how far the member's download of assets is, 0..100; -1: none
+  std::uint64_t platform = 0;  // the account's platform code; 0: not said
+  std::uint64_t place = 0;     // the match type the member is in, ~0: the main menu; 0: not said
 };
 
 /// What another member shared, as the game gets it (see the top of this file).
 inline Received FromParty(const std::string& json) {
-  Received out{json, 0, -1};
+  Received out{json, 0, -1, 0, 0};
   nlohmann::json j = nlohmann::json::parse(json, nullptr, false);
   if (j.is_discarded() || !j.is_object()) return out;
 
@@ -88,6 +104,31 @@ inline Received FromParty(const std::string& json) {
         out.account = std::strtoull(text.c_str(), nullptr, 10);
     }
     j.erase(a);
+  }
+
+  if (const auto p = j.find(kPlatformKey); p != j.end()) {
+    if (p->is_number()) {
+      const double code = p->get<double>();
+      if (code >= 1 && code <= 31) out.platform = PlatformOf(static_cast<std::uint64_t>(code));
+    }
+    j.erase(p);
+  }
+
+  if (const auto s = j.find(kServerPlaceKey); s != j.end() && s->is_number()) {
+    if (s->is_number_integer()) out.place = static_cast<std::uint64_t>(s->get<std::int64_t>());
+    const double got = s->get<double>();
+    if (got == -1) out.place = kNowhere;
+    for (const std::uint64_t t : kSocialTypes)
+      if (static_cast<double>(static_cast<std::int64_t>(t)) == got) out.place = t;
+    for (const std::uint64_t t : kMatchTypes)
+      if (static_cast<double>(static_cast<std::int64_t>(t)) == got) out.place = t;
+  }
+  if (const auto s = j.find(kPlaceKey); s != j.end()) {
+    if (s->is_string()) {
+      const nlohmann::json type = nlohmann::json::parse(s->get<std::string>(), nullptr, false);
+      if (type.is_number_integer()) out.place = static_cast<std::uint64_t>(type.get<std::int64_t>());
+    }
+    j.erase(s);
   }
 
   if (const auto d = j.find(kDownloadKey); d != j.end()) {

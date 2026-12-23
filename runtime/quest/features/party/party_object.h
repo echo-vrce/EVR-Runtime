@@ -41,6 +41,10 @@ struct GameOps {
     int (*download)() = nullptr;
     // CR15NetGame's state, evr_party::PopupPlace::kUnknown when it cannot be read.
     int (*gameState)() = nullptr;
+    // The match type of the lobby the net game is in, ~0 or 0 when there is none.
+    std::uint64_t (*matchType)() = nullptr;
+    // CR15NetGame::RequestProfile; false: no net game to ask yet.
+    bool (*requestProfile)(std::uint64_t platform, std::uint64_t account) = nullptr;
 };
 
 constexpr std::size_t kQuestSlots = 76;
@@ -85,8 +89,12 @@ void ApplyNames(const std::string& rpcBody);
 void MarkAsked(const std::vector<std::uint64_t>& ids);
 
 /// The member (the game's index) whose game account number is `account`, from what their runtime shared; -1: none. The
-/// game compares accounts with MemberId, which is a Discord id for everyone but us (party_share.h).
+/// game compares platforms too and so misses a member who plays on another one.
 int MemberByAccount(std::uint64_t account);
+/// The platform code of a member's account; 0: ours, or their runtime does not say.
+std::uint64_t MemberPlatform(std::uint32_t index);
+/// Where a member is, for the line under their name; nullptr: not known.
+const char* MemberPlace(std::uint32_t index);
 
 /// Tests and the check list.
 std::size_t QueuedCount();

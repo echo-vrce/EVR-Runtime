@@ -52,6 +52,19 @@ constexpr Pin kPartyMemberIndex = {"PartyMemberIndex", "_ZNK10NRadEngine8NRadGam
                                    0x0126de70, 0x268, 0xd101c3ff};
 
 // CR15NetGame::OpenFriendRequestUI(SNSUserID): x1 platform, x2 account number.
+// PartyMemberId(index) -> SNSUserID in x0 (platform), x1: always OUR platform beside MemberId's number. The tablet's stats
+// page, "is in another lobby" and "needs Combat" all start from it.
+constexpr Pin kPartyMemberId = {"PartyMemberId", "_ZNK10NRadEngine8NRadGame11CR15NetGame13PartyMemberIdEj", 0x01241fe4, 0x2b8,
+                                0xa9be53f5};
+// PartyMemberStatus(index) -> the member data's "status", which SyncRichPresence fills with the product name.
+constexpr Pin kPartyMemberStatus = {"PartyMemberStatus", "_ZNK10NRadEngine8NRadGame11CR15NetGame17PartyMemberStatusEj",
+                                    0x0129b0f4, 0x74, 0xf81e0ff4};
+// Called: RequestProfile(SNSUserID in x1, x2); does nothing without the users object.
+constexpr Pin kRequestProfile = {"RequestProfile", "_ZN10NRadEngine8NRadGame11CR15NetGame14RequestProfileENS_9SNSUserIDE",
+                                 0x01257fa4, 0x2e8, 0xf81c0ffc};
+// CR15NetClientLobby::GameType() (0x0124786c): +0x458, or +0x6a0 while that is -1. The lobby is net game +0x40.
+constexpr std::uint64_t kLobbyInNetGame = 0x40, kGameTypeInLobby = 0x458, kGameTypeInLobby2 = 0x6a0;
+
 constexpr Pin kOpenFriend = {"OpenFriendRequestUI", "_ZN10NRadEngine8NRadGame11CR15NetGame19OpenFriendRequestUIENS_9SNSUserIDE",
                              0x0129bd50, 388, 0xa9be53f5};
 // CR15ArmComputerOpenDialogNode::Enter(data): the title at +0x28, the question at +0x68, 64 bytes each.
