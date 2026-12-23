@@ -145,7 +145,8 @@ It also builds on these projects:
 
 ## License
 
-EVR-Runtime is under the [EVR-Runtime Attribution License](LICENSE). You may use, change and share the code, but
+EVR-Runtime is under the [Apache License 2.0 with the EVR-Runtime Credit Condition](LICENSE). Both parts apply. You may
+use, change and share the code, but
 **if you share it, or anything made with it, you must give visible credit and link directly to this repository**.
 Put this in your README, and on the download page, website or in-app credits of any release:
 
@@ -153,5 +154,5 @@ Put this in your README, and on the download page, website or in-app credits of 
 Uses code from [EVR-Runtime](https://github.com/echo-vrce/EVR-Runtime) by heisthecat31 and contributors
 ```
 
-Also include a copy of `LICENSE`, and say so if you changed the code. A mention only in a code comment or commit
+Also include `LICENSE` and `NOTICE`, and say so if you changed the code. A mention only in a code comment or commit
 message is not enough. Third-party parts keep their own licenses. The full terms are in [LICENSE](LICENSE).
