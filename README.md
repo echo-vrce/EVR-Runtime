@@ -118,4 +118,40 @@ Releases are signed manifests: `evr-sign` builds them and the loader only accept
 
 ## Credits
 
-- [marshmallow-mia](https://github.com/marshmallow-mia): `echoApkPatch`, the source of the Quest texture resolution setting.
+EVR-Runtime is made by:
+
+- **[heisthecat31](https://github.com/heisthecat31)**: main development, including matchmaking, the friends panel, party tablets,
+  the CDN, the in-game EVR-Runtime settings, stat fixes and major performance improvements.
+- **[tekemperor](https://github.com/tekemperor)**: development of the Quest runtime.
+- **[marshmallow-mia](https://github.com/marshmallow-mia)**: the Quest graphics upgrade (`echoApkPatch`, the source of the texture
+  resolution setting) and the Echo launcher.
+- **[Mr-Crumbs](https://github.com/Mr-Crumbs)**: Echo Combat on Quest, and the event lobbies.
+- **[Dualgame](https://github.com/Dualgame)**: in-game menu changes, and the
+  [echo-symbols](https://github.com/Dualgame/echo-symbols) names used during research.
+- **[DC Coffey](https://dccoffey.com/)**: in-game menu design.
+- **[Furo](https://github.com/Furofloof)**: help throughout the project.
+
+It also builds on these projects:
+
+- [EchoFrame](https://github.com/heisthecat31/EchoFrame) / EchoQuestXR (MIT): VrApi on OpenXR for Quest (`quest/vrapi/shim`), and
+  the design of the PC platform stand-in (`runtime/ovrplatform`).
+- [EchoCombat](https://github.com/heisthecat31/EchoCombat): the combat content pack.
+- EchoConstruct (MIT): the map loader, `EvrMapLoader.dll`.
+- [nevr-runtime](https://github.com/EchoTools/nevr-runtime): a design reference; none of its code is used.
+- Libraries: [MinHook](https://github.com/TsudaKageyu/minhook), [nlohmann/json](https://github.com/nlohmann/json),
+  [zstd](https://github.com/facebook/zstd), [zlib](https://github.com/madler/zlib),
+  [GoogleTest](https://github.com/google/googletest), the [OpenXR SDK](https://github.com/KhronosGroup/OpenXR-SDK), and the
+  Rust crates in `Cargo.lock`.
+
+## License
+
+EVR-Runtime is under the [EVR-Runtime Attribution License](LICENSE). You may use, change and share the code, but
+**if you share it, or anything made with it, you must give visible credit and link directly to this repository**.
+Put this in your README, and on the download page, website or in-app credits of any release:
+
+```markdown
+Uses code from [EVR-Runtime](https://github.com/echo-vrce/EVR-Runtime) by heisthecat31 and contributors
+```
+
+Also include a copy of `LICENSE`, and say so if you changed the code. A mention only in a code comment or commit
+message is not enough. Third-party parts keep their own licenses. The full terms are in [LICENSE](LICENSE).
