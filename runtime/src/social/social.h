@@ -79,7 +79,8 @@ struct RpcReply {
   bool ok = false;     // 200
   long status = 0;
   std::string body;    // the RPC's answer on 200, else Atlas's error object
-  std::string error;   // the error's message, when there is one
+  std::string error;   // the error's message, when there is one. Without a request: no_address, no_login (none in the
+                       // game's config), login_refused, no_service, nevr_signed_out, nevr_refused, unreachable, no_token
 };
 RpcReply CallRpc(const std::string& id, const std::string& json);
 

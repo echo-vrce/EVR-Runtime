@@ -21,6 +21,19 @@ TEST(Recents, ReadsAtMostTheRowsThereAre) {
   EXPECT_FALSE(ParseRecents("<html>", 10, &out));
 }
 
+TEST(Recents, SaysWhyThereIsNoList) {
+  RpcReply r;
+  EXPECT_STREQ(WhyNoRecents(r), "NOT AVAILABLE RIGHT NOW");
+  for (const char* e : {"no_login", "login_refused", "nevr_signed_out", "nevr_refused", "unreachable", "no_service"}) {
+    r.error = e;
+    EXPECT_STRNE(WhyNoRecents(r), "NOT AVAILABLE RIGHT NOW") << e;
+    EXPECT_LE(std::string(WhyNoRecents(r)).size(), 32u) << e;
+  }
+  r.error = "status";
+  r.status = 404;
+  EXPECT_STREQ(WhyNoRecents(r), "THIS SERVER HAS NO FRIENDS PAGE");
+}
+
 TEST(Recents, TheButtonFollowsTheReply) {
   RpcReply r;
   r.ok = true;

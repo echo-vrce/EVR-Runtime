@@ -89,4 +89,15 @@ inline Recent::State AfterRequest(const RpcReply& r) {
   return r.error == "rate_limited" ? Recent::State::kWait : Recent::State::kFailed;
 }
 
+/// The page's line when the list could not be read: what the player can do about it, in at most 32 characters.
+inline const char* WhyNoRecents(const RpcReply& r) {
+  if (r.error == "no_login") return "NO PASSWORD IN CONFIG.JSON";
+  if (r.error == "login_refused") return "LOGIN IN CONFIG.JSON REFUSED";
+  if (r.error == "nevr_signed_out") return "NOT SIGNED IN TO NEVR";
+  if (r.error == "nevr_refused") return "NEVR SIGN-IN REFUSED HERE";
+  if (r.error == "unreachable") return "SERVER NOT REACHED";
+  if (r.error == "no_service" || r.status == 404) return "THIS SERVER HAS NO FRIENDS PAGE";
+  return "NOT AVAILABLE RIGHT NOW";
+}
+
 }  // namespace evr_social

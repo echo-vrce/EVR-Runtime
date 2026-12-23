@@ -24,7 +24,7 @@ struct State {
   std::vector<Recent> players;
   bool loading = false;
   bool loaded = false;
-  bool failed = false;
+  std::string failed;  // the line that says why, "" = not failed
   evr_party::AskLimit limit;
   std::atomic<bool> changed{false};
 };
@@ -40,7 +40,7 @@ void Fetch() {
   State& s = S();
   std::lock_guard<std::mutex> lock(s.mutex);
   s.loading = false;
-  s.failed = !ok;
+  s.failed = ok ? "" : evr_social::WhyNoRecents(r);
   if (ok) {
     s.loaded = true;
     for (Recent& p : players)  // a request that is on its way is not in Atlas's answer yet
@@ -85,7 +85,7 @@ View Current() {
   v.players = s.players;
   v.title = !s.players.empty() ? "LAST 10 PLAYERS SEEN (" + std::to_string(s.players.size()) + ")"
             : s.loading        ? "LOADING..."
-            : s.failed         ? "NOT AVAILABLE RIGHT NOW"
+            : !s.failed.empty() ? s.failed
                                : "NO PLAYERS SEEN YET";
   return v;
 }

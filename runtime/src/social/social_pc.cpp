@@ -105,6 +105,8 @@ struct TokenState {
   std::string access;
   std::uint64_t expiresAtMs = 0;
   std::uint64_t retryAtMs = 0;
+  std::string refusedNevr;  // nEVR's token this Atlas did not take: the game config's login is used until nEVR has another
+  std::string why;          // why there is no token (social.h, RpcReply::error)
 };
 
 TokenState& T() {
@@ -133,12 +135,20 @@ RosterState& R() {
   return r;
 }
 
+bool RefuseNevrToken(const std::string& token);
+
 bool FetchRoster(Roster* out) {
   const std::string base = ServiceBase();
-  const std::string token = Token();
+  std::string token = Token();
   if (base.empty() || token.empty()) return false;
   // state 0: mutual friends.
-  const evr::HttpReply reply = evr::Http("GET", base + "/v2/friend?limit=100&state=0", token, "");
+  const std::string url = base + "/v2/friend?limit=100&state=0";
+  evr::HttpReply reply = evr::Http("GET", url, token, "");
+  if (reply.ok && reply.status == 401 && RefuseNevrToken(token)) {
+    token = Token();
+    if (token.empty()) return false;
+    reply = evr::Http("GET", url, token, "");
+  }
   if (!reply.ok || reply.status != 200) {
     Log(LogLevel::Warning, "[EVR.SOCIAL] friend list request failed status=%ld", reply.status);
     return false;
@@ -212,6 +222,16 @@ std::uint64_t NevrDiscordId() {
   return fn ? fn() : 0;
 }
 
+// nEVR's sign-in is for its own service; another Atlas refuses it. True when `token` was nEVR's: ask Token() again.
+bool RefuseNevrToken(const std::string& token) {
+  if (!Nevr() || NevrToken() != token) return false;
+  TokenState& t = T();
+  std::lock_guard<std::mutex> lock(t.mutex);
+  t.refusedNevr = token;
+  Log(LogLevel::Warning, "[EVR.SOCIAL] this server does not take nEVR's sign-in: trying the game config's login");
+  return true;
+}
+
 }  // namespace
 
 std::uint32_t Roster::Online() const {
@@ -272,18 +292,22 @@ std::string Token() {
   const std::uint64_t now = GetTickCount64();
   if (Nevr()) {
     std::string token = NevrToken();
-    static bool logged = false;
-    if (!logged || token.empty() != t.access.empty()) {
+    static int logged = -1;
+    if (logged != (token.empty() ? 0 : 1)) {
+      logged = token.empty() ? 0 : 1;
       Log(LogLevel::Info, "[EVR.SOCIAL] %s", token.empty() ? "nEVR loaded, not signed in yet" : "using nEVR's sign-in token");
-      logged = true;
     }
-    t.access = token;
-    return token;
+    if (!token.empty() && token != t.refusedNevr) return token;
+    if (c.base.empty() || c.discordId.empty() || c.password.empty()) {  // nothing to fall back to
+      t.why = token.empty() ? "nevr_signed_out" : "nevr_refused";
+      return "";
+    }
   }
   if (!t.access.empty() && now < t.expiresAtMs) return t.access;
   if (now < t.retryAtMs) return "";
   if (c.base.empty() || c.discordId.empty() || c.password.empty()) {
     t.retryAtMs = now + kTokenRetryMs;
+    t.why = c.base.empty() ? "no_address" : "no_login";
     Log(LogLevel::Info, "[EVR.SOCIAL] no token: the game config has no %s", c.base.empty() ? "apiservice_host" : "login credentials");
     return "";
   }
@@ -291,6 +315,7 @@ std::string Token() {
   const evr::HttpReply reply = evr::Http("POST", c.base + "/evr/runtime/token", "", body.dump(), 64 * 1024);
   if (!reply.ok || reply.status != 200) {
     t.retryAtMs = now + kTokenRetryMs;
+    t.why = !reply.ok ? "unreachable" : reply.status == 401 ? "login_refused" : reply.status == 404 ? "no_service" : "no_token";
     Log(LogLevel::Warning, "[EVR.SOCIAL] token request failed status=%ld (Atlas needs /evr/runtime/token)", reply.status);
     return "";
   }
@@ -304,6 +329,7 @@ std::string Token() {
   }
   if (t.access.empty()) {
     t.retryAtMs = now + kTokenRetryMs;
+    t.why = "no_token";
     Log(LogLevel::Warning, "[EVR.SOCIAL] token reply unreadable");
     return "";
   }
@@ -340,7 +366,8 @@ RpcReply CallRpc(const std::string& id, const std::string& json) {
   const std::string base = ServiceBase();
   const std::string token = Token();
   if (base.empty() || token.empty()) {
-    r.error = "no_token";
+    std::lock_guard<std::mutex> lock(T().mutex);
+    r.error = T().why.empty() ? "no_token" : T().why;
     return r;
   }
   const evr::HttpReply reply = evr::Http("POST", base + "/v2/rpc/" + id + "?unwrap", token, json);
