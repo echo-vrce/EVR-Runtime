@@ -1,2 +1,2 @@
-0.11.12
-- Quest: ready for new cosmetics
+0.11.13
+- Party: stats, Combat and lobby of members work; see where they are
