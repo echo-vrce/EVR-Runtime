@@ -69,9 +69,9 @@ def chassis_check(z, stock, tmp):
     check(not set(st.rows) & set(stock.rows), f"models: {len(st.rows)} resources, none of them the game's own")
     there = {**stock.rows, **st.rows}
     # what the game's own lists name without having it
-    gaps = {q for b in (build_chassis.S10, build_chassis.S11, build_chassis.FIRST, build_chassis.BOOSTER)
+    gaps = {q for b in (build_chassis.S11, build_chassis.FIRST, build_chassis.BOOSTER)
             for q in build_chassis.archive_read(stock.read((ARCHIVE, b["model"])))[0] if q not in stock.rows}
-    gaps |= {(TEXTURE, struct.unpack_from("<Q", d, at)[0]) for b in (build_chassis.S10, build_chassis.S11, build_chassis.FIRST, build_chassis.BOOSTER)
+    gaps |= {(TEXTURE, struct.unpack_from("<Q", d, at)[0]) for b in (build_chassis.S11, build_chassis.FIRST, build_chassis.BOOSTER)
              for k in ("body", "glass", "hands") if k in b for d in (stock.read((build_chassis.A["CGMaterialResource"], b[k])),)
              for at in build_chassis.material_slots(d).values()} - set(stock.rows)
     missing, meshes, bad, most = set(), 0, [], 0

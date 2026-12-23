@@ -21,18 +21,22 @@ same. An audit then measures each draw anew with random points; a draw that fail
 and `verify.py` checks that nothing else changed. Test: `runtime/tools/test_quest_slim.py`. Most models are already near their smallest:
 Christmas 630,000 -> 564,000 triangles, combat 1,473,000 -> 1,379,000.
 
-`build_chassis.py` with `decimate.cpp` makes the Quest's versions of the PC's added models, under the PC's names. Triangles:
+`build_chassis.py` with `shell.py` and `decimate.cpp` makes the Quest's versions of the PC's added models, under the PC's names. Triangles:
 
 | | PC | Quest, near to far | the Quest's own |
 |---|---|---|---|
-| Delta-13 | 64,325 | 13,000 / 9,000 / 5,000 / 3,200 / 2,200 | about 4,200 / 3,000 / 1,600 / 800 / 270 |
+| Delta-13 | 64,325 | 12,000 / 8,000 / 5,000 / 3,200 / 2,200 | about 4,200 / 3,000 / 1,600 / 800 / 270 |
 | Jack | 76,249 | the same | the same |
-| first person, arms and torso | 59,856 and 66,540 | 15,000 + 3,200 | about 7,800 + 2,400 |
+| first person, arms and torso | 59,856 and 66,540 | 14,700 + 4,000 | about 7,800 + 2,400 |
 | boosters, Delta-13 and Jack | 1,036 and 3,510 | 800 .. 90 and 1,500 .. 130 | 270 .. 2,000 |
 
-Each body is one draw with one 2048 picture, as the game's own are, in place of up to 13 materials. With fewer triangles than these
-the far models lose limbs and the near ones fingers. The texture places after the first differ between the game's models (picture again,
-front view, player's decal), so `places()` reads them from the model it replaces: decal places within 0..1 paint the decal over everything. Test: `runtime/tools/test_quest_decimate.py`. A runtime from before these items ignores the models;
+A PC body is hundreds of loose plates, cables and bolts (Series-11: 527 pieces; the Quest's own: 37). Lightened piece by piece they
+tear. So, as in the game's own Quest bodies, one skin goes around them, a finger at a time so that fingers do not web, and their look
+goes into one 2048 picture. Far levels get a coarser skin of their own and a smaller part of the same picture.
+
+The texture places after the first differ between the game's models (picture again, front view, player's decal), so `places()` reads
+them from the model it replaces: decal places within 0..1 paint the decal over everything. Look at every level next to the PC model
+before a release, then in the headset: `verify.py` cannot see a torn hand. Test: `runtime/tools/test_quest_decimate.py`. A runtime from before these items ignores the models;
 the item names in the pack need no such runtime.
 
 `blocks.py` cuts the lobby-wide models into blocks (same triangles in another order). Test: `runtime/tools/test_quest_blocks.py`.

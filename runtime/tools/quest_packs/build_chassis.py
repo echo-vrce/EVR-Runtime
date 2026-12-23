@@ -14,7 +14,8 @@ What the Quest's shaders read (stock ones, taken apart) decides what is made:
   visor   the game's own glass material. Second texture place = where an emote is drawn.
 So a body is one draw with one 2048 colour map, as the game's own are: the PC's 13 materials of Jack become one picture.
 
-Triangles nobody can see from outside go first, then decimate.cpp takes edges away until the wanted counts are left.
+A PC body is hundreds of loose plates, cables and bolts. As in the game's own Quest bodies they become one skin, and their
+detail goes into the picture (shell.py). Triangles nobody can see from outside go. decimate.cpp lightens the visor, the booster and the torso.
 """
 import argparse
 import collections
@@ -31,6 +32,7 @@ import numpy as np  # noqa: E402
 import texture2ddecoder as t2d  # noqa: E402
 import zstandard  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
+import shell  # noqa: E402
 from radstore import FRAME_TARGET, Res, Store, build_manifest, pack_manifest, symbol  # noqa: E402
 
 SET = "evr_newcosmetics_chassis"  # the package set's name, the same as on PC (cosmetics_items.h)
@@ -48,34 +50,36 @@ A = {k: kind(k, "Android") for k in KINDS}
 W = {k: kind(k, "Win10") for k in KINDS}
 
 # Material slots, by symbol
-BASE, EMISSIVE, TRANSMIT = 0x01BC8BF07FBFC184, 0xF55DB9261547732A, 0x0AF5F316D1716B6A
+BASE, EMISSIVE = 0x01BC8BF07FBFC184, 0xF55DB9261547732A
 NORMAL, HEIGHT_AO = 0x760BA3C3F12EED10, 0x1EA5D65D02ED2414
 MASKS = (0x94FFD3D8117518B9, 0x7ABBB0B3B865219B)
 BODY_GLOW = 0x75E42B6E5E5A14B5   # "emissive.intensity"
-GLASS_GLOW = 0xACA9E4E0CB31A3C9  # "emissive.baseintensity"
-BLACK, WHITE = 0x4AE6B4E577D09DE7, 0x4AE6B4F073D88AE9  # the game's own 8x8 pictures
+BLACK = 0x4AE6B4E577D09DE7  # the game's own 8x8 picture
 
 # The game's own light models these are built on
-S10 = dict(model=0x964FD9DEEC588BD2, body=0xDAC6537A23226325, glass=0x964FD9C8F55C8BD5, slots=(0, 2, 4, 6, 8), visor=(1, 3, 5, 7, 9))
 S11 = dict(model=0xBD16FF8DB4CF18B8, body=0xDAC6537A23236325, glass=0xBD16FF9BADCB18BF, slots=(0, 2, 4, 6, 8), visor=(1, 3, 5, 7, 9))
 FIRST = dict(model=0x86A566D23F13A808, body=0xDAC6537A23236325, hands=0x3EC2BFB7BB2C82A4)  # slots: 0 arms, 1 neck, 2 torso
 BOOSTER = dict(model=0x30F73AD7F7995077, body=0x30F73AD7F7995077, slots=(0, 1, 2, 3))
 
 CHASSIS = {
-    "delta": dict(third=0x5CBFC8FB292585BF, first=0x55517547374D8DC4, base=S10, own_visor=False,
+    "delta": dict(third=0x5CBFC8FB292585BF, first=0x55517547374D8DC4, glass=10,
                   booster=0xAE32A9AE46AFD867, booster_tris=(800, 500, 260, 90)),
-    "jack": dict(third=0x7029A59D8961CC8F, first=0x6204FCE0972B9054, base=S11, own_visor=True,
+    "jack": dict(third=0x7029A59D8961CC8F, first=0x6204FCE0972B9054, glass=1,
                  booster=0xACE3CD8F444FF05D, booster_tris=(1500, 800, 400, 130)),
 }
-BODY_TRIS = (13000, 9000, 5000, 3200, 2200)     # the game's own: 4200, 2500 .. 3500, 1300 .. 1950, 700 .. 850, 240 .. 300
+# (triangles, of them for each finger, how sharp against the first, the skin's grid and reach and the fingers' grid in metres)
+BODY = ((12000, 260, 1.0, 0.003, 0.004, 0.0012), (5000, 110, 0.4, 0.005, 0.010, 0.002), (3200, 60, 0.3, 0.005, 0.010, 0.002),
+        (2200, 36, 0.2, 0.005, 0.010, 0.002))
+SECOND = 8000                                   # the second level: the first one's skin, lightened. The game's own: 4200 .. 240
 VISOR_TRIS = (170, 110, 70, 40, 20)             # the game's own: 132, 96, 61, 31, 13
-ARM_TRIS, TORSO_TRIS = 15000, 3200              # the game's own: 7000 .. 7800, 2400 .. 2600
+ARMS, TORSO_TRIS = ((14700, 520, 1.0, 0.0018, 0.0022, 0.0012),), 4000              # the game's own: 7000 .. 7800, 2400 .. 2600
 ARM_JOINTS = set(range(20, 24)) | {26, 27} | set(range(29, 43)) | set(range(45, 85)) | set(range(101, 105)) | set(range(119, 125))
 HEAD_JOINT = 24
 UNUSED_JOINTS = {0, 1, 2, 3, 4, 16, 25, 28, 50, 51, 52, 53, 54, 55, 56, 58, 69, 70, 71, 72, 73, 74}  # by all 66 of the Quest's bodies
 HIPS = 5
-HEAD_PRICE = 10.0                               # a head's shape counts this much more than the body's: people look at faces
-HAND_PRICE = 6.0                                # thin plates and cables: they tear long before a body's big faces do
+FINGERS = ((31, 61, 77), (29, 59, 75), (39, 65, 81), (40, 66, 82), (30, 60, 76), (36, 63, 79), (37, 64, 80), (41, 67, 83), (42, 68, 84), (35, 62, 78))
+LOWER_ARMS = {26, 27, 32, 33, 34, 38} | set(range(29, 43))
+HEAD_SHARP, ARM_SHARP = 2.0, 1.8                # how much larger these count when triangles are shared out
 HANDS = {0: 255, 1: 127}                        # vertex blue: left (x > 0), right
 NO_DECAL = -2.5                                 # a texture place that shows nothing of the player's decal
 ICONS = (0x57C8BCCE0355AE83, 0xD61EB3DF90C1F617, 0xC4EF139859107C83, 0xD68D9470C69BB3C5)
@@ -301,17 +305,6 @@ def scene_entries(b, own):
             if all(x[1] in own and x[3] < 64 for x in e):
                 return at, e
     raise SystemExit("stopped: a scene without a shader table")
-
-
-def scene_add(b, own, material, like):
-    """The scene with one more material that is drawn like `like`: (scene, its index, its entry)"""
-    at, e = scene_entries(b, own)
-    n = next(n for n in range(1, 64) if struct.unpack_from("<I", b, at - 8 * n - 4)[0] == n)
-    head = at - 8 * n - 4
-    old = next(x for x in e if x[1] == like)
-    new = struct.pack("<QQII", old[0], material, old[2], n)
-    return (b[:head] + struct.pack("<I", n + 1) + b[head + 4:at] + struct.pack("<Q", material) + struct.pack("<I", len(e) + 1)
-            + b[at + 4:at + 4 + 24 * len(e)] + new + b[at + 4 + 24 * len(e):]), n, len(e)
 
 
 # ---- pictures ---------------------------------------------------------------------------------------------------------------
@@ -796,7 +789,7 @@ class Maker:
         if 0 < start < len(b):
             for i in range(used[1]):
                 name, at = struct.unpack_from("<QI", b, start + size[0] + 16 * i)
-                if name in (BODY_GLOW, GLASS_GLOW) and at * 4 + 4 <= size[0]:
+                if name == BODY_GLOW and at * 4 + 4 <= size[0]:
                     out[name], = struct.unpack_from("<f", b, start + at * 4)
         return out
 
@@ -824,26 +817,19 @@ class Maker:
         n = min(max(P.size(s[EMISSIVE])), 2 ** int(np.ceil(np.log2(max(8, scale * 1.4)))))
         return linear(sample(P.get(s[EMISSIVE], n), u, v)[:, :3].max(1, keepdims=True)) * min(2.0, max(1.0, self.glow(m) / 5))
 
-    def glowing(self, g):
-        """How brightly each vertex's triangles glow, 0..1: small lamps are what one sees first"""
-        out = np.zeros(len(g["pos"]))
-        spots = np.array([[1, 1, 1], [4, 1, 1], [1, 4, 1], [1, 1, 4]]) / np.array([[3], [6], [6], [6]])
-        for m in np.unique(g["mat"]):
-            t = g["tris"][g["mat"][g["tris"][:, 0]] == m]
-            for w in spots:
-                uv = (g["uv"][t] * w[:, None]).sum(1)
-                e = self.emission(int(m), 512, uv[:, 0], uv[:, 1]).reshape(-1)
-                for k in range(3):
-                    np.maximum.at(out, t[:, k], e)
-        return np.minimum(1, out)
-
     def page(self, name, g, weight, size=2048):
         """The atlas of geometry g and its two pictures: (texture places, {slot: texture})"""
         sizes = {m: max(self.pictures.size(self.slots(m)[BASE])) for m in set(g["mat"].tolist())}
         at = Atlas(g, size, weight)
         at.pack(np.array([sizes.get(int(m), 1024) * 1.0 for m in at.mat]))
-        c = at.bake(self.colour)
-        e = at.bake(self.emission)
+        out = self.pictured(name, at.bake(self.colour), at.bake(self.emission))
+        print(f"  {name}: {len([x for x in at.place if x])} pieces, {at.density:.0f} pixels a metre, {at.filled:.0%} full", flush=True)
+        self.report[name] = dict(pieces=len([x for x in at.place if x]), pixels_a_metre=round(at.density), full=round(at.filled, 2))
+        return at, out
+
+    def pictured(self, name, c, e):
+        """The colour and glow pictures, cooked: {slot: texture}"""
+        size = len(c)
         full = lambda a: np.dstack([a, np.ones(a.shape[:2])])  # noqa: E731
         colour = Image.fromarray((full(srgb(c)) * 255 + 0.5).astype(np.uint8))
         n = size // 2
@@ -859,9 +845,7 @@ class Maker:
             im.save(self.a.tmp / f"{name}_{what}.png")
             out[slot] = t
             print(f"  {name} {what}: {im.size[0]}, cooked error {err:.1f} of 255", flush=True)
-        print(f"  {name}: {len([x for x in at.place if x])} pieces, {at.density:.0f} pixels a metre, {at.filled:.0%} full", flush=True)
-        self.report[name] = dict(pieces=len([x for x in at.place if x]), pixels_a_metre=round(at.density), full=round(at.filled, 2))
-        return at, {**out, **{m: BLACK for m in MASKS}}
+        return {**out, **{m: BLACK for m in MASKS}}
 
     # -- results --
 
@@ -883,7 +867,7 @@ class Maker:
         self.put("CGMaterialResource", m, material_with(self.base.read((A["CGMaterialResource"], like)), textures), like)
         return m
 
-    def model(self, name, like, mesh, materials, extra=(), scene=None):
+    def model(self, name, like, mesh, materials):
         """Everything a model needs under the new name, from the game's own `like`. materials: {the game's: ours}"""
         old, new = struct.pack("<Q", like), struct.pack("<Q", name)
         pairs, rest = archive_read(self.base.read((A["CArchiveResource"], like)))
@@ -896,7 +880,7 @@ class Maker:
             elif t == A["CGMaterialResource"]:
                 continue  # a booster's, put() by the caller
             elif t == A["CGSceneResource"]:
-                data = scene or self.base.read((t, r))
+                data = self.base.read((t, r))
                 for a, b in renamed.items():
                     data = data.replace(a, b)
                 data = data.replace(old, new)
@@ -908,7 +892,7 @@ class Maker:
                ((r, self.files.get((t, r)) or self.base.read((t, r))) for t, r in pairs if t == A["CGMaterialResource"])}
         gone = set().union(*(tex.get(m, set()) for m in materials)) - set().union(set(), *(v for m, v in tex.items() if m not in materials))
         used = [struct.unpack_from("<Q", self.files[(A["CGMaterialResource"], m)], at)[0]
-                for m in list(materials.values()) + list(extra) for at in material_slots(self.files[(A["CGMaterialResource"], m)]).values()]
+                for m in materials.values() for at in material_slots(self.files[(A["CGMaterialResource"], m)]).values()]
         out = []
         for t, r in pairs:
             if t == A["CGMaterialResource"] and r in materials:
@@ -918,19 +902,18 @@ class Maker:
             elif t == A["CGTextureResource"] and r in gone and r not in used:
                 continue
             out.append((t, r))
-        for t, names in ((A["CGMaterialResource"], extra), (A["CGTextureResource"], used)):
-            have = {r for k, r in out if k == t}
-            last = max(i for i, (k, _) in enumerate(out) if k == t)
-            for r in dict.fromkeys(names):
-                known = (A["CGTextureResource"], r) in self.base.rows or (t, r) in self.files
-                if r not in have and known:
-                    last += 1
-                    out.insert(last, (t, r))
+        t = A["CGTextureResource"]
+        have = {r for k, r in out if k == t}
+        last = max(i for i, (k, _) in enumerate(out) if k == t)
+        for r in dict.fromkeys(used):
+            if r not in have and ((t, r) in self.base.rows or (t, r) in self.files):
+                last += 1
+                out.insert(last, (t, r))
         self.put("CArchiveResource", name, archive_write(out, rest), like)
 
     # -- vertices --
 
-    def decimate(self, name, g, atlas_uv, atlas_scale, importance, targets):
+    def decimate(self, name, g, atlas_scale, importance, targets):
         """[triangles] for each target, of geometry g's own vertices"""
         chart = np.unique(np.c_[g["mat"], charts(g)], axis=0, return_inverse=True)[1].reshape(-1)
         v = np.zeros(len(g["pos"]), np.dtype([("p", "<f4", 3), ("n", "<f4", 3), ("uv", "<f4", 2), ("i", "<f4"), ("c", "<u4"), ("j", "u1", 4), ("w", "u1", 4)]))
@@ -958,6 +941,80 @@ class Maker:
     @staticmethod
     def hand(g):
         return Maker.share(g, set(range(29, 43)) | set(range(49, 85))) > 0.5
+
+    def skins(self, g, voxel, reach, fine):
+        """The body's skin and one for each finger: [(positions, triangles)], still with many triangles"""
+        of = np.stack([self.share(g, f) for f in FINGERS], 1)
+        of = np.where(of.max(1) > 0.5, of.argmax(1), -1)[g["tris"]]
+        of = np.where((of[:, 0] == of[:, 1]) | (of[:, 0] == of[:, 2]), of[:, 0], of[:, 1])
+
+        def one(k):
+            t = g["tris"][of == k]
+            if k < 0:
+                return shell.thin(*shell.wrap(g["pos"], t, voxel, reach), 200000)
+            return shell.thin(*shell.wrap(g["pos"], t, fine, 1.33 * fine), 6000)
+        with ThreadPoolExecutor(6) as ex:
+            return list(ex.map(one, [-1] + [k for k in range(len(FINGERS)) if (of == k).any()]))
+
+    def light(self, name, g, levels, size=2048, around=None):
+        """g as one light skin for each level (as in BODY), all in one picture:
+        ([geometry], metres the picture is wide, {slot: texture}). around: more geometry that hides parts of it"""
+        spots = shell.scene_of(g["pos"], g["tris"])
+
+        def level(want, finger, _, voxel, reach, fine):
+            parts = kept[voxel]
+            v, t = parts[0]
+            _, tri, share = shell.closest(spots, v)
+            j, w = shell.skin(g, tri, share)
+            near = dict(joints=j, weights=w)
+            large = 1 + (HEAD_SHARP - 1) * self.share(near, [HEAD_JOINT]) + (ARM_SHARP - 1) * self.share(near, LOWER_ARMS)
+            middle = np.array([0, 1.5, 0])
+            wide = (middle + (v - middle) * large[:, None]).astype(np.float32)
+            back = shell.scene_of(wide, t)
+            ask = want * 1.4
+            for _ in range(4):
+                a, b = shell.thin(wide, t, int(ask) - finger * (len(parts) - 1))
+                _, tri, share = shell.closest(back, a)
+                skins = [((v[t[tri]] * share[..., None]).sum(1).astype(np.float32), b)] + [shell.thin(*x, finger) for x in parts[1:]]
+                low = join(*(dict(pos=a, tris=b) for a, b in skins))
+                hide = join(low, dict(pos=around["pos"], tris=around["tris"])) if around else low
+                low = cut(low, seen(hide, 96, 3)[0][:len(low["tris"])])
+                if abs(len(low["tris"]) - want) < want * 0.015:
+                    break
+                ask *= want / len(low["tris"])
+            _, tri, share = shell.closest(spots, low["pos"])
+            low["nrm"] = shell.normals(low["pos"], low["tris"])
+            low["joints"], low["weights"] = shell.skin(g, tri, share)
+            first, flat, piece, tris = shell.unwrap(low["pos"], low["tris"], max(60, want // 40))
+            low = {k: x[first] for k, x in low.items() if k != "tris"}
+            low.update(tris=tris, uv=flat, mat=piece.astype(np.uint32))
+            return low
+        kept = {x[3]: self.skins(g, *x[3:]) for x in {x[3]: x for x in levels}.values()}
+        with ThreadPoolExecutor(4) as ex:
+            skins = list(ex.map(lambda x: level(*x), levels))
+        for x, y in zip(skins, skins[1:]):
+            y["mat"] += x["mat"].max() + 1
+        low, sharp = join(*skins), np.concatenate([np.full(len(x["pos"]), y[2]) for x, y in zip(skins, levels)])
+        tris = low["tris"]
+        at = Atlas(low, size, sharp * np.where(self.share(low, [HEAD_JOINT]) > 0.5, 1.7, 1.0))
+        at.pack(np.full(len(at.mat), 1e9))
+        low["uv"], low["mat"] = at.texture_places(), np.zeros(len(low["pos"]), np.uint32)
+        side = np.cross(low["nrm"], np.where(abs(low["nrm"][:, 1:2]) < 0.9, [[0, 1, 0]], [[1, 0, 0]]))
+        low["tan"] = np.c_[side / np.linalg.norm(side, axis=1, keepdims=True), np.ones(len(side))]
+        look = shell.Look(g, low["pos"], low["nrm"], low["uv"], tris, size, 0.006)
+        corner = g["tris"][look.tri]
+        mat, uv = g["mat"][corner[:, 0]], (g["uv"][corner] * look.bary[..., None]).sum(1)
+        c, e = np.zeros((len(mat), 3), np.float32), np.zeros((len(mat), 1), np.float32)
+        for m in np.unique(mat):
+            i = mat == m
+            c[i] = self.colour(int(m), 4096, uv[i, 0], uv[i, 1])
+            e[i] = self.emission(int(m), 4096, uv[i, 0], uv[i, 1])
+        many = [len(x["tris"]) for x in skins]
+        print(f"  {name}: {len(g['tris'])} -> {many} triangles in one skin, {len(at.mat)} pieces, {at.density:.0f} pixels a metre, "
+              f"{look.near:.0%} of the picture found straight below", flush=True)
+        self.report[name] = dict(before=len(g["tris"]), after=many, pieces=len(at.mat), pixels_a_metre=round(at.density), full=round(at.filled, 2))
+        ends = np.cumsum(many)
+        return [cut(low, slice(b - a, b)) for a, b in zip(many, ends)], size / at.density, self.pictured(name, look.picture(c), look.picture(e))
 
     def vertices(self, g, uv):
         """The rest of what a Quest vertex holds; places() says which texture place is which"""
@@ -1016,8 +1073,7 @@ class Maker:
         third, first = Model(self.pc, c["third"], self.joint_map), Model(self.pc, c["first"], self.joint_map)
         body3 = merged(third.slot(0), self.materials)
         body1 = merged(first.slot(0), self.materials)
-        glass_slot = next(i for i in ((1,) if c["own_visor"] else (10,)))
-        glass_parts = third.slot(glass_slot)
+        _, glass = third.slot(c["glass"])[0]
         # hidden triangles: glass does not hide what is under it
         keep3, body3["open"] = seen(body3)
         keep1, body1["open"] = seen(body1)
@@ -1030,84 +1086,47 @@ class Maker:
               f"{before[1] - len(body1['tris'])} of {before[1]} (first person)", flush=True)
         self.report[key] = dict(third_before=before[0], third_seen=len(body3["tris"]), first_before=before[1], first_seen=len(body1["tris"]))
 
-        # one picture for the third person's body and the first person's torso, one for the first person's arms, as the game has
-        both = join(body3, torso)
-        head = lambda g: (np.isin(g["joints"], [HEAD_JOINT]) * g["weights"].astype(int)).sum(1) > 127  # noqa: E731
-        at, tex = self.page(f"{key}_body", both, np.where(head(both), 1.7, 1.0) * (0.5 + 0.5 * both["open"]))
-        at1, tex1 = self.page(f"{key}_arms", arms, 0.5 + 0.5 * arms["open"])
-        body_mat = self.material(f"evr_quest_{key}_body", c["base"]["body"], tex)
+        # third person: one skin, then lighter ones of the same picture
+        base = S11
+        bodies, metres, tex = self.light(f"{key}_body", body3, BODY)
+        body = bodies[0]
+        (arm,), _, tex1 = self.light(f"{key}_arms", arms, ARMS, around=torso)
+        body_mat = self.material(f"evr_quest_{key}_body", base["body"], tex)
         arms_mat = self.material(f"evr_quest_{key}_arms", FIRST["hands"], tex1)
-        if c["base"]["body"] != FIRST["body"]:
-            first_mat = self.material(f"evr_quest_{key}_torso", FIRST["body"], tex)
-        else:
-            first_mat = body_mat
-        uv, uv1 = at.texture_places(), at1.texture_places()
-        metres, metres1 = at.metres[at.group], at1.metres[at1.group]
-        n3 = len(body3["pos"])
-        price = lambda g: 0.3 + 0.7 * g["open"]  # noqa: E731  what lies deep inside may change more
-
-        # third person
-        base = c["base"]
         mesh = MeshList(self.base.read((A["CGMeshListResource"], base["model"])), self.base.read((A["CGMeshListResource#GPU"], base["model"])))
-        near = np.where(head(body3), HEAD_PRICE, np.where(self.hand(body3), HAND_PRICE, 1) * price(body3)) * (1 + 9 * self.glowing(body3))
-        # from further away the whole figure counts, and from far away fingers hardly do
-        mid = np.where(head(body3), 1.5, np.where(self.hand(body3), 2.0, 1) * price(body3))
-        far = np.where(head(body3), 1.5, np.where(self.hand(body3), 0.35, price(body3)))
-        lods = self.decimate(f"{key}_third", body3, uv[:n3], metres[:n3], near, BODY_TRIS[:2])
-        lods += self.decimate(f"{key}_third_mid", body3, uv[:n3], metres[:n3], mid, BODY_TRIS[2:3])
-        lods += self.decimate(f"{key}_third_far", body3, uv[:n3], metres[:n3], far, BODY_TRIS[3:])
-        v = self.vertices(body3, uv[:n3])
-        for i, t in zip(base["slots"], lods):
-            self.fill(mesh, i, v, t)
-        extra, scene = [], None
-        if c["own_visor"]:
-            # the glass keeps its texture places: they are the game's own visor's; the second set is an even stretch of it there
-            _, g = glass_parts[0]
-            g = cut(g, slice(None))
-            g["mat"] = np.zeros(len(g["pos"]), np.uint32)
-            a, b = mesh.get(base["visor"][0], 4, 0), mesh.get(base["visor"][0], 4, 1)
-            X = np.c_[a, np.ones(len(a))]
-            k, *_ = np.linalg.lstsq(X, b, rcond=None)
-            off = float(abs(X @ k - b).max())
-            check(off < 0.6, f"the visor's emote places are no stretch of its picture places ({off:.2f})")
-            print(f"  visor: emote places follow from the picture's within {off:.3f}", flush=True)
-            vis = self.vertices(g, g["uv"])
-            vis["uv1"], vis["colour"][:, 0] = np.c_[g["uv"], np.ones(len(g["uv"]))] @ k, 255
-            lods = self.decimate(f"{key}_visor", g, g["uv"], np.full(len(g["pos"]), 0.3), np.ones(len(g["pos"])), VISOR_TRIS)
-            for i, t in zip(base["visor"], lods):
-                self.fill(mesh, i, vis, t)
-        else:
-            # the game's own visor fits; the lit faceplate is drawn over it as glass that only glows
-            mat, g = max(glass_parts[1:], key=lambda x: x[1]["pos"][x[1]["tris"]].reshape(-1, 3)[:, 1].min())
-            g = cut(g, slice(None))
-            slots = {s: struct.unpack_from("<Q", b, o)[0] for b in (self.pc.read((W["CGMaterialResource"], mat)),) for s, o in material_slots(b).items()}
-            a = self.pictures.get(slots[EMISSIVE], 512)
-            r = a[..., :3].max(-1)
-            tex = symbol(f"evr_quest_{key}_faceplate_glow")
-            self.add_texture(tex, Image.fromarray((np.dstack([r, r * 0, r * 0, r * 0 + 1]) * 255 + 0.5).astype(np.uint8)))
-            glow = self.material(f"evr_quest_{key}_faceplate", base["glass"], {EMISSIVE: tex, BASE: BLACK, TRANSMIT: WHITE})
-            pairs, _ = archive_read(self.base.read((A["CArchiveResource"], base["model"])))
-            own = {r for t, r in pairs if t == A["CGMaterialResource"]}
-            scene, index, entry = scene_add(self.base.read((A["CGSceneResource"], base["model"])), own, glow, base["glass"])
-            extra = [glow]
-            v = self.vertices(g, g["uv"])
-            for i in base["visor"]:
-                s = mesh.slots[i]
-                n, m = len(s["streams"][0]), s["tris"].size
-                s["draws"].insert(1, self.ranged(s["draws"][0], n, len(g["pos"]), m, g["tris"].size, index, entry))
-                s["streams"] = [np.concatenate(x) for x in zip(s["streams"], pack(s["decl"], self.places(mesh, i, v)))]
-                s["tris"] = np.concatenate([s["tris"], g["tris"] + n])
-        self.model(c["third"], base["model"], mesh.write(), {base["body"]: body_mat}, extra, scene)
+        on = lambda g, m: np.full(len(g["pos"]), m)  # noqa: E731
+        second = self.decimate(f"{key}_second", body, on(body, metres), np.where(self.share(body, [HEAD_JOINT]) > 0.5, 3.0, 1.0), (SECOND,))[0]
+        bodies.insert(1, dict(body, tris=second))
+        for i, x in zip(base["slots"], bodies):
+            self.fill(mesh, i, self.vertices(x, x["uv"]), x["tris"])
+        # the glass keeps its texture places: they are the game's own visor's; the second set is an even stretch of it there
+        g = cut(glass, slice(None))
+        g["mat"] = np.zeros(len(g["pos"]), np.uint32)
+        a, b = mesh.get(base["visor"][0], 4, 0), mesh.get(base["visor"][0], 4, 1)
+        X = np.c_[a, np.ones(len(a))]
+        k, *_ = np.linalg.lstsq(X, b, rcond=None)
+        off = float(abs(X @ k - b).max())
+        check(off < 0.6, f"the visor's emote places are no stretch of its picture places ({off:.2f})")
+        print(f"  visor: emote places follow from the picture's within {off:.3f}", flush=True)
+        vis = self.vertices(g, g["uv"])
+        vis["uv1"], vis["colour"][:, 0] = np.c_[g["uv"], np.ones(len(g["uv"]))] @ k, 255
+        lods = self.decimate(f"{key}_visor", g, np.full(len(g["pos"]), 0.3), np.ones(len(g["pos"])), VISOR_TRIS)
+        for i, t in zip(base["visor"], lods):
+            self.fill(mesh, i, vis, t)
+        self.model(c["third"], base["model"], mesh.write(), {base["body"]: body_mat})
 
         # first person
         mesh = MeshList(self.base.read((A["CGMeshListResource"], FIRST["model"])), self.base.read((A["CGMeshListResource#GPU"], FIRST["model"])))
-        self.fill(mesh, 0, self.vertices(arms, uv1), self.decimate(f"{key}_arms", arms, uv1, metres1, price(arms) * (1 + 4 * self.glowing(arms)), (ARM_TRIS,))[0])
-        self.fill(mesh, 2, self.vertices(torso, uv[n3:]),
-                  self.decimate(f"{key}_torso", torso, uv[n3:], metres[n3:], price(torso), (TORSO_TRIS,))[0])
-        dot = {k: x[:3].copy() for k, x in self.vertices(torso, uv[n3:]).items()}  # the neck slot stays empty, as on PC
+        self.fill(mesh, 0, self.vertices(arm, arm["uv"]), arm["tris"])
+        # the torso is the third person's skin where the first person has one
+        middle = body["pos"][body["tris"]].mean(1)
+        there = np.linalg.norm(shell.closest(shell.scene_of(torso["pos"], torso["tris"]), middle)[0] - middle, axis=1) < 0.006
+        g = cut(body, there)
+        self.fill(mesh, 2, self.vertices(g, g["uv"]), self.decimate(f"{key}_torso", g, on(g, metres), on(g, 1.0), (TORSO_TRIS,))[0])
+        dot = {k: x[:3].copy() for k, x in self.vertices(g, g["uv"]).items()}  # the neck slot stays empty, as on PC
         dot["pos"][:] = (0, 1, 0)
         self.fill(mesh, 1, dot, np.array([[0, 1, 2]]))
-        self.model(c["first"], FIRST["model"], mesh.write(), {FIRST["body"]: first_mat, FIRST["hands"]: arms_mat})
+        self.model(c["first"], FIRST["model"], mesh.write(), {FIRST["body"]: body_mat, FIRST["hands"]: arms_mat})
 
         # booster
         m = Model(self.pc, c["booster"], self.joint_map)
@@ -1118,7 +1137,7 @@ class Maker:
         like = BOOSTER["model"]
         self.put("CGMaterialResource", c["booster"], material_with(self.base.read((A["CGMaterialResource"], like)), tex), like)
         mesh = MeshList(self.base.read((A["CGMeshListResource"], like)), self.base.read((A["CGMeshListResource#GPU"], like)))
-        lods = self.decimate(f"{key}_booster", g, None, at.metres[at.group], price(g), c["booster_tris"])
+        lods = self.decimate(f"{key}_booster", g, at.metres[at.group], 0.3 + 0.7 * g["open"], c["booster_tris"])
         v = self.vertices(g, at.texture_places())
         v["colour"][:] = (0, 0, 0, 255)
         for i, t in zip(BOOSTER["slots"], lods):
