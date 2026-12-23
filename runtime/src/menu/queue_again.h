@@ -4,7 +4,9 @@
 // has stored. Cancelling a search leaves the queue as it is, and CR15NetMatchmakerQueues::SwitchToQueueForMatchType does
 // nothing when the next search wants the same queue. So the next answer is the same number, nothing is said, and the pop-up
 // never opens again until the game restarts. Before that function runs, this makes the queue's place unknown, as in a first
-// search: the next answer (they come every second) is a change again. The player keeps the place in line at the server.
+// search: the next answer is a change again. The queue asks once a second, and a lobby is often found sooner than that, so
+// the pop-up would still be missed: the time of its last question is cleared too, and it asks in the next frame, as fast as
+// a first search hears from joining. The player keeps the place in line at the server.
 #pragma once
 
 #include <cstddef>
@@ -19,7 +21,7 @@ enum class Again { No, PlaceSaidAnew, JoinsAnew };
 template <typename Read>
 Again SearchAgain(std::uint64_t queues, std::uint64_t type, Read&& read) {
   constexpr std::size_t kTypes = 0x50, kCount = 0x58, kQueues = 0x68, kCurrent[] = {0x80, 0x88};  // social, the others
-  constexpr std::size_t kState = 0x58, kPlace = 0x5c;
+  constexpr std::size_t kState = 0x58, kPlace = 0x5c, kAskedAt = 0x64;  // kAskedAt: seconds; asks again when now - it >= 1 (Update)
   constexpr std::int32_t kNone = 0, kQueued = 1, kUnknown = -1;
   std::uint64_t types = 0, count = 0, list = 0, queue = 0;
   if (queues == 0 || !read(queues + kTypes, &types, 8) || !read(queues + kCount, &count, 8) || !read(queues + kQueues, &list, 8) ||
@@ -43,6 +45,8 @@ Again SearchAgain(std::uint64_t queues, std::uint64_t type, Read&& read) {
     }
     if (state != kQueued || place == kUnknown) return Again::No;
     std::memcpy(reinterpret_cast<void*>(queue + kPlace), &kUnknown, 4);
+    constexpr std::uint32_t kLongAgo = 0;
+    std::memcpy(reinterpret_cast<void*>(queue + kAskedAt), &kLongAgo, 4);
     return Again::PlaceSaidAnew;
   }
   return Again::No;

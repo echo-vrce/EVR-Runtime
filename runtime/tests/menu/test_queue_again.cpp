@@ -39,10 +39,14 @@ TEST(QueueAgain, TheSamePlaceIsSaidAgainInASecondSearch) {
   Game::Put(Game::At(g.queues) + 0x80, Game::At(g.social));
   g.Set(Game::At(g.social), 1, 1);
   Game::Put(Game::At(g.social) + 0x60, 42, 4);
+  Game::Put(Game::At(g.social) + 0x64, 5000, 4);  // asked just now
+  Game::Put(Game::At(g.social) + 0x68, 77, 4);
   EXPECT_EQ(g.Search(11), Again::PlaceSaidAnew);
   EXPECT_EQ(Game::Get(Game::At(g.social) + 0x5c), -1);
   EXPECT_EQ(Game::Get(Game::At(g.social) + 0x58), 1);   // still in line
   EXPECT_EQ(Game::Get(Game::At(g.social) + 0x60), 42);  // the time stays on the bar
+  EXPECT_EQ(Game::Get(Game::At(g.social) + 0x64), 0);   // asks at once: a lobby can be found before the next second
+  EXPECT_EQ(Game::Get(Game::At(g.social) + 0x68), 77);
   EXPECT_EQ(g.Search(11), Again::No);                   // not known yet: nothing to do
 }
 
