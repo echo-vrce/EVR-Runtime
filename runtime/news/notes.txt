@@ -1,3 +1,4 @@
-0.11.8
-- Quest: map models are drawn once
-- Quest: lighter Combat map tables
+0.11.9
+- New friends menu, with stats
+- Party fixes
+- Quest: lighter effects
