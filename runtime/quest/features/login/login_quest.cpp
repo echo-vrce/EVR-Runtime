@@ -22,6 +22,7 @@
 #include "hook/hook.h"
 #include "log/log.h"
 #include "login/login.h"
+#include "social/login_key.h"
 #include "module/module.h"
 #include "platform/platform.h"
 
@@ -224,6 +225,9 @@ std::uint64_t SendLoginHook(void* user, void* json) {
         str(json, "evr_runtime|platform", "quest");
         str(json, "evr_runtime|channel", "stable");
         num(json, "evr_runtime|social", evr_login::kSocialLevel);
+        static const std::string key = evr::Sha256Hex(evr_social::login_key::Secret());
+        str(json, "evr_runtime|login_key", key.c_str());
+        evr_social::login_key::DeclaredFlag() = true;
         log::Log("login: declared evr_runtime version=%s platform=quest", S().version.c_str());
     } else {
         log::Log("login: request sent, evr_runtime not declared");
@@ -269,13 +273,24 @@ void Prepare(const std::string& root, const std::string& package, const char* ve
             config = evr::MakeDirs(root) && evr::WriteFileAtomic(path, DefaultGameConfig()) ? "written (EchoVRCE, no account)"
                                                                                             : "could NOT be written";
     }
-    const ConfigView v = ReadConfig(path.empty() ? "" : evr::ReadFile(path));
+    std::string text = path.empty() ? "" : evr::ReadFile(path);
+    const auto store = [](const std::string& host) {
+        return evr::DataDir() + "/session-" + evr::Sha256Hex(host).substr(0, 16) + ".json";
+    };
+    if (text == OldDefaultGameConfig() && evr::WriteFileAtomic(path, DefaultGameConfig())) {
+        config = "brought up to date";
+        const std::string from = store(ReadConfig(text).apiHost);
+        text = DefaultGameConfig();
+        if (access(from.c_str(), F_OK) == 0 && rename(from.c_str(), store(ReadConfig(text).apiHost).c_str()) != 0)
+            log::Log("login: the session of the old config could not be moved");
+    }
+    const ConfigView v = ReadConfig(text);
     s.passwordLogin = v.passwordLogin;
     s.apiHost = v.apiHost;
     const std::string key = !v.httpKey.empty() ? v.httpKey : EVR_QUEST_HTTP_KEY;
     // One session per server: after CHANGE CONFIG (or an edited config.json) no server is sent another one's token.
     const std::string old = evr::DataDir() + "/session.json";  // up to 0.10.12: the server of the config in use
-    s.storePath = evr::DataDir() + "/session-" + evr::Sha256Hex(v.apiHost).substr(0, 16) + ".json";
+    s.storePath = store(v.apiHost);
     if (!v.apiHost.empty() && access(old.c_str(), F_OK) == 0 &&
         (access(s.storePath.c_str(), F_OK) == 0 ? unlink(old.c_str()) : rename(old.c_str(), s.storePath.c_str())) != 0)
         log::Log("login: the old session file could not be moved");

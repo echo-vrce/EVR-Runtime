@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "features/social/social_token.h"
+#include "social/login_key.h"
 
 using namespace evr::quest::social;
 
@@ -109,6 +110,33 @@ TEST(SocialToken, AServerWithoutTheRouteIsToldFromAWrongPassword) {
     EXPECT_EQ(c.Get(kTokenNoRouteRetryMs - 1, "http://127.0.0.1:1", "42", "pw", s.Fn(), &ev, &st), "");
     EXPECT_EQ(ev, TokenEvent::kRetryWait);
     EXPECT_EQ(s.calls, 1);
+}
+
+TEST(SocialToken, ByTheGamesLoginAsksAgainUntilThePlayerIsIn) {
+    FakeServer s;
+    s.reply.ok = true;
+    s.reply.status = 401;
+    s.reply.body = "not logged in";
+    TokenCache c;
+    TokenEvent ev;
+    long st;
+    EXPECT_EQ(c.GetByLogin(0, "http://127.0.0.1:1", s.Fn(), &ev, &st), "");
+    EXPECT_EQ(ev, TokenEvent::kNotLoggedIn);
+    EXPECT_EQ(c.Account(), 0u);
+    EXPECT_EQ(s.lastBody, "{\"login_key\":\"" + evr_social::login_key::Secret() + "\"}");
+    s.reply = Ok("{\"access_token\":\"tok-DDDD-4444\",\"expires_in\":600,\"discord_id\":\"123456789012345678\"}");
+    EXPECT_EQ(c.GetByLogin(evr_social::login_key::kPendingRetryMs - 1, "http://127.0.0.1:1", s.Fn(), &ev, &st), "");
+    EXPECT_EQ(c.GetByLogin(evr_social::login_key::kPendingRetryMs, "http://127.0.0.1:1", s.Fn(), &ev, &st), "tok-DDDD-4444");
+    EXPECT_EQ(c.Account(), 123456789012345678ULL);
+    EXPECT_EQ(s.calls, 2);
+    // An Atlas that does not know login keys answers "bad request": asked again rarely.
+    TokenCache old;
+    s.reply.status = 400;
+    s.reply.body = "bad request";
+    EXPECT_EQ(old.GetByLogin(0, "http://127.0.0.1:1", s.Fn(), &ev, &st), "");
+    EXPECT_EQ(ev, TokenEvent::kNotOnServer);
+    EXPECT_EQ(old.GetByLogin(kTokenRetryMs, "http://127.0.0.1:1", s.Fn(), &ev, &st), "");
+    EXPECT_EQ(ev, TokenEvent::kRetryWait);
 }
 
 TEST(SocialToken, FailureWaitsTheRetryWindow) {

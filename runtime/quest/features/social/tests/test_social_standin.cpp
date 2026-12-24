@@ -18,6 +18,7 @@
 #include <thread>
 
 #include "features/social/social_quest.h"
+#include "social/login_key.h"
 
 using namespace evr::quest::social;
 
@@ -292,6 +293,27 @@ TEST(SocialGameConfig, NoCredentialsSendsNothingButKeepsTheAddress) {
     EXPECT_EQ(Token(), "");
     EXPECT_EQ(ServiceBase(), Here());
     EXPECT_EQ(Server().requests, before);
+}
+
+// The usual player: linked with the code, no password anywhere. The game's login is enough, and says who they are.
+TEST(SocialGameConfig, NoCredentialsButLoggedIn) {
+    const std::string d = Dir("cfg-code");
+    Put(d + "/evr-on-social", "");
+    Put(d + "/config.json", Cfg(Here(), "displayname=n"));
+    Install(d, 0, d + "/config.json");
+    const std::string keep = Server().replyBody;
+    Server().replyBody = "{\"access_token\":\"tok-by-login-1\",\"expires_in\":600,\"discord_id\":\"777000111222\"}";
+    const int before = Server().requests;
+    EXPECT_EQ(Token(), "");  // the game has not logged in
+    evr_social::login_key::DeclaredFlag() = true;
+    EXPECT_EQ(TokenNow(), "");
+    EXPECT_EQ(Server().requests, before);
+    EXPECT_EQ(Token(), "tok-by-login-1");
+    EXPECT_EQ(TokenNow(), "tok-by-login-1");
+    EXPECT_EQ(Server().requests, before + 1);
+    EXPECT_EQ(AccountId(), 777000111222ULL);
+    evr_social::login_key::DeclaredFlag() = false;
+    Server().replyBody = keep;
 }
 
 TEST(SocialGameConfig, MalformedJsonSendsNothing) {
