@@ -1,4 +1,4 @@
-// The edits on the store APK's own scripts (TABLES: lib<16 hex>.so of six scripts), on copies and once through dlopen.
+// The edits on the store APK's own scripts (TABLES: lib<16 hex>.so of nine scripts), on copies and once through dlopen.
 #include <dlfcn.h>
 #include <gtest/gtest.h>
 #include <sys/mman.h>
@@ -66,7 +66,8 @@ protected:
 
 TEST_F(ScriptPatches, OnlyTheNodesChange) {
     const struct { std::string name; Words at; } want[] = {
-        {kTablet, {0x28530}}, {kBar, {0x62418, 0x62ec4}}, {kMenu, {0x11fd8}}, {kCard, {0x100b0, 0x10204}}};
+        {kTablet, {0x28530}}, {kBar, {0x62418, 0x62ec4}}, {kMenu, {0x11fd8}}, {kCard, {0x100b0, 0x10204}},
+        {"lib991bbec05cde117f.so", {0x21884}}, {"libbeaac7bfb1ce12bd.so", {0x2f1f0, 0x3057c}}, {"lib9ec2d0066a8f2b85.so", {0x21084}}};
     for (const auto& w : want) {
         Copy c(w.name);
         for (int again = 0; again < 2; ++again) {

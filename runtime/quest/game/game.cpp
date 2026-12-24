@@ -34,6 +34,7 @@
 #include "features/updates/updates_quest.h"
 #include "features/veilnet/veilnet_quest.h"
 #include "features/queue/queue_quest.h"
+#include "features/quit/quit_quest.h"
 #include "features/scripts/script_patches.h"
 #include "features/scripts/scripts_quest.h"
 #include "features/station/station_quest.h"
@@ -600,6 +601,7 @@ void SetUp(const std::string& root) {
     evr::quest::fullview::Install(h, m.bias, root);
     evr::quest::drawset::Install(h, m.bias, root);
     evr::quest::settingspage::Install(h, m.bias);     // before VR starts and the menu loads (evr-on-settingspage)
+    evr::quest::quit::Install(h, m.bias, root);       // the menu's QUIT closes the game
     evr::quest::profiler::SetViewSource(&evr::quest::fullview::View);
     evr::quest::profiler::SetPoolSource(&evr::quest::gameheap::Free);
     evr::quest::profiler::Install(h, m.bias, root);   // evr-on-profiler

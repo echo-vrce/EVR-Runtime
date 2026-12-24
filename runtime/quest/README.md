@@ -114,6 +114,7 @@ The runtime logs it once at start: `features stage B: <name> (default|on-file), 
 | drawset | B | `evr-off-drawset` (off entirely) | `evr-on-drawset` (no change) | less work for each draw (`features/drawset`) |
 | sharpmenu | B | `evr-off-sharpmenu` (off entirely) | `evr-on-sharpmenu` (no change) | the headset sharpens the menu's image |
 | settingspage | B | `evr-off-settingspage` (off entirely) | `evr-on-settingspage` (no change) | the page EVR-Runtime in the settings menu |
+| quit | B | `evr-off-quit` (off entirely) | `evr-on-quit` (no change) | the menu's QUIT closes the game (`features/quit`) |
 
 Test switches (`evr-test-*`, `evr-nohook-<label>`, `evr-selftest-http`, `evr-off-crashlog`, `evr-off-guard`) are not in the table and keep their meaning. Tools: `tools/season_check.sh` clears every switch file before its launch, so with no argument it now measures the DEFAULT (the nine at stage B); `stageA` as its second argument lays the nine `evr-look-` files (every feature at stage A, the old no-file folder). `tools/worn_check.sh` reads the recorder only and touches no switch file.
 

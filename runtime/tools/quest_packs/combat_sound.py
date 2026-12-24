@@ -1,7 +1,7 @@
 """Puts a line of PC's EchoCombat into the Quest pack's sound bank: the announcer says CIRCUIT BREAKER, as on PC since 2.0.10,
 not NEUTRON. Writes <work>/combat/<type>.<name> for build_content.py. Run it after combat_libs.py (that one empties the folder).
 
-    python -I combat_sound.py --work <work> --line <EchoCombat's assets/vo/point.wav>
+    python -I combat_sound.py --work <work> --line runtime/combatpack/circuit_breaker.wav
 
 A Quest bank resource: u64 size of the bank, zeros up to byte 256, the bank (BKHD, DIDX, DATA, HIRC), 8 bytes. Made from the
 game's files: never commit or upload the output from here.

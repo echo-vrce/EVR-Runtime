@@ -5,7 +5,7 @@ is made from the game's files: it never goes to git, GitHub or a release.
 
     python -I prepare.py        --work <empty folder> --base _data.zip --addon <add-on zip> --orig <store apk> --working <combat apk>   # 5 GB
     python -I combat_libs.py    --work <work> --working <combat apk> --sources <echoquest-combat> --ndk <NDK r27c>
-    python -I combat_sound.py   --work <work> --line <EchoCombat's assets/vo/point.wav>
+    python -I combat_sound.py   --work <work> --line runtime/combatpack/circuit_breaker.wav
     python -I build_content.py  --work <work> --out <out> --slim <slim.cpp, built with -O2>
     python -I sight.py ...           # its own text says how: puts afk/evr_sight.bin, _movers.bin and _blocks.bin into content-xmas.zip (minutes of ray casting)
                                      # and again with --combat <content-combat.zip>: afk/evr_sight_combat*.bin

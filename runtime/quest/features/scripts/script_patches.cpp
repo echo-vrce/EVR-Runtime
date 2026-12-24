@@ -40,6 +40,13 @@ constexpr Node kNodes[] = {
     // The main menu's EARLY QUIT card: never shown.
     {"lib346ee5436c2e559e.so", 0xfff0, 52, 48, 0xfacf7ff4268f6a27ULL, 0x0a0d0100, 0x2a1f03e0, Kind::kAlways},  // expression_d41d4a30_shouldexecute
     {"lib346ee5436c2e559e.so", 0x10144, 52, 48, 0x80afa33b692659eaULL, 0x0a0d0100, 0x2a1f03e0, Kind::kAlways},  // expression_e3ad31c7_shouldexecute
+    // FRIENDS in the main menu and in the match menu opens Meta's invite window, which does nothing any more. Both scripts
+    // take the button away when "the headset is a Quest" is false, as on PC.
+    {"lib991bbec05cde117f.so", 0x217f8, 39, 35, 0x7dbd98557ce5df8dULL, 0x0a0c0160, 0x2a1f03e0, Kind::kAlways},  // expression_3d9aa682_condition
+    {"libbeaac7bfb1ce12bd.so", 0x2f164, 39, 35, 0xda9fa976e3547334ULL, 0x0a0c0160, 0x2a1f03e0, Kind::kAlways},  // expression_3fe3116c_condition
+    // QUIT in a match: the same test skips "are you sure", because the headset's own window asked (features/quit).
+    {"libbeaac7bfb1ce12bd.so", 0x304f0, 39, 35, 0x79748d0102301a47ULL, 0x0a0c0160, 0x2a1f03e0, Kind::kAlways},  // expression_8447c363_condition
+    {"lib9ec2d0066a8f2b85.so", 0x20ff8, 39, 35, 0xd3a335b287c41d6dULL, 0x0a0c0160, 0x2a1f03e0, Kind::kAlways},  // expression_ad05ab88_condition
 };
 constexpr std::size_t kNodeCount = sizeof kNodes / sizeof kNodes[0];
 // The only script with texts of evr_wording::kRewrites (all 465 were searched).

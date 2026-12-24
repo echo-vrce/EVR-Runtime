@@ -31,6 +31,8 @@ seen on a headset. The switches are empty files in the EVR folder (`README.md`).
 | Kept shader pipelines | Quest only: writes the cache file Echo reads at each start | on; `evr-off-pipelines` | file format tests; in the game: not tested |
 | Sharper menu picture | Quest only: asks the headset's compositor to sharpen, menu only | on; `evr-off-sharpmenu` | tests; in the game: not tested |
 | Settings page EVR-Runtime | Quest only so far: resolution, refresh rate, flip hands, remove combat; its logic is shared (`menu/evr_settings.h`) | on; `evr-off-settingspage` | tests; hooks install in the real game on an emulator; on a headset: not tested |
+| QUIT in the menus | Quest only: Echo asked for a headset window that is gone; now it closes the game, in a match after "are you sure" | on; `evr-off-quit` | tests with stand-ins; on a headset: not tested |
+| FRIENDS button in the menus | taken away, as on PC | on; `evr-off-scriptpatches` | tests on the store APK's scripts |
 | Hand tracking and OpenXR | through `libvrapi.so` | on | stage on the emulator |
 
 ## First headset round, in this order

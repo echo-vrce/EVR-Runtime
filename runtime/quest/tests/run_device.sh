@@ -3,7 +3,7 @@
 # No Docker. Builds and runs in parallel (JOBS, default 8); prints one line per test and the failures.
 # Needs NDK, OUT (a build folder), DEPS (googletest-src, nlohmann_json-src and zstd-src, as CMake's _deps), HTTP_LIB
 # (libevr_http_quest.a for aarch64-linux-android), ADB, SERIAL. TABLES: make_tables.py's output; the createjoin,
-# updates, regions and script_patches (six lib<16 hex>.so of the APK) tests that read the game's real tables fail without it. ONLY: a regular expression of test names.
+# updates, regions and script_patches (nine lib<16 hex>.so of the APK) tests that read the game's real tables fail without it. ONLY: a regular expression of test names.
 set -u
 cd "$(dirname "$0")/../../.."
 : "${NDK:?}" "${OUT:?}" "${DEPS:?}" "${HTTP_LIB:?}" "${SERIAL:?}"; ADB="${ADB:-adb} -s $SERIAL"; JOBS=${JOBS:-8}
@@ -59,6 +59,7 @@ t fullview $F/fullview/tests/test_fullview.cpp $F/fullview/fullview_quest.cpp ru
 t drawset $F/drawset/tests/test_drawset.cpp $F/drawset/drawset_quest.cpp runtime/quest/hook/import_hook.cpp $HOOK
 t xr_layers $F/sharpmenu/tests/test_xr_layers.cpp
 t settingspage $F/settingspage/tests/test_settingspage.cpp $F/settingspage/settingspage_quest.cpp $LOG
+t quit $F/quit/tests/test_quit.cpp $F/quit/quit_quest.cpp $HOOK -landroid
 t profile_rules $F/profiler/tests/test_profile_rules.cpp
 t draw_census $F/profiler/tests/test_draw_census.cpp $F/profiler/draw_census.cpp $HOOK runtime/quest/hook/import_hook.cpp $NET
 t profiler_standin -Wl,--export-dynamic $F/profiler/tests/test_profiler_standin.cpp $F/profiler/profiler_quest.cpp $F/profiler/draw_census.cpp $HOOK runtime/quest/hook/import_hook.cpp $NET
