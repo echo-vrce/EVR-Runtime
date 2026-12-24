@@ -15,6 +15,7 @@
 #include <mutex>
 #include <thread>
 
+#include "features/cdn/cdn_quest.h"
 #include "features/login/login_core.h"
 #include "features/login/login_pins.h"
 #include "features/social/social_token.h"
@@ -28,6 +29,12 @@
 
 #ifndef EVR_QUEST_HTTP_KEY
 #define EVR_QUEST_HTTP_KEY ""  // set at release (CMake cache variable of the same name); never in git
+#endif
+#ifndef EVR_BUILD
+#define EVR_BUILD "dev"
+#endif
+#ifndef EVR_COMMIT
+#define EVR_COMMIT ""
 #endif
 
 namespace evr::quest::login {
@@ -221,14 +228,17 @@ std::uint64_t SendLoginHook(void* user, void* json) {
         const auto str = reinterpret_cast<void (*)(void*, const char*, const char*)>(g_setString);
         const auto num = reinterpret_cast<void (*)(void*, const char*, long long)>(g_setInt);
         str(json, "evr_runtime|version", S().version.c_str());
-        str(json, "evr_runtime|build", S().version.c_str());
+        str(json, "evr_runtime|build", EVR_BUILD);
+        str(json, "evr_runtime|commit", EVR_COMMIT);
         str(json, "evr_runtime|platform", "quest");
-        str(json, "evr_runtime|channel", "stable");
+        const std::string channel = cdn::LoaderChannel();
+        if (!channel.empty()) str(json, "evr_runtime|channel", channel.c_str());
         num(json, "evr_runtime|social", evr_login::kSocialLevel);
         static const std::string key = evr::Sha256Hex(evr_social::login_key::Secret());
         str(json, "evr_runtime|login_key", key.c_str());
         evr_social::login_key::DeclaredFlag() = true;
-        log::Log("login: declared evr_runtime version=%s platform=quest", S().version.c_str());
+        log::Log("login: declared evr_runtime version=%s build=%s channel=%s platform=quest", S().version.c_str(), EVR_BUILD,
+                 channel.empty() ? "(not known yet)" : channel.c_str());
     } else {
         log::Log("login: request sent, evr_runtime not declared");
     }

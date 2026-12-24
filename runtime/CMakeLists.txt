@@ -56,6 +56,7 @@ add_executable(evr_tests
   tests/updates/test_updates.cpp
   tests/earlyquit/test_lockout_rules.cpp
   tests/menu/test_wording.cpp
+  tests/menu/test_build_line.cpp
   tests/menu/test_region_labels.cpp
   tests/menu/test_guild_row.cpp
   tests/menu/test_queue_again.cpp
@@ -166,6 +167,11 @@ execute_process(COMMAND git describe --always --dirty --tags WORKING_DIRECTORY $
   OUTPUT_VARIABLE EVR_GIT_BUILD OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
 execute_process(COMMAND git rev-parse --short HEAD WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
   OUTPUT_VARIABLE EVR_GIT_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+# This build's own version, the workspace Cargo.toml's (the release's and the Quest's number).
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../Cargo.toml" EVR_CARGO_VERSION REGEX "^version = ")
+string(REGEX REPLACE "^version = \"([^\"]+)\".*" "\\1" EVR_CARGO_VERSION "${EVR_CARGO_VERSION}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../Cargo.toml")
+target_compile_definitions(evr_runtime PRIVATE EVR_VERSION="${EVR_CARGO_VERSION}")
 if(EVR_GIT_BUILD)
   target_compile_definitions(evr_runtime PRIVATE EVR_BUILD="${EVR_GIT_BUILD}" EVR_COMMIT="${EVR_GIT_COMMIT}")
 endif()

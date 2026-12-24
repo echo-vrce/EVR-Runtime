@@ -10,8 +10,8 @@ namespace evr_login {
 inline constexpr int kSocialLevel = 1;
 
 /// Hooks the login-service send so the login profile carries {"evr_runtime":{version,build,commit,platform,channel,
-/// social}}. `version` is the loader's version string.
-bool Install(const char* version);
+/// social}}.
+bool Install();
 
 /// This boot's update channel, "stable" or "beta" (the loader asks Atlas for it). Empty while it is not known yet.
 std::string UpdateChannel();

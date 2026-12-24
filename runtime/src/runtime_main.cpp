@@ -200,7 +200,7 @@ extern "C" __declspec(dllexport) int EvrRuntimeStart(const char* version) {
     // change (menus, item list, content sets, friends, queue, updates) is skipped: with them the server failed
     // to load the lobby level ("[NETGAME] Failed to load level", mpl_lobby_b2, 2026-11-18).
     evr::Log(evr::LogLevel::Info, "[EVR] server launch (-server): client changes skipped");
-    evr_login::Install(version);
+    evr_login::Install();
     if (combat) evr_combat::InstallGear(true);
     return 0;
   }
@@ -234,7 +234,7 @@ extern "C" __declspec(dllexport) int EvrRuntimeStart(const char* version) {
     evr_ovrdiag::Install(OvrStandupSetting());
   else
     evr_platform::Install(OvrAlwaysStandinSetting());
-  evr_login::Install(version);
+  evr_login::Install();
   if (logEvents > 0) evr_unlocks_probe::Install();
   evr_cdn::Start();
   evr_updates::InstallNewsTexture();  // after the CDN: the release's update art wins over any pack

@@ -43,6 +43,9 @@ void UseContent(const char* id, bool use);
 /// False: the game must not send this event (a press on a terminal while content downloads). Game-loop thread.
 bool AllowEvent(std::uint64_t space, std::uint64_t event);
 
+/// The loader's update channel ("stable" or "beta"), "" while not known.
+std::string LoaderChannel();
+
 // ---- the parts ----
 
 void InstallObservers(const std::string& root, void* libr15, std::uint64_t bias);

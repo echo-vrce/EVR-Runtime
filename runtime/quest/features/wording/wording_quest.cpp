@@ -23,6 +23,15 @@
 #include "cdn/cdn_progress.h"
 #include "evr/ui_text.h"
 #include "game/switches.h"
+#include "menu/build_line.h"
+
+#ifndef EVR_QUEST_VERSION
+#define EVR_QUEST_VERSION "unknown"
+#endif
+
+namespace evr::quest::cdn {
+std::string LoaderChannel();  // features/cdn/cdn_quest.h, whose own includes this library does not have
+}
 
 namespace evr::quest::wording {
 namespace {
@@ -63,6 +72,8 @@ Ret DSetText(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, ui
     if (const char* g = evr::quest::regions::FilterText(a2, text)) text = g;  // lane U3: the GUILD row's hint (stage B)
     if (const char* c = evr::quest::invite::FilterText(a2, text)) text = c;  // the created invite code
     if (const char* f2 = evr_party::FriendReword(text, evr::quest::party::FriendTextWanted())) text = f2;  // the invite popup
+    if (g_stageB.load(std::memory_order_relaxed))  // the main menu's build line
+        if (const char* b = evr_build_line::Text(a2, text, EVR_QUEST_VERSION, &evr::quest::cdn::LoaderChannel)) text = b;
     uitext::SawText(a0, a1, a2, text);
     const char* ours = nullptr;
     const bool on = g_stageB.load(std::memory_order_relaxed);

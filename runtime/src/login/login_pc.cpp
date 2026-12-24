@@ -57,7 +57,8 @@ constexpr std::uint8_t kProviderSendPrologue[] = {0x48, 0x89, 0x5C, 0x24, 0x10, 
 SendFn g_send = nullptr;
 ProviderSendFn g_providerSend[std::size(kProviders)] = {};
 HMODULE g_provider[std::size(kProviders)] = {};
-std::string g_version = "0.0.0", g_channel = "stable";
+const std::string g_version = EVR_VERSION;  // this build's, not the name of the folder it was put in
+std::string g_channel = "stable";
 
 bool Matches(std::uint64_t va, const std::uint8_t (&prologue)[16]) {
   void* at = evr::ResolveVA(va);
@@ -168,9 +169,7 @@ std::string UpdateChannel() {
   return n < sizeof(buf) ? std::string(buf, n) : std::string();
 }
 
-bool Install(const char* version) {
-  if (version != nullptr && *version) g_version = version;
-  if (!g_version.empty() && g_version[0] == 'v') g_version.erase(0, 1);
+bool Install() {
   g_channel = ChannelSetting();
   return evr::HookVA(kSendVA, kSendPrologue, reinterpret_cast<void*>(&SendHook), reinterpret_cast<void**>(&g_send),
                      "login service send (evr_runtime declaration)");

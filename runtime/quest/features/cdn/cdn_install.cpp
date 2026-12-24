@@ -32,17 +32,6 @@ Settings g_settings;  // set by Start, before g_on
 
 constexpr unsigned kGoodAfterFrames = 600;  // about 8 s of the game's loop: the menu's level has loaded
 
-/// The loader's update channel, "" while not known.
-std::string LoaderChannel() {
-    using Fn = std::size_t (*)(unsigned char*, std::size_t);
-    void* loader = ::dlopen("libevr_loader.so", RTLD_NOW | RTLD_NOLOAD);
-    const auto fn = loader == nullptr ? nullptr : reinterpret_cast<Fn>(::dlsym(loader, "EvrUpdateChannel"));
-    if (loader != nullptr) ::dlclose(loader);  // it stays: the app links it
-    unsigned char b[32] = {};
-    const std::size_t n = fn == nullptr ? 0 : fn(b, sizeof b);
-    return n > 0 && n <= sizeof b ? std::string(reinterpret_cast<char*>(b), n) : std::string();
-}
-
 /// A season flag of the player's own (test builds): the combat layer then mounts its own Christmas package.
 bool OwnSeason(const std::string& files) {
     for (const char* season : {"xmas", "hall", "summ"})
@@ -90,6 +79,16 @@ void Prepare(const std::string& root) {
 }
 
 }  // namespace
+
+std::string LoaderChannel() {
+    using Fn = std::size_t (*)(unsigned char*, std::size_t);
+    void* loader = ::dlopen("libevr_loader.so", RTLD_NOW | RTLD_NOLOAD);
+    const auto fn = loader == nullptr ? nullptr : reinterpret_cast<Fn>(::dlsym(loader, "EvrUpdateChannel"));
+    if (loader != nullptr) ::dlclose(loader);  // it stays: the app links it
+    unsigned char b[32] = {};
+    const std::size_t n = fn == nullptr ? 0 : fn(b, sizeof b);
+    return n > 0 && n <= sizeof b ? std::string(reinterpret_cast<char*>(b), n) : std::string();
+}
 
 void Start(const std::string& root) {
     const std::string data = evr::DataDir();

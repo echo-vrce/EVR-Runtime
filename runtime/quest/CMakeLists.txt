@@ -125,6 +125,15 @@ target_sources(evr-runtime PRIVATE features/profiler/profiler_quest.cpp features
 target_link_libraries(evr-runtime PRIVATE evr_quest_updates evr_quest_createjoin evr_quest_social evr_quest_party android)
 # Sign-in (features/login). EVR_QUEST_HTTP_KEY: the community server's RPC key, given at release, never in git.
 target_sources(evr-runtime PRIVATE features/login/login_core.cpp features/login/login_quest.cpp)
+# The login declaration's build and commit, as on PC (runtime/CMakeLists.txt).
+execute_process(COMMAND git describe --always --dirty --tags WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    OUTPUT_VARIABLE EVR_GIT_BUILD OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+execute_process(COMMAND git rev-parse --short HEAD WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    OUTPUT_VARIABLE EVR_GIT_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(EVR_GIT_BUILD)
+    set_property(SOURCE features/login/login_quest.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+        "EVR_BUILD=\"${EVR_GIT_BUILD}\"" "EVR_COMMIT=\"${EVR_GIT_COMMIT}\"")
+endif()
 set(EVR_QUEST_HTTP_KEY "" CACHE STRING "Atlas runtime HTTP key for the device sign-in RPCs")
 if(EVR_QUEST_HTTP_KEY)
     set_property(SOURCE features/login/login_quest.cpp APPEND PROPERTY COMPILE_DEFINITIONS

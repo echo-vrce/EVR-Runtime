@@ -19,6 +19,8 @@
 #include "evr/core.h"
 #include "evr/frame.h"
 #include "evr/ui_text.h"
+#include "login/login.h"
+#include "menu/build_line.h"
 #include "menu/wording.h"
 #include "party/friend_requests.h"
 #include "party/party.h"
@@ -26,7 +28,8 @@
 namespace evr_wording {
 namespace {
 
-const char* Filter(std::uint64_t /*item*/, const char* text) {
+const char* Filter(std::uint64_t item, const char* text) {
+  if (const char* line = evr_build_line::Text(item, text, EVR_VERSION, &evr_login::UpdateChannel)) return line;
   if (const char* ours = evr_party::FriendReword(text, evr_party::FriendTextWanted())) return ours;
   return Reword(text);
 }
