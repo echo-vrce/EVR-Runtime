@@ -12,7 +12,8 @@
 //   username / proof / token       its login and Echo signs in to the community server with its own config
 //   friends / rooms / invites /    empty lists, or a non-transient "not available" error the game logs and ignores
 //   purchases / rich presence
-//   microphone / VoIP / packets    handles that produce no data (voice is not carried by this stand-in yet)
+//   microphone                     real: WASAPI capture (microphone_pc.h)
+//   VoIP / packets                 handles that produce no data (the game encodes and decodes voice with pnsrad)
 // Replies arrive through ovr_PopMessage on the next poll, exactly as they would from Meta's loader.
 //
 // pnsovr validates that the LibOVRPlatform it loads comes from the Oculus runtime path, so this cannot simply replace
@@ -613,13 +614,10 @@ NOOPFN(ovr_RichPresenceOptions_SetMaxCapacity)
 NOOPFN(ovr_RichPresenceOptions_SetStartTime)
 
 // ---------------------------------------------------------------------------
-// microphone, VoIP and peer-to-peer packets: present but produce no data (no voice yet)
+// microphone: real capture. VoIP and peer-to-peer packets: present but produce no data; the game does not need them
+// (voice is encoded, sent and decoded by the game itself with pnsrad's Opus)
 // ---------------------------------------------------------------------------
-EXPORT void* ovr_Microphone_Create(void) { ONCE("ovr_Microphone_Create"); return calloc(1, 16); }
-EXPORT void ovr_Microphone_Start(void* h) { (void)h; }
-EXPORT void ovr_Microphone_Stop(void* h) { (void)h; }
-EXPORT void ovr_Microphone_Destroy(void* h) { free(h); }
-EXPORT size_t ovr_Microphone_GetPCM(void* h, int16_t* out, size_t n) { (void)h; (void)out; (void)n; return 0; }
+#include "microphone_pc.h"
 
 EXPORT void* ovr_Voip_CreateEncoder(void) { return calloc(1, 16); }
 EXPORT void* ovr_Voip_CreateDecoder(void) { return calloc(1, 16); }
