@@ -1,13 +1,14 @@
 // PARTIES on the Quest (lane Y1): entry point and the three calls the integrator adds to game/game.cpp's detours.
 // PC: runtime/src/party/party_pc.cpp (built with EVR_PARTY). The object itself: party_object.h.
 //
-// Stage A (by default): observers only, through the detours game.cpp already owns (it hooks CNSProvider::Social and
+// Observers, through the detours game.cpp already owns (it hooks CNSProvider::Social and
 // STcpBroadcasterData::Raise; a second hook on those entries is not taken). Logged: whether the game's own Social
 // accessor returns an object (the PC's returns none), the login connection's LoginSuccess and every SNS party
 // message's symbol and size. Nothing of the game changes; nothing is sent.
-// Stage B (only with `evr-on-party` in the EVR folder AND an account id from the social folder): our Social object is
-// handed to the game when the stock accessor returns none, SNS party replies are taken from the dispatcher, and the
-// game's party actions are SENT as SNS party messages on the game's own login connection (SClientData::Send).
+// On in every build, with no switch, as on PC: our Social object is handed to the game in place of none or the stock one,
+// SNS party replies are taken from the dispatcher, and the game's party actions are SENT as SNS party messages on the
+// game's own login connection (SClientData::Send). Only missing pins keep it off. The account id may arrive after the
+// start (a web sign-in): it is read again at every use, and no party request is made without one.
 // Names and invites to friends additionally need the friends/social address and token (evr_social::CallRpc).
 #pragma once
 
@@ -18,9 +19,8 @@ namespace evr::quest::party {
 
 struct InstallResult {
     bool pins = false;      // the 4 pins resolved and their first words matched
-    bool stageB = false;    // evr-on-party present
     bool account = false;   // social::AccountId() != 0
-    bool active = false;    // stage B in effect (pins + switch + account)
+    bool active = false;    // in effect (pins)
 };
 
 /// After game.cpp identified libr15 and social::Install ran. `root` the EVR folder, `libr15Bias` the load bias,
@@ -35,7 +35,7 @@ std::uint64_t OnSocialAccessor(std::uint64_t stock);
 /// True = a party reply taken by stage B (the game has no listener for it).
 bool OnTcpRaise(std::uint64_t self, std::uint64_t symbol, std::uint64_t peer, std::uint64_t data, std::uint64_t size);
 
-/// Game-loop thread, once per frame (the frame detour's x1 == 0 pass).
-void OnFrame();
+/// Game-loop thread, once per frame (the frame detour's x1 == 0 pass), with x0 (the CR15Game).
+void OnFrame(void* r15game);
 
 }  // namespace evr::quest::party

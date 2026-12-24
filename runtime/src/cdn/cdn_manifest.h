@@ -2,7 +2,7 @@
 //
 //   https://raw.githubusercontent.com/echo-vrce/cdn-manifest/main/manifest.json
 //     {"version": 1, "files": {"<path>": {"sha256": "<64 hex>", ...}}}
-//   https://cdn.readyatdusk.com/<path>
+//   https://cdn.readyatdusk.com/<path>, and the same files at https://cdn2.readyatdusk.com/<path> (Servers)
 //
 // Folders: <pc|quest>/<prod|dev|base>/. Stable players take prod, beta players take dev; base holds the game itself
 // (the installers read it, the runtime does not). Inside prod or dev the name says what a file is:
@@ -12,6 +12,7 @@
 // Anything else is left alone, so new kinds never confuse a build that does not know them.
 #pragma once
 
+#include <cstdint>
 #include <map>
 #include <string>
 #include <vector>
@@ -24,6 +25,21 @@ namespace evr_cdn {
 
 inline constexpr const char* kManifestUrl = "https://raw.githubusercontent.com/echo-vrce/cdn-manifest/main/manifest.json";
 inline constexpr const char* kCdnUrl = "https://cdn.readyatdusk.com/";
+inline constexpr const char* kBackupCdnUrl = "https://cdn2.readyatdusk.com/";
+
+/// The file servers of one download pass. The first that gives no answer (or breaks off) is left for the other one until
+/// the pass ends, so that a dead server costs one wait and not one per file. The sha256 of the manifest decides about a
+/// file whichever server it came from, so a download may also go on at the other one.
+struct Servers {
+  std::string main, backup;  // each ends in '/'; backup empty: there is none
+  bool onBackup = false;
+  std::string Url(const std::string& path) const { return (onBackup ? backup : main) + path; }
+  /// The server in use failed. True: try again, the other one is in use now.
+  bool Failed() {
+    if (onBackup || backup.empty()) return false;
+    return onBackup = true;
+  }
+};
 
 enum class FileKind { Unknown, Map, Pack };
 

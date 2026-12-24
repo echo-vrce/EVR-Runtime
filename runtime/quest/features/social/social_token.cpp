@@ -2,9 +2,12 @@
 #include "features/social/social_token.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 
 #include <nlohmann/json.hpp>
+
+#include "social/login_key.h"
 
 namespace evr::quest::social {
 namespace {
@@ -93,17 +96,93 @@ std::uint64_t ParseAccountId(const std::string& text) {
     return std::strtoull(id.c_str(), nullptr, 10);
 }
 
+namespace {
+
+std::string UrlDecode(const std::string& s) {  // social_pc.cpp UrlDecode
+    std::string out;
+    auto hex = [](char c) { return std::isxdigit(static_cast<unsigned char>(c)) != 0; };
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '%' && i + 2 < s.size() && hex(s[i + 1]) && hex(s[i + 2])) {
+            out.push_back(static_cast<char>(std::stoi(s.substr(i + 1, 2), nullptr, 16)));
+            i += 2;
+        } else {
+            out.push_back(s[i] == '+' ? ' ' : s[i]);
+        }
+    }
+    return out;
+}
+
+std::string QueryValue(const std::string& url, const std::string& key) {  // social_pc.cpp QueryValue
+    const std::size_t q = url.find('?');
+    if (q == std::string::npos) return "";
+    std::size_t at = q + 1;
+    while (at < url.size()) {
+        std::size_t end = url.find('&', at);
+        if (end == std::string::npos) end = url.size();
+        const std::string pair = url.substr(at, end - at);
+        const std::size_t eq = pair.find('=');
+        if (eq != std::string::npos && pair.substr(0, eq) == key) return UrlDecode(pair.substr(eq + 1));
+        at = end + 1;
+    }
+    return "";
+}
+
+std::string GameServiceAddress(std::string s) {
+    while (!s.empty() && s.back() == '/') s.pop_back();
+    for (const char* scheme : {"https://", "http://"}) {
+        const std::string sc = scheme;
+        if (s.compare(0, sc.size(), sc) == 0) return HostPortPathOk(s.substr(sc.size())) ? s : "";
+    }
+    return "";
+}
+
+}  // namespace
+
+GameConfig ParseGameConfig(const std::string& fileContents) {
+    GameConfig c;
+    c.present = !fileContents.empty();
+    const nlohmann::json j = nlohmann::json::parse(fileContents, nullptr, false);
+    if (!j.is_object()) return c;
+    c.parsed = true;
+    const auto api = j.find("apiservice_host");
+    if (api != j.end() && api->is_string()) c.base = GameServiceAddress(api->get<std::string>());
+    const auto login = j.find("loginservice_host");
+    if (login != j.end() && login->is_string()) {
+        const std::string l = login->get<std::string>();
+        c.discordId = QueryValue(l, "discordid");
+        if (c.discordId.empty()) c.discordId = QueryValue(l, "discord_id");
+        c.password = QueryValue(l, "password");
+    }
+    return c;
+}
+
+std::string GameConfigPathFromRoot(const std::string& root) {
+    static const std::string kTail = "/files/EVR";
+    std::string r = root;
+    while (r.size() > 1 && r.back() == '/') r.pop_back();
+    if (r.size() <= kTail.size() || r.compare(r.size() - kTail.size(), kTail.size(), kTail) != 0) return "";
+    return r.substr(0, r.size() - kTail.size()) + "/config.json";
+}
+
 const char* TokenEventName(TokenEvent e) {
     switch (e) {
         case TokenEvent::kNone: return "none";
         case TokenEvent::kCached: return "cached";
         case TokenEvent::kRetryWait: return "retry-wait";
+        case TokenEvent::kNotLoggedIn: return "not-logged-in-yet";
         case TokenEvent::kNoCredentials: return "no-credentials";
         case TokenEvent::kIssued: return "issued";
         case TokenEvent::kRequestFailed: return "request-failed";
+        case TokenEvent::kNotOnServer: return "not-on-this-server (no friends, invites or party names here)";
         case TokenEvent::kReplyUnreadable: return "reply-unreadable";
     }
     return "?";
+}
+
+bool NoTokenRoute(const HttpReply& reply) {
+    if (reply.status == 404) return true;
+    if (reply.status == 400) return reply.body.find("Upgrade header required") != std::string::npos;
+    return reply.status == 401 && reply.body.find("HTTP key required") != std::string::npos;
 }
 
 void TokenCache::Clear() {
@@ -111,10 +190,28 @@ void TokenCache::Clear() {
     access_.clear();
     expiresAtMs_ = 0;
     retryAtMs_ = 0;
+    account_ = 0;
+}
+
+std::string TokenCache::Ready(std::uint64_t now) {
+    std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+    return lock.owns_lock() && now < expiresAtMs_ ? access_ : std::string();
 }
 
 std::string TokenCache::Get(std::uint64_t now, const std::string& base, const std::string& discordId,
                             const std::string& password, const HttpFn& http, TokenEvent* event, long* httpStatus) {
+    nlohmann::json body = nlohmann::json::object();
+    body["discord_id"] = discordId;
+    body["password"] = password;
+    return Exchange(now, base, discordId.empty() || password.empty() ? "" : body.dump(), http, false, event, httpStatus);
+}
+
+std::string TokenCache::GetByLogin(std::uint64_t now, const std::string& base, const HttpFn& http, TokenEvent* event, long* httpStatus) {
+    return Exchange(now, base, "{\"login_key\":\"" + evr_social::login_key::Secret() + "\"}", http, true, event, httpStatus);
+}
+
+std::string TokenCache::Exchange(std::uint64_t now, const std::string& base, const std::string& body, const HttpFn& http, bool byLogin,
+                                 TokenEvent* event, long* httpStatus) {
     std::lock_guard<std::mutex> lock(mutex_);
     *event = TokenEvent::kNone;
     *httpStatus = 0;
@@ -126,19 +223,23 @@ std::string TokenCache::Get(std::uint64_t now, const std::string& base, const st
         *event = TokenEvent::kRetryWait;
         return "";
     }
-    if (base.empty() || discordId.empty() || password.empty() || !http) {
+    if (base.empty() || body.empty() || !http) {
         retryAtMs_ = now + kTokenRetryMs;
         *event = TokenEvent::kNoCredentials;
         return "";
     }
-    nlohmann::json body = nlohmann::json::object();
-    body["discord_id"] = discordId;
-    body["password"] = password;
-    const HttpReply reply = http(base + "/evr/runtime/token", body.dump(), kTokenReplyMax);
+    const HttpReply reply = http(base + "/evr/runtime/token", body, kTokenReplyMax);
     *httpStatus = reply.status;
     if (!reply.ok || reply.status != 200) {
-        retryAtMs_ = now + kTokenRetryMs;
-        *event = TokenEvent::kRequestFailed;
+        const auto refusal = evr_social::login_key::WhyRefused(reply.ok, reply.status, reply.body);
+        if (byLogin && refusal == evr_social::login_key::Refusal::kPending) {
+            retryAtMs_ = now + evr_social::login_key::kPendingRetryMs;
+            *event = TokenEvent::kNotLoggedIn;
+            return "";
+        }
+        const bool noRoute = byLogin ? refusal == evr_social::login_key::Refusal::kOldServer : NoTokenRoute(reply);
+        retryAtMs_ = now + (noRoute ? kTokenNoRouteRetryMs : kTokenRetryMs);
+        *event = noRoute ? TokenEvent::kNotOnServer : TokenEvent::kRequestFailed;
         return "";
     }
     access_.clear();
@@ -149,6 +250,8 @@ std::string TokenCache::Get(std::uint64_t now, const std::string& base, const st
         if (at != j.end() && at->is_string()) access_ = ParseTokenFile(at->get<std::string>());
         const auto ex = j.find("expires_in");
         if (ex != j.end() && ex->is_number_integer()) expires = ex->get<long long>();
+        const auto id = j.find("discord_id");
+        if (id != j.end() && id->is_string()) account_ = ParseAccountId(id->get<std::string>());
     }
     if (access_.empty()) {
         retryAtMs_ = now + kTokenRetryMs;

@@ -16,6 +16,7 @@
 #include "features/regions/guild_row_quest.h"
 #include "features/regions/regions_pins.h"
 #include "features/regions/regions_quest.h"
+#include "crash/guard.h"
 #include "hook/hook.h"
 #include "log/log.h"
 
@@ -109,9 +110,17 @@ void ProbeCanvas(void* canvas) {
 }
 
 // The canvas test's name function in the game: the asset id at *(*(canvas+8)+0x38) (CanvasAssetId), plus the probe.
+// Guarded (lane CS1, crash/guard.h): the same two reads as CanvasAssetId, each through the guard; unreadable = 0
+// (no asset id: the row is not recognised and its texts stay the game's). With evr-off-guard: CanvasAssetId itself.
 std::uint64_t GameCanvasAsset(void* canvas) {
     ProbeCanvas(canvas);
-    return CanvasAssetId(canvas);
+    if (!guard::On()) return CanvasAssetId(canvas);
+    static guard::Site s_site("GuildRowCanvas");
+    std::uint64_t res = 0, name = 0;
+    if (canvas == nullptr) return 0;
+    if (!guard::Read(s_site, reinterpret_cast<std::uint64_t>(canvas) + kCanvasResourceOffset, &res, 8) || res == 0)
+        return 0;
+    return guard::Read(s_site, res + kResourceNameOffset, &name, 8) ? name : 0;
 }
 
 }  // namespace

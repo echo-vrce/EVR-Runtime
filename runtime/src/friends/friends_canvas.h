@@ -9,9 +9,12 @@
 // Nothing derived from the game's data is stored or shipped.
 //
 // Elements other code writes to (CSymbol64 of the name):
-//   panel: friend<i>_name, friend<i>_status, friend<i>_mark (texts), friend<i>_avatar (the picture), friend<i>_btn (a
-//   row's button group, with its highlight friend<i>_hl), play_btn / play_hl / play_text (INVITE FRIENDS), for i in
-//   0..kRows-1; background_image (a hidden picture the home page's status script writes to).
+//   panel: header_txt; two pages, page_friends and page_recents, of which the runtime keeps one below the canvas
+//   (friends_layout.h, kHidden). On page_friends: band<g>_row / band<g>_txt for the three groups; friend<i>_row,
+//   friend<i>_name, friend<i>_status, friend<i>_avatar, friend<i>_btn / _hl for i in 0..kRows-1; more_btn / more_txt (the
+//   next page of friends); play_btn / play_text (SHOW RECENTS). On page_recents: recents_txt; recent<i>_row, _name,
+//   _status, _avatar, _add / _hl / _addtxt for i in 0..kRecents-1; info_txt; back_btn. background_image is a hidden
+//   picture the home page's status script writes to.
 //   profile: headertext (the name), bodytext (status), linktext (party), bodytext2 (drawn transparent), social (the picture, the
 //   pop-up's own sprite: an added sprite crashes the level on load), the pop-up's three buttons (lefttext INVITE,
 //   middletext CLOSE, righttext UNFRIEND), tab_arena / tab_combat (button groups, highlights tab_<mode>_hl, labels
@@ -30,13 +33,19 @@
 #include <vector>
 
 #include "evr/symbol.h"
+#include "friends/friends_layout.h"
 #include "friends/ui_canvas.h"
 
 namespace nevr_friends_canvas {
 
 namespace uc = nevr_ui_canvas;
 
-inline constexpr std::uint32_t kRows = 5;
+inline constexpr std::uint32_t kRows = nevr_friends_layout::kRows;
+inline constexpr std::uint32_t kRecents = nevr_friends_layout::kRecents;
+inline constexpr std::uint32_t kBands = nevr_friends_layout::kBands;
+// The pictures set has kPictureRows x kSlots textures and kSlots for the profile. On the Quest they come with the CDN
+// packs, so the set stays as it is; the runtime hands the textures out to whichever rows are on screen.
+inline constexpr std::uint32_t kPictureRows = 5;
 inline constexpr std::uint32_t kStats = 8;
 inline constexpr std::uint32_t kSlots = 3;  // per picture: a (the default), b and c (the runtime alternates)
 
@@ -71,6 +80,7 @@ inline constexpr Colour kCyan{0.27f, 0.80f, 0.82f, 1.0f};
 inline constexpr Colour kWhite{0.98f, 0.98f, 0.96f, 1.0f};
 inline constexpr Colour kBanner{0.25f, 0.27f, 0.29f, 1.0f};
 inline constexpr Colour kRow{0.27f, 0.33f, 0.40f, 1.0f};
+inline constexpr Colour kBand{0.34f, 0.41f, 0.49f, 1.0f};
 inline constexpr Colour kClear{0.5f, 0.5f, 0.78f, 0.0f};
 inline constexpr Colour kButtonClear{128.0f / 255.0f, 128.0f / 255.0f, 200.0f / 255.0f, 0.0f};  // play_btn's own
 inline constexpr Colour kHighlight{0.612f, 0.631f, 0.655f, 0.461f};
@@ -82,7 +92,7 @@ inline constexpr uc::Rect kTopLeft{0.0f, 0.0f, 0.0f, 0.0f};
 // The pictures: the texture each picture element shows by default, and every texture any of them is set to (the
 // canvas's named-rect table must hold each, or setting it is an error that unloads the level).
 struct Pictures {
-  std::array<std::array<std::uint64_t, kSlots>, kRows> rows{};  // [row][slot]
+  std::array<std::array<std::uint64_t, kSlots>, kPictureRows> rows{};  // [row][slot]
   std::array<std::uint64_t, kSlots> profile{};
 };
 
@@ -98,7 +108,7 @@ inline std::uint64_t ProfilePicture(std::uint32_t slot) {
 }
 inline Pictures StandardPictures() {
   Pictures p;
-  for (std::uint32_t r = 0; r < kRows; ++r)
+  for (std::uint32_t r = 0; r < kPictureRows; ++r)
     for (std::uint32_t s = 0; s < kSlots; ++s) p.rows[r][s] = RowPicture(r, s);
   for (std::uint32_t s = 0; s < kSlots; ++s) p.profile[s] = ProfilePicture(s);
   return p;
@@ -203,8 +213,8 @@ inline std::string RowName(const char* stem, std::uint32_t row) { return "friend
 
 // ---- the panel ----
 
-inline constexpr std::uint32_t kPanelWidth = 768, kPanelHeight = 1024;   // authored units
-inline constexpr std::uint32_t kPanelPixelsW = 576, kPanelPixelsH = 768;  // render target, the same aspect
+inline constexpr std::uint32_t kPanelWidth = 768, kPanelHeight = 1152;   // authored units
+inline constexpr std::uint32_t kPanelPixelsW = 576, kPanelPixelsH = 864;  // render target, the same aspect
 
 // Builds the FRIENDS panel from the delivered SEASON INFO canvas. False, with `why`, when the delivered canvas lacks
 // what the panel takes from it (the button behaviours and the season picture's behaviour).
@@ -219,7 +229,7 @@ inline bool BuildFriendsPanel(const uc::Canvas& season, const Pictures& pictures
   const std::uint32_t dims[4] = {kPanelPixelsW, kPanelPixelsH, kPanelWidth, kPanelHeight};
   std::memcpy(c.header.data() + 12, dims, sizeof(dims));
   c.rects = season.rects;
-  std::vector<std::uint64_t> textures;
+  std::vector<std::uint64_t> textures(pictures.profile.begin(), pictures.profile.end());
   for (const auto& row : pictures.rows) textures.insert(textures.end(), row.begin(), row.end());
   detail::AddPictureRects(&c, textures);
 
@@ -239,30 +249,67 @@ inline bool BuildFriendsPanel(const uc::Canvas& season, const Pictures& pictures
   b.Sprite("banner_cap_r", root, {676, 18, 724, 102}, kCapRight, kBanner, {0.5f, 0.5f});
   b.Sprite("banner_accent_r", root, {728, 18, 760, 102}, kCapRight, kCyan, {0.5f, 0.5f});
   b.Text("header_txt", root, {90, 18, 678, 102}, kWhite, "FRIENDS", 33, 60, {0.5f, 0.5f});
-  for (std::uint32_t i = 0; i < kRows; ++i) {
-    const float y = 122.0f + 146.0f * static_cast<float>(i);
-    const std::int32_t row = b.Group(detail::RowName("row", i).c_str(), root, {16, y, W - 16, y + 136}, kRow);
-    // The sprite starts on a texture the level loads (SEASON INFO's own picture): the level's archive cannot be
-    // changed in memory (the game loads it outside the resource callback), so the panel's own textures are not
-    // resident when the canvas loads, and a sprite drawing a texture that is not resident crashes the level. The
-    // picture behaviour names the row's default; the runtime sets it once the element exists (it loads on demand).
-    const std::int32_t av = b.Sprite(detail::RowName("avatar", i).c_str(), row, {8, 8, 128, 128},
-                                     {bg_texture, {0, 0, 1, 1}}, {1, 1, 1, 1}, {0.5f, 0.5f});
-    b.Picture(av, pictures.rows[i][0]);
-    b.Text(detail::RowName("name", i).c_str(), row, {144, 10, W - 40, 76}, kWhite, "", 33, 46, {0.0f, 0.5f});
-    b.Text(detail::RowName("status", i).c_str(), row, {144, 76, 520, 128}, kTeal, "", 17, 34, {0.0f, 0.5f});
-    b.Text(detail::RowName("mark", i).c_str(), row, {520, 76, W - 48, 128}, kWhite, "", 9, 34, {1.0f, 0.5f});
-    // The row is a button: a clear group over it with the stock button behaviours, and its highlight inside.
-    const std::int32_t hit = b.Group(detail::RowName("btn", i).c_str(), row, {0, 0, W - 32, 136}, kButtonClear, {0.5f, 0.5f}, true);
-    b.ButtonBehaviours(hit, *states, *pointer);
-    b.Group(detail::RowName("hl", i).c_str(), hit, {0, 0, W - 32, 136}, kHighlight);
+  // A picture's sprite starts on a texture the level loads (SEASON INFO's own picture): the level's archive cannot be
+  // changed in memory (the game loads it outside the resource callback), so the panel's own textures are not resident
+  // when the canvas loads, and a sprite drawing a texture that is not resident crashes the level. The picture behaviour
+  // names the default; the runtime sets it once the element exists (it loads on demand).
+  const auto picture_at = [&](const std::string& name, std::int32_t parent, const uc::Rect& rect) {
+    const std::int32_t av = b.Sprite(name.c_str(), parent, rect, {bg_texture, {0, 0, 1, 1}}, {1, 1, 1, 1}, {0.5f, 0.5f});
+    b.Picture(av, pictures.rows[0][0]);
+  };
+  // A button: a clear group with the stock button behaviours, its shape, its highlight and its label.
+  const auto button_at = [&](const std::string& name, const std::string& highlight, const std::string& label,
+                             std::int32_t parent, const uc::Rect& r, const char* text, std::uint32_t capacity,
+                             std::uint32_t size) {
+    const float w = r.x1 - r.x0, h = r.y1 - r.y0;
+    const std::int32_t g = b.Group(name.c_str(), parent, r, kButtonClear, {0.5f, 0.5f}, true);
+    b.Sprite((name + "_sprite").c_str(), g, {0, 0, w, h}, kButtonFill, kButtonSlate);
+    b.Sprite(highlight.c_str(), g, {0, 0, w, h}, kButtonHighlight, kHighlight);
+    b.Sprite((name + "_outline").c_str(), g, {0, 0, w, h}, kButtonOutline, kWhite);
+    b.Text(label.c_str(), g, {0, 0, w, h}, kWhite, text, capacity, size, {0.5f, 0.5f});
+    b.ButtonBehaviours(g, *states, *pointer);
+  };
+
+  // ---- FRIENDS: bands and rows start where they are without the runtime's moves: rows from the top, bands hidden.
+  const std::int32_t friends = b.Group("page_friends", root, {0, 0, W, H}, kClear);
+  for (std::uint32_t g = 0; g < kBands; ++g) {
+    const std::string stem = "band" + std::to_string(g);
+    const std::int32_t band = b.Group((stem + "_row").c_str(), friends, {16, nevr_friends_layout::kHidden, W - 16, nevr_friends_layout::kHidden + nevr_friends_layout::kBandHeight}, kBand);
+    b.Text((stem + "_txt").c_str(), band, {36, 0, 520, nevr_friends_layout::kBandHeight}, kWhite, "", 25, 36, {0.0f, 0.5f});
   }
-  const std::int32_t play = b.Group("play_btn", root, {16, 878, W - 16, 990}, kButtonClear, {0.5f, 0.5f}, true);
-  b.Sprite("play_btn_sprite", play, {0, 0, W - 32, 112}, kButtonFill, kButtonSlate);
-  b.Sprite("play_hl", play, {0, 0, W - 32, 112}, kButtonHighlight, kHighlight);
-  b.Sprite("play_outline", play, {0, 0, W - 32, 112}, kButtonOutline, kWhite);
-  b.Text("play_text", play, {0, 0, W - 32, 112}, kWhite, "INVITE FRIENDS", 51, 44, {0.5f, 0.5f});
-  b.ButtonBehaviours(play, *states, *pointer);
+  for (std::uint32_t i = 0; i < kRows; ++i) {
+    const float y = nevr_friends_layout::kListTop + nevr_friends_layout::kRowPitch * static_cast<float>(i);
+    const std::int32_t row = b.Group(detail::RowName("row", i).c_str(), friends, {16, y, W - 16, y + nevr_friends_layout::kRowHeight}, kRow);
+    picture_at(detail::RowName("avatar", i), row, {8, 8, 128, 128});
+    b.Text(detail::RowName("name", i).c_str(), row, {144, 10, W - 40, 76}, kWhite, "", 33, 46, {0.0f, 0.5f});
+    b.Text(detail::RowName("status", i).c_str(), row, {144, 76, W - 40, 128}, kTeal, "", 17, 34, {0.0f, 0.5f});
+    // The row is a button: a clear group over it with the stock button behaviours, and its highlight inside.
+    const std::int32_t hit = b.Group(detail::RowName("btn", i).c_str(), row, {0, 0, W - 32, nevr_friends_layout::kRowHeight}, kButtonClear, {0.5f, 0.5f}, true);
+    b.ButtonBehaviours(hit, *states, *pointer);
+    b.Group(detail::RowName("hl", i).c_str(), hit, {0, 0, W - 32, nevr_friends_layout::kRowHeight}, kHighlight);
+  }
+  // On the first band's right end, only when the friends take more than one page.
+  const std::int32_t more = b.Group("more_row", friends, {564, nevr_friends_layout::kHidden, W - 20, nevr_friends_layout::kHidden + nevr_friends_layout::kBandHeight}, kClear);
+  button_at("more_btn", "more_hl", "more_txt", more, {0, 4, 184, 54}, "", 17, 28);
+  button_at("play_btn", "play_hl", "play_text", friends, {16, nevr_friends_layout::kButtonTop, W - 16, nevr_friends_layout::kButtonBottom}, "SHOW RECENTS", 51, 44);
+
+  // ---- RECENT PLAYERS, below the canvas until SHOW RECENTS moves it in.
+  const std::int32_t recents = b.Group("page_recents", root, {0, nevr_friends_layout::kHidden, W, nevr_friends_layout::kHidden + H}, kClear);
+  const std::int32_t seen = b.Group("recents_row", recents, {16, 112, W - 16, 164}, kBand);
+  b.Text("recents_txt", seen, {36, 0, W - 40, 52}, kWhite, "", 33, 34, {0.0f, 0.5f});
+  for (std::uint32_t i = 0; i < kRecents; ++i) {
+    const std::string stem = "recent" + std::to_string(i);
+    const float y = nevr_friends_layout::kRecentTop + nevr_friends_layout::kRecentPitch * static_cast<float>(i);
+    const std::int32_t row = b.Group((stem + "_row").c_str(), recents, {16, y, W - 16, y + nevr_friends_layout::kRecentHeight}, kRow);
+    picture_at(stem + "_avatar", row, {8, 6, 74, 72});
+    b.Text((stem + "_name").c_str(), row, {90, 4, 500, 46}, kWhite, "", 33, 32, {0.0f, 0.5f});
+    b.Text((stem + "_status").c_str(), row, {90, 44, 500, 74}, kTeal, "", 17, 24, {0.0f, 0.5f});
+    button_at(stem + "_add", stem + "_hl", stem + "_addtxt", row, {506, 11, 728, 67}, "", 17, 24);
+  }
+  const std::int32_t info = b.Group("info_row", recents, {16, nevr_friends_layout::kButtonTop, 508, nevr_friends_layout::kButtonBottom}, kRow);
+  b.Text("info_txt", info, {20, 8, 480, 56}, kWhite, "Friend requests pop up", 33, 28, {0.0f, 0.5f});
+  b.Text("info_txt2", info, {20, 54, 480, 104}, kWhite, "in their game.", 33, 28, {0.0f, 0.5f});
+  button_at("back_btn", "back_hl", "back_txt", recents, {520, nevr_friends_layout::kButtonTop, W - 16, nevr_friends_layout::kButtonBottom}, "BACK", 17, 40);
   if (!b.error.empty()) return detail::Fail(why, b.error);
   if (!uc::RefreshLayout(&c)) return detail::Fail(why, "an element names a parent after it");
   uc::RefreshHeaderCounts(&c);  // more elements than the stock canvas: its draw buffers must grow with them

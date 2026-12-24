@@ -7,12 +7,14 @@ extern "C" {
 #include "monocypher-ed25519.h"
 }
 
+#include "features/profiler/stopwatch.h"
 #include "platform/evr_http_quest.h"
 #include "platform/platform.h"
 
 namespace evr {
 
 std::string Sha256Hex(const std::string& bytes) {
+  quest::profiler::Scope timed(quest::profiler::kHash);
   std::uint8_t digest[32] = {};
   evr_sha256(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size(), digest);
   static const char* hex = "0123456789abcdef";

@@ -83,7 +83,10 @@ constexpr PinInfo kPins[kPinCount] = {
 
 // ---- the item card script (PC: bin\win10\scripts\f762837db44bc4ea.dll; Quest: libf762837db44bc4ea.so, the asset
 // "ui_cst_inf_item_panel" by echo-symbols). The Quest script is a node graph with named node classes and has no
-// function shaped like PC's +0x1f940 / +0x32a0, and no 0.855 grey literal (0 hits, MEASURED). Observer-only.
+// function shaped like PC's +0x1f940 / +0x32a0 among its exports. In its own symbol table (READ 2026-12-21):
+// expression_2eeb386c_condition is PC's rarity getter, and execute_node_5b70d02f the grey default (0.855 = mov/movk).
+constexpr uint64_t kCardRarityVaddr = 0x408b0;  // expression_2eeb386c_condition(EXECUTION_THREAD&, long long, float)
+constexpr uint64_t kCardNodeColour = 0x30;      // float[3] in SETCOLORUINODE, as on PC
 constexpr const char* kCardScript = "libf762837db44bc4ea.so";
 constexpr const char* kCardScriptMd5 = "2546979c2f38c7f5f8ae2d3a813c0504";  // MEASURED, online-n1 copy
 

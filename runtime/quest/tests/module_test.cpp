@@ -26,6 +26,7 @@ void Check(bool ok, const std::string& what) {
 }
 
 size_t MyStrlen(const char*) { return 4242; }
+size_t MyStrlen2(const char*) { return 4343; }
 
 }  // namespace
 
@@ -87,6 +88,9 @@ int main(int argc, char** argv) {
     size_t (*volatile own)(const char*) = &strlen;
     Check(own("abcde") == 5, "other modules unaffected");
     Check(!hook::HookImport("libevrt.so", "strlen", reinterpret_cast<void*>(&MyStrlen), &orig).ok, "double hook refused");
+    void* first = nullptr;
+    r = hook::ChainImport("libevrt.so", "strlen", reinterpret_cast<void*>(&MyStrlen2), &first);
+    Check(r.ok && first == reinterpret_cast<void*>(&MyStrlen) && evrt_len("abc") == 4343, "hook on a hook " + r.reason);
     r = hook::UnhookImport("libevrt.so", "strlen");
     Check(r.ok && evrt_len("abc") == 3, "import restored " + r.reason);
     r = hook::HookImport("libevrt.so", "no_such_symbol_evr", reinterpret_cast<void*>(&MyStrlen), &orig);

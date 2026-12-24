@@ -1,6 +1,23 @@
 # features/party: parties on the Quest (lane Y1)
 
-PC original: `runtime/src/party/party_pc.cpp` (+ `party.h`, built only with `EVR_PARTY`) and the platform-free
+## Default (since 2026-12-21, game/switches.h)
+**On in every build, no switch** (the owner's rule, as on PC). Only missing pins keep it off (`party off: ...` in the log).
+The lines below that speak of stage A, stage B and `evr-on-party` are how it was built and tested before.
+- `MemberId(0)` is the login number from LoginSuccess (offset 24 of the message), so Atlas accepts it.
+- `game.cpp` installs parties before its hooks: the game asks for the social object once, and asked too early it kept Meta's
+  for the whole run, so no invite went out (seen on a headset 2026-12-22, fixed in 0.11.1).
+- The tablet names a player in the lobby who is no friend by account number: invited with the game's own
+  `SNSPartyInviteRequest` once the party exists (0.11.1; not yet tried between two players).
+- An invite is answered with or without an account id, and an answer always takes it off the list: the game's popup stays up while
+  the list has one (its script asks `InviteCount`, answers index count - 1). A create, join or leave with no reply ends after 10 s; an
+  accept made meanwhile waits for it. A failed names request shows the invite at once, not after 3 s. Reported between two headsets
+  2026-12-22 (popup would not close); tested with stand-ins, not yet between two players.
+- Without a session (`features/login`) invites and names are not requested; the game's own party messages still go out.
+- Measured off the headset: the 16 tests, and in the real game on an emulator `party on: social object ready, up to 10 members`.
+  Not tested: a party between two headsets, or a headset and a PC.
+
+
+PC original: `runtime/src/party/party_pc.cpp` (+ `party.h`, built always) and the platform-free
 `runtime/src/party/party_rules.h`, which this folder uses UNCHANGED (`party/party_rules.h` on the include path).
 Labels: MEASURED (run by lane Y1, script in port-scratch/Y1/ named), READ (`path:line`),
 INFERRED, NOT FOUND. Libr15 = md5 2b58d424ad2be76fb2cc1b9a50004a77 (MEASURED, `verify_pins.sh`).
@@ -15,7 +32,7 @@ INFERRED, NOT FOUND. Libr15 = md5 2b58d424ad2be76fb2cc1b9a50004a77 (MEASURED, `v
 | CJson load 0x1405F0BD0 | member/party data in (`:217-221`) | `CJson::DecodeFrom(const char*, u64)` 0x00fa7e8c | x0 json, x1 text, x2 n -> w0 0 ok | name + signature (MEASURED `dis4.sh`: json_loadb, returns 0 / error id) |
 | CJson clear 0x1405ECE60 | (`:241-256`) | `CJson::Reset()` 0x00fa227c | x0 | name + signature (`dis1.sh`) |
 | CJson serialise 0x1405F1DC0 + block reset/destroy | our data out (`:223-239`) | `CJson::EncodeToCompact(char*, u64&, u32, const char*) const` 0x00fa7e64 -> EncodeTo 0x00fa7a38 | x0 json, x1 buf, x2 &size (in cap, out len), w3 0, x4 "" -> w0 0 ok | name + signature (MEASURED `dis1.sh`/`dis4.sh`); no CString block needed |
-| own-account reader 0x140618690 + lobby offsets (`:488-540`) | our MemberId = game's login number | NOT FOUND (not searched for lack of budget) | | not ported |
+| own-account reader 0x140618690 + lobby offsets (`:488-540`) | our MemberId = game's login number | not needed: read from LoginSuccess, offset 24 | | done |
 | CNSISocial slots (75, `:734-811`) | the object's vtable | `_ZTVN10NRadEngine10CNSISocialE` 0x0365e638, 76 slots | ids returned in x0 | MEASURED by symbol per slot (`dis1.sh`) |
 
 Object layout: the Quest base class `CNSISocial` writes the same offsets as the PC object (Initialize memcpy's
@@ -68,7 +85,7 @@ peer from LoginSuccess; payloads `party_rules.h`); `POST <base>/v2/rpc/party/inv
 - After `social::Install`: `evr::quest::party::Install(root, bias, textLo, textHi);` (libr15's r-x range).
 - `DSocial`: `Ret r = Orig(kSocial, EVR_PASS); r.x0 = evr::quest::party::OnSocialAccessor(r.x0); return r;`
 - `DTcpRaise`, before Orig: `if (evr::quest::party::OnTcpRaise(a0, a1, a2, a3, a4)) return Ret{0, 0};`
-- Frame detour, x1 == 0 pass: `evr::quest::party::OnFrame();` (and `friends::OnFrame()` before it).
+- Frame detour, x1 == 0 pass: `evr::quest::party::OnFrame(game);` (and `friends::OnFrame()` before it).
 - The Social hook must be installed before `CR15NetGame::Initialize` runs (it is called once there).
 - CMake: `add_library(evr_quest_party STATIC features/party/party_object.cpp features/party/party_quest.cpp)`,
   include dirs `runtime/quest runtime/include runtime/src` + nlohmann/json; link evr_quest_social, friends, log.
@@ -113,6 +130,4 @@ Run 2026-12-20T05:35:37Z:
    member). Two players (two headsets or a PC peer) are needed for invite/accept, join, member data, kick, pass.
 
 ## Could not port
-- `GameAccountNumber` (our MemberId as the game's login number, PC `:486-540`): waits for the Quest lobby/user
-  offsets; until then MemberId(self) is the party id, which Atlas refused on PC with "mismatched evr id".
 - Proof in the game: waits for the headset lane (check list). The delegate layout: waits for line 4.

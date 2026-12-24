@@ -3,7 +3,8 @@
 // The wizard does not call any service itself: its only output is a click metric, a JSON line the game hands to its
 // remote-log submit (0x140113960, (const char* line, u64 length, ...)), with "panel_type":"deep_linking". Two of those
 // lines are the wizard's requests (field names as nevr-runtime's ADR 0017 reports them):
-//   panel_name create_game_review_settings, event_name create_invite: Server_region, Expires_after ("3 HOURS")
+//   panel_name create_game_review_settings, event_name create_invite: game_type (match_type.h), Server_region,
+//     Expires_after ("3 HOURS")
 //   panel_name join_via_code, event_name join: join_code
 // We copy such a line, and a worker sends Atlas invite/create or invite/resolve with the player's token.
 //
@@ -13,6 +14,8 @@
 // It takes another route first when (+0x8520 & 0xF) && [+0x8528], or when the id at +0x8530 is not all zero, so we
 // stage nothing then. All of it runs on the game-loop thread.
 #include "menu/invite.h"
+#include "menu/invite_texts.h"
+#include "menu/match_type.h"
 #include "menu/regions.h"
 
 #include <windows.h>
@@ -22,6 +25,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -68,12 +72,12 @@ constexpr std::uint64_t kHomePage = 0x05ce113632359ce3;
 constexpr std::uint64_t kCardClicked = evr::Symbol64("evt_card_clicked");
 constexpr std::uint64_t kPlayElement = 0x35ec861316abbb34;
 constexpr std::uint64_t kSendLocalVA = 0x14050FB60;
-std::uint64_t g_menuSpace = 0;              // game-loop thread
+std::atomic<std::uint64_t> g_menuSpace{0};  // from the event listener (any thread)
 std::uint8_t g_stagedGuid[16] = {};         // game-loop thread
 int g_stageCheckFrames = 0;                 // game-loop thread: frames until the fallback begin
 
 bool SendPlay() {
-  const std::uint64_t space = g_menuSpace;
+  const std::uint64_t space = g_menuSpace.load();
   const int index = space ? evr::ActorIndex(space, kHomePage) : -1;
   void* send = evr::ResolveVA(kSendLocalVA);
   if (index < 0 || send == nullptr || !evr::IsReadable(reinterpret_cast<void*>(space + 0x58), 8)) return false;
@@ -211,19 +215,7 @@ long long ExpirySeconds(const std::string& s) {
   return 0;
 }
 
-// The wizard's code fields: the "-----" text item of the INVITE CODE row (canvas 0a8654ced24a070b, on two actors)
-// and of the CURRENT INVITE CODE panel (canvas 49e9b1982a63fcd1); the EXPIRES line (canvas 7f603e5c8d5b4798).
-constexpr std::uint64_t kCodeItem = 0x35e290123dfa9c72;
-constexpr std::uint64_t kCodeActors[] = {0xa9bd0cb4e6f2004c, 0xe28a9b96434eeff4, 0xfab58d7fa959be3b};
-constexpr std::uint64_t kExpiresActor = 0x0ec8e16986ef88c8, kExpiresItem = 0xd38c12d22d3552eb;
-// The INVITE LINK button (98be8277516da28c, ui_mnu_button) and the page it opens (actor c3f9f167b2a06043, canvas
-// 8df8f57b922442b1). The stock page points at a dead graph.echo.games link; we make it the SHARE CODE page.
-constexpr std::uint64_t kLinkButton = 0x98be8277516da28c, kButtonText = 0xc8c33e482e7606a4;  // "text"
-constexpr std::uint64_t kLinkPage = 0xc3f9f167b2a06043;
-constexpr std::uint64_t kLinkTitle = 0xa8452de53657bd6e, kLinkBody = 0xf9a947a0638c030d, kLinkText = 0x3657cd7405999810,
-                        kLinkNote = 0xf9a947a0638c030e;
 constexpr std::uint64_t kCloseLink = evr::Symbol64("evt_close_link_clicked");
-
 
 // "2026-11-17T21:31:36Z" -> "11-17 22:31" in the player's local time; "" when it does not read.
 std::string LocalExpiry(const std::string& iso) {
@@ -255,23 +247,12 @@ void CopyToClipboard(const std::string& text) {
 
 void ShowCode() {
   const Result r = Last();
-  if (r.kind != Kind::Create) return;
-  const std::string code = r.ok ? r.code : "ERROR: " + r.error;
-  for (std::uint64_t actor : kCodeActors) evr::PostUiText(actor, kCodeItem, code);
-  if (!r.ok) return;
-  const std::string expires = LocalExpiry(r.expiresAt);
-  if (!expires.empty()) evr::PostUiText(kExpiresActor, kExpiresItem, "EXPIRES: " + expires);
-  evr::PostUiText(kLinkButton, kButtonText, "SHARE CODE");
-  evr::PostUiText(kLinkPage, kLinkTitle, "SHARE CODE");
-  evr::PostUiText(kLinkPage, kLinkBody, "Players pick JOIN VIA CODE on the main menu and type this code.");
-  evr::PostUiText(kLinkPage, kLinkText, r.code);
-  evr::PostUiText(kLinkPage, kLinkNote,
-                  expires.empty() ? "Copied to your clipboard." : "Copied to your clipboard. Expires " + expires + ".");
+  for (const PageText& t : CreateTexts(r, LocalExpiry(r.expiresAt), true)) evr::PostUiText(t.actor, t.item, t.text);
 }
 
 // After CLOSE on the share page the summary page comes back and writes <notset> again: write the code for a while.
 void OnEvent(std::uint64_t space, std::uint64_t event) {
-  if (evr::EventSender(space, event) == kHomePage) g_menuSpace = space;
+  if (evr::EventSender(space, event) == kHomePage) g_menuSpace.store(space);
   std::uint64_t symbol = 0;
   std::memcpy(&symbol, reinterpret_cast<const void*>(event + evr::event_layout::kSymbolOffset), 8);
   if (symbol == kCloseLink) g_repostFrames.store(90);
@@ -293,14 +274,14 @@ std::string Squash(const std::string& s) {
 // The wizard's SERVER REGION is display text ("US WEST", "DEFAULT"); Atlas's invite/regions lists the caller's
 // servers' own region codes with a location. A label that names a code or a location (ignoring case, spaces and
 // punctuation; a whole match first, then one inside the other) picks that code, anything else "default" (best ping).
-std::string RegionCode(const std::string& label, const std::string& guild) {
+std::string RegionCode(const std::string& label, const std::string& guild, const std::string& experience) {
   const std::string want = Squash(label);
   if (want.empty() || want == "default" || want == "auto" || want == "notset") return "default";
   const std::string ours = evr_regions::CodeForLabel(label);  // a label the picker shows from Atlas's list
   if (!ours.empty()) return ours;
   const std::string shown = evr_regions::CodeForShownRegion();  // the value the picker shows, by its key
   if (!shown.empty()) return shown;
-  nlohmann::json ask{{"experience", "social"}};
+  nlohmann::json ask{{"experience", experience}};
   if (!guild.empty()) ask["group_id"] = guild;
   const evr_social::RpcReply r = evr_social::CallRpc("invite/regions", ask.dump());
   const nlohmann::json rows = r.ok ? nlohmann::json::parse(r.body, nullptr, false) : nlohmann::json();
@@ -324,20 +305,22 @@ std::string RegionCode(const std::string& label, const std::string& guild) {
   return partial.empty() ? "default" : partial;
 }
 
-// The last create's wizard settings, for REGENERATE; under g_lock. The guild is the GUILD row's pick ("" = main).
-std::string g_lastRegion, g_lastExpires, g_lastGuild;
+// What the wizard's create click asked for. The guild is the GUILD row's pick ("" = main).
+struct Wanted {
+  std::string gameType, region, expires, guild;
+};
+Wanted g_lastWanted;  // for REGENERATE; under g_lock
 
-void Create(std::string region, std::string expires, std::string guild) {
+void Create(Wanted want) {
   AcquireSRWLockExclusive(&g_lock);
-  g_lastRegion = region;
-  g_lastExpires = expires;
-  g_lastGuild = guild;
+  g_lastWanted = want;
   ReleaseSRWLockExclusive(&g_lock);
-  const long long seconds = ExpirySeconds(expires);
-  const std::string code = RegionCode(region, guild);
-  nlohmann::json req{{"experience", "social"}, {"region", code}, {"expires_s", seconds}};
-  if (!guild.empty()) req["group_id"] = guild;
-  const evr_social::RpcReply r = evr_social::CallRpc("invite/create", req.dump());
+  const std::optional<MatchType> type = ReadMatchType(want.gameType);
+  const long long seconds = ExpirySeconds(want.expires);
+  const std::string code = type ? RegionCode(want.region, want.guild, type->experience) : "";
+  evr_social::RpcReply r;
+  if (type) r = evr_social::CallRpc("invite/create", CreateBody(*type, code, seconds, want.guild));
+  else r.error = kUnknownType;
   Result out;
   out.kind = Kind::Create;
   if (r.ok) {
@@ -355,9 +338,10 @@ void Create(std::string region, std::string expires, std::string guild) {
   evr_regions::NoteCreated();  // the share page opens for a refused create too
   g_repostFrames.store(30);
   evr::Log(out.ok ? evr::LogLevel::Info : evr::LogLevel::Warning,
-           "[EVR.INVITE] create guild=%s region=\"%s\" (%s) expires=\"%s\" (%llds) -> %s%s match=%s expires_at=%s "
+           "[EVR.INVITE] create type=\"%s\" guild=%s region=\"%s\" (%s) expires=\"%s\" (%llds) -> %s%s match=%s expires_at=%s "
            "status=%ld",
-           guild.empty() ? "main" : guild.c_str(), region.c_str(), code.c_str(), expires.c_str(), seconds, out.ok ? "code " : "refused ",
+           want.gameType.c_str(), want.guild.empty() ? "main" : want.guild.c_str(), want.region.c_str(), code.c_str(),
+           want.expires.c_str(), seconds, out.ok ? "code " : "refused ",
            out.ok ? out.code.c_str() : out.error.c_str(), out.matchId.c_str(), out.expiresAt.c_str(), r.status);
 }
 
@@ -366,14 +350,14 @@ void Create(std::string region, std::string expires, std::string guild) {
 void Regenerate() {
   const Result last = Last();
   AcquireSRWLockShared(&g_lock);
-  const std::string region = g_lastRegion, expires = g_lastExpires, guild = g_lastGuild;
+  const Wanted want = g_lastWanted;
   ReleaseSRWLockShared(&g_lock);
   if (last.kind == Kind::Create && last.ok) {
     const evr_social::RpcReply r = evr_social::CallRpc("invite/revoke", nlohmann::json{{"code", last.code}}.dump());
     evr::Log(r.ok ? evr::LogLevel::Info : evr::LogLevel::Warning, "[EVR.INVITE] revoke code_len=%zu -> %s status=%ld",
              last.code.size(), r.ok ? "ok" : r.error.c_str(), r.status);
   }
-  Create(region, expires, guild);
+  Create(want);
 }
 
 void Resolve(std::string code) {
@@ -407,7 +391,8 @@ void OnMetric(const std::string& line) {
   if (g_dev) evr::Log(evr::LogLevel::Info, "[EVR.INVITE] wizard click %s", line.c_str());
   else evr::Log(evr::LogLevel::Info, "[EVR.INVITE] wizard click panel=%s event=%s", panel.c_str(), event.c_str());
   if (panel == "create_game_review_settings" && event == "create_invite") {
-    std::thread(Create, Text(doc, "Server_region"), Text(doc, "Expires_after"), evr_regions::ChosenGuild()).detach();
+    std::thread(Create, Wanted{Text(doc, "game_type"), Text(doc, "Server_region"), Text(doc, "Expires_after"),
+                               evr_regions::ChosenGuild()}).detach();
   } else if (panel == "create_game_summary" && event == "join") {
     const Result last = Last();
     if (last.kind == Kind::Create && last.ok) QueueJoin(last.matchId);

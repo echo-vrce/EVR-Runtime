@@ -5,7 +5,7 @@
 // The panel is the SEASON INFO actor drawing the panel canvas (friends_canvas.h rebuilds ui_mnu_season_info itself, so
 // no canvas id changes); the friend profile is the SUPPORT & SOCIAL pop-up actor. Per table of the level (each a
 // resource named after the level):
-//   CR15PointerMeshCR    the panel's pointer mesh 1.35 x 2.40 m (stock 2.1 x 1.05), the UPDATE NEWS and SUPPORT & SOCIAL
+//   CR15PointerMeshCR    the panel's pointer mesh 1.35 x 2.70 m (stock 2.1 x 1.05), the UPDATE NEWS and SUPPORT & SOCIAL
 //                        cards' 0 x 0 (they draw nothing), the pop-up's 20% wider (stock 3.8 x 2.982);
 //   CTransformCR         the panel placed beside the cards, the two cards moved far below the view;
 //   CActorDataResource   the same, in the actors' local transforms;
@@ -70,11 +70,11 @@ static_assert(evr::Symbol64("Win10", kPointerMeshType) == 0x2972B798AA1CF688ULL 
 
 // Placement. The panel mirrors the left column (x +4.1, z 4.4, rotation (0, 0.9135, 0, -0.4067)), nearer the cards
 // (it is wider), centred on them; the hidden cards go 60 m down.
-inline constexpr std::array<float, 2> kPanelMesh{1.35f, 2.40f};
+inline constexpr std::array<float, 2> kPanelMesh{1.35f, 2.70f};
 inline constexpr std::array<float, 2> kSeasonStockMesh{2.1f, 1.05f};
 inline constexpr std::array<float, 2> kPopupStockMesh{3.8f, 2.982f};
 inline constexpr float kPopupWiden = 1.2f;
-inline constexpr std::array<float, 3> kPanelPosition{-3.6f, -0.275f, 4.4f};
+inline constexpr std::array<float, 3> kPanelPosition{-3.6f, -0.425f, 4.4f};
 inline constexpr std::array<float, 4> kPanelRotation{0.0f, 0.9135f, 0.0f, 0.4067f};
 inline constexpr float kHiddenY = -60.0f;
 
@@ -98,13 +98,25 @@ struct Button {
   const char* event;
   const char* tooltip;
 };
-inline constexpr std::array<Button, 6> kPanelButtons = {{
+inline constexpr std::array<Button, 18> kPanelButtons = {{
     {"friend0_btn", "friend0_hl", "evt_friend0_btn_clicked", "See this friend"},
     {"friend1_btn", "friend1_hl", "evt_friend1_btn_clicked", "See this friend"},
     {"friend2_btn", "friend2_hl", "evt_friend2_btn_clicked", "See this friend"},
     {"friend3_btn", "friend3_hl", "evt_friend3_btn_clicked", "See this friend"},
     {"friend4_btn", "friend4_hl", "evt_friend4_btn_clicked", "See this friend"},
-    {"play_btn", "play_hl", "evt_friends_invite_btn_clicked", "Invite friends to your party"},
+    {"more_btn", "more_hl", "evt_friends_more_btn_clicked", "More friends"},
+    {"play_btn", "play_hl", "evt_friends_invite_btn_clicked", "Players you met last"},
+    {"recent0_add", "recent0_hl", "evt_recent0_add_clicked", "Send a friend request"},
+    {"recent1_add", "recent1_hl", "evt_recent1_add_clicked", "Send a friend request"},
+    {"recent2_add", "recent2_hl", "evt_recent2_add_clicked", "Send a friend request"},
+    {"recent3_add", "recent3_hl", "evt_recent3_add_clicked", "Send a friend request"},
+    {"recent4_add", "recent4_hl", "evt_recent4_add_clicked", "Send a friend request"},
+    {"recent5_add", "recent5_hl", "evt_recent5_add_clicked", "Send a friend request"},
+    {"recent6_add", "recent6_hl", "evt_recent6_add_clicked", "Send a friend request"},
+    {"recent7_add", "recent7_hl", "evt_recent7_add_clicked", "Send a friend request"},
+    {"recent8_add", "recent8_hl", "evt_recent8_add_clicked", "Send a friend request"},
+    {"recent9_add", "recent9_hl", "evt_recent9_add_clicked", "Send a friend request"},
+    {"back_btn", "back_hl", "evt_recents_back_btn_clicked", "Back to your friends"},
 }};
 inline constexpr std::array<Button, 2> kProfileButtons = {{
     {"tab_arena", "tab_arena_hl", "evt_nevr_profile_tab_arena", "Show arena stats"},

@@ -7,7 +7,7 @@ Android, under the same names and signatures. `CONTRACT.md` lists each one with 
 |---|---|
 | `platform.h` | `SetDataDir`/`DataDir`, `ReadFile`, `WriteFileAtomic`, `MakeDirs`, `Sha256Hex`, `Ed25519` (namespace `evr`); `Http`, `Log` and the paths come from `runtime/include/evr/core.h` unchanged |
 | `http_quest.cpp` | `evr::Http` on `crates/evr-http-quest` (C ABI in `evr_http_quest.h`) |
-| `files_quest.cpp` | files, folders, paths, `evr::Log` (Android log tag `EVR` + `<data>/evr-runtime.log`) |
+| `files_quest.cpp` | files, folders, paths, `evr::Log` (Android log tag `EVR` + `<data>/evr-runtime.log`, written by a thread of its own: `evr/log_writer.h`) |
 | `crypto_quest.cpp` | `Sha256Hex` (RustCrypto sha2), `Ed25519` (Monocypher 4.0.2 `crypto_ed25519_check`, as on PC) |
 | `CMakeLists.txt` | target `evr_quest_platform`; tests; size probe. Every download pinned by sha256 |
 | `tests/platform_test.cpp` | the layer's checks as one program; `tests/run_container.sh` runs everything in a container |

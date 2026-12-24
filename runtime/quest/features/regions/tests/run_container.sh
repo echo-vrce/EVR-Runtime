@@ -50,6 +50,14 @@ $Q -o /b/test_plant_cn $TESTS $F/regions_logic.cpp /b/plant_cn/guild_row_logic.c
 n3=$(grep -c '^\[  FAILED  \] [A-Za-z]*\.[A-Za-z]*$' /b/plant_cn.out)
 echo "test_plant_cn exit=$m3 (expected non-zero), failed tests: $n3 (expected 1)"
 grep '^\[  FAILED  \] [A-Za-z]*\.[A-Za-z]*$' /b/plant_cn.out
+echo "=== 3d. planted bug, lane U4's (0.10.6: the after-create rewrite lasts 300 ms, not 3 s, a copy in /b/plant_cr)"
+mkdir -p /b/plant_cr; sed 's/kRewriteForMs = 3000;/kRewriteForMs = 300;/' $F/guild_row_logic.cpp > /b/plant_cr/guild_row_logic.cpp
+cmp -s $F/guild_row_logic.cpp /b/plant_cr/guild_row_logic.cpp && { echo "PLANT DID NOT APPLY"; exit 1; }
+$Q -o /b/test_plant_cr $TESTS $F/regions_logic.cpp /b/plant_cr/guild_row_logic.cpp $REST $GT || exit 1
+/b/test_plant_cr > /b/plant_cr.out 2>&1; m4=$?
+n4=$(grep -c '^\[  FAILED  \] [A-Za-z]*\.[A-Za-z]*$' /b/plant_cr.out)
+echo "test_plant_cr exit=$m4 (expected non-zero), failed tests: $n4 (expected 1)"
+grep '^\[  FAILED  \] [A-Za-z]*\.[A-Za-z]*$' /b/plant_cr.out
 echo "=== 4. static library (arm64 Linux)"
 mkdir -p /b/lib_rg && cd /b/lib_rg && rm -f *.o *.a
 for f in regions_logic regions_quest guild_hint guild_row_logic guild_row_hooks; do
@@ -57,5 +65,5 @@ for f in regions_logic regions_quest guild_hint guild_row_logic guild_row_hooks;
     -c /src/$F/$f.cpp -o $f.o || echo "$f BUILD FAILED"
 done
 ar rcs libevr_quest_regions.a *.o && ls -l libevr_quest_regions.a && echo "objects: $(ls *.o | wc -l)"
-[ "$r" -eq 0 ] && [ "$m" -ne 0 ] && [ "$m2" -ne 0 ] && [ "$n2" -eq 1 ] && [ "$m3" -ne 0 ] && [ "$n3" -eq 1 ] &&
+[ "$r" -eq 0 ] && [ "$m" -ne 0 ] && [ "$m2" -ne 0 ] && [ "$n2" -eq 1 ] && [ "$m3" -ne 0 ] && [ "$n3" -eq 1 ] && [ "$m4" -ne 0 ] && [ "$n4" -eq 1 ] &&
   echo "REGIONS ALL OK"

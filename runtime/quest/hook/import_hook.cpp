@@ -138,11 +138,11 @@ bool FindSlots(const char* module, const char* symbol, std::vector<uint64_t>* sl
 
 }  // namespace
 
-Result HookImport(const char* module, const char* symbol, void* replacement, void** original) {
+static Result Replace(const char* module, const char* symbol, void* replacement, void** original, bool chain) {
     std::lock_guard<std::mutex> lk(g_mu);
     if (!module || !symbol || !replacement || !original) return Result{false, "null argument"};
     const std::string key = std::string(module) + "\n" + symbol;
-    if (g_saved.count(key)) return Result{false, "import is already hooked"};
+    if (!chain && g_saved.count(key)) return Result{false, "import is already hooked"};
     std::vector<uint64_t> slots;
     std::string why;
     if (!FindSlots(module, symbol, &slots, &why)) return Result{false, why};
@@ -155,8 +155,15 @@ Result HookImport(const char* module, const char* symbol, void* replacement, voi
         }
     }
     *original = reinterpret_cast<void*>(saved[0].old);
-    g_saved[key] = saved;
+    g_saved.emplace(key, saved);  // the first hook's stay
     return Result{true, ""};
+}
+
+Result HookImport(const char* module, const char* symbol, void* replacement, void** original) {
+    return Replace(module, symbol, replacement, original, false);
+}
+Result ChainImport(const char* module, const char* symbol, void* replacement, void** original) {
+    return Replace(module, symbol, replacement, original, true);
 }
 
 Result UnhookImport(const char* module, const char* symbol) {

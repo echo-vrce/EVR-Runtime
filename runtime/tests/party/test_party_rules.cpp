@@ -133,10 +133,30 @@ TEST(PartyRules, InviteOutsidePartyCreatesThenHandsOut) {
   EXPECT_TRUE(p.ReadyInvites().empty());
 }
 
+TEST(PartyRules, InviteByAccountNumberGoesOutOnceThePartyExists) {
+  Party p;
+  p.SetSelf(kMe);
+  EXPECT_TRUE(p.QueueAccountInvite(0).empty());
+  EXPECT_TRUE(p.QueueAccountInvite(kMe).empty());
+  const auto out = p.QueueAccountInvite(kAlice);
+  ASSERT_EQ(out.size(), 1u);
+  EXPECT_EQ(out[0].symbol, sym::kCreate);
+  EXPECT_TRUE(p.QueueAccountInvite(kAlice).empty());  // pressed twice
+  EXPECT_TRUE(p.ReadyAccountInvites().empty());
+  Feed(p, sym::kCreateSuccess, Two(kParty, kMe));
+  const auto sent = p.ReadyAccountInvites();
+  ASSERT_EQ(sent.size(), 1u);
+  EXPECT_EQ(sent[0].symbol, sym::kInviteRequest);
+  ASSERT_EQ(sent[0].bytes.size(), 0x28u);
+  EXPECT_EQ(Read64(sent[0].bytes.data() + 0x20), kAlice);
+  EXPECT_TRUE(p.ReadyAccountInvites().empty());
+}
+
 TEST(PartyRules, CreateFailureDropsQueuedInvites) {
   Party p;
   p.SetSelf(kMe);
   p.QueueInvite("alice-user");
+  p.QueueAccountInvite(kAlice);
   const std::vector<std::uint8_t> code{1};
   Feed(p, sym::kCreateFailure, code);
   EXPECT_FALSE(p.Creating());
@@ -144,6 +164,7 @@ TEST(PartyRules, CreateFailureDropsQueuedInvites) {
   p.Create();
   Feed(p, sym::kCreateSuccess, Two(kParty, kMe));
   EXPECT_TRUE(p.ReadyInvites().empty());
+  EXPECT_TRUE(p.ReadyAccountInvites().empty());
 }
 
 TEST(PartyRules, AcceptInviteJoinsWithMembersFromData) {
@@ -195,6 +216,69 @@ TEST(PartyRules, JoinFailureReportsGameCode) {
   EXPECT_EQ(ev[0].value, 5u);
   EXPECT_FALSE(p.Joining());
   EXPECT_FALSE(p.InParty());
+}
+
+// The game's popup stays up while the invite is listed (seen between two headsets, 2026-12-22).
+TEST(PartyRules, AnInviteIsAnsweredWithoutOurOwnId) {
+  Party p;
+  Feed(p, sym::kInviteNotify, Two(kParty, kAlice));
+  auto out = p.DismissInvite(0);
+  ASSERT_EQ(out.size(), 1u);
+  EXPECT_EQ(Read32(out[0].bytes.data() + 0x28), 0u);
+  EXPECT_EQ(p.InviteCount(), 0u);
+
+  Feed(p, sym::kInviteNotify, Two(kParty, kAlice));
+  out = p.AcceptInvite(0);
+  ASSERT_EQ(out.size(), 1u);
+  EXPECT_EQ(Read32(out[0].bytes.data() + 0x28), 1u);
+  EXPECT_EQ(p.InviteCount(), 0u);
+  Feed(p, sym::kJoinSuccess, Two(kParty, kAlice));
+  EXPECT_TRUE(p.InParty());
+  EXPECT_EQ(p.MemberCount(), 2u);
+  p.DrainEvents();
+  Feed(p, sym::kPassNotify, Two(kParty, kMe));  // none of the members: us
+  EXPECT_TRUE(p.IsHost());
+  EXPECT_EQ(p.MemberCount(), 2u);
+}
+
+TEST(PartyRules, AnAcceptWaitsForTheRequestInFlight) {
+  Party p;
+  p.SetSelf(kMe);
+  p.Create();
+  EXPECT_TRUE(p.Tick(1000).empty());
+  Feed(p, sym::kInviteNotify, Two(kParty, kAlice));
+  EXPECT_TRUE(p.AcceptInvite(0).empty());
+  EXPECT_EQ(p.InviteCount(), 0u);  // the popup closes
+  EXPECT_TRUE(p.Tick(10999).empty());
+  const auto out = p.Tick(11000);  // no reply to the create: given up, the accept goes out
+  ASSERT_EQ(out.size(), 1u);
+  EXPECT_EQ(out[0].symbol, sym::kInviteResponse);
+  EXPECT_TRUE(p.Joining());
+  Feed(p, sym::kCreateSuccess, Two(kParty + 1, kMe));  // late, and we are joining: not taken
+  EXPECT_FALSE(p.InParty());
+}
+
+TEST(PartyRules, AJoinWithoutAnAnswerEnds) {
+  Party p;
+  p.SetSelf(kMe);
+  p.Join(kParty);
+  p.Tick(1);
+  p.Tick(10001);
+  EXPECT_FALSE(p.Busy());
+  EXPECT_EQ(Kinds(p), std::vector<EventKind>{EventKind::kJoinFailed});
+  Feed(p, sym::kJoinSuccess, Two(kParty, kAlice));  // late after all
+  EXPECT_TRUE(p.InParty());
+}
+
+TEST(PartyRules, AJoinFailureThatNamesNoPartyEndsTheJoin) {
+  Party p;
+  p.SetSelf(kMe);
+  p.Join(kParty);
+  std::vector<std::uint8_t> v;
+  Append64(v, 0);
+  v.push_back(1);
+  Feed(p, sym::kJoinFailure, v);
+  EXPECT_FALSE(p.Busy());
 }
 
 TEST(PartyRules, RepliesForAnotherPartyAreIgnored) {
@@ -347,6 +431,7 @@ TEST(PartyRules, SymbolsAreAtlasTokens) {
   EXPECT_EQ(evr::Symbol64("SNSPartyCreateRequest"), sym::kCreate);
   EXPECT_EQ(evr::Symbol64("SNSPartyJoinSuccess"), sym::kJoinSuccess);
   EXPECT_EQ(evr::Symbol64("SNSPartyInviteResponse"), sym::kInviteResponse);
+  EXPECT_EQ(evr::Symbol64("SNSPartyInviteRequest"), sym::kInviteRequest);
   EXPECT_EQ(evr::Symbol64("SNSPartyDataNotify"), sym::kDataNotify);
   EXPECT_EQ(evr::Symbol64("SNSPartyKickNotify"), sym::kKickNotify);
 }

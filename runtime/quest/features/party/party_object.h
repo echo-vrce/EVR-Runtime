@@ -17,6 +17,8 @@
 #include <string>
 #include <vector>
 
+#include "party/friend_requests.h"
+
 namespace evr::quest::party {
 
 struct GameOps {
@@ -35,6 +37,14 @@ struct GameOps {
     bool (*isGameCode)(const void* fn) = nullptr;
     // The player's party id (social::AccountId), 0 = none: then no party request is made.
     std::uint64_t (*selfId)() = nullptr;
+    // How far our own download of assets is (evr_party::DownloadPercent).
+    int (*download)() = nullptr;
+    // CR15NetGame's state, evr_party::PopupPlace::kUnknown when it cannot be read.
+    int (*gameState)() = nullptr;
+    // The match type of the lobby the net game is in, ~0 or 0 when there is none.
+    std::uint64_t (*matchType)() = nullptr;
+    // CR15NetGame::RequestProfile; false: no net game to ask yet.
+    bool (*requestProfile)(std::uint64_t platform, std::uint64_t account) = nullptr;
 };
 
 constexpr std::size_t kQuestSlots = 76;
@@ -61,10 +71,30 @@ void Frame();
 struct Work {
     std::vector<std::string> invites;   // Nakama user ids to invite
     std::vector<std::uint64_t> unnamed; // party ids without a name yet
+    std::vector<evr_party::FriendAnswer> friendAnswers;
+    bool fetchFriends = false;          // a friend message arrived: read the waiting requests now
 };
 Work WaitForWork(int timeoutMs);
+void FriendsFetched(const std::vector<evr_party::FriendRequest>& waiting, evr_party::Ask kind);
+void FriendAnswerLost(const std::string& key);
+/// Invites a Nakama user; outside a party this makes one first.
+void InviteUser(const std::string& userId);
+/// The tablet's add friend button, with the player's game account number.
+void AddFriend(std::uint64_t account);
+/// What the invite popup asks now (friend_requests.h FriendReword); kNone: a party invite. Any thread.
+evr_party::Ask FriendTextWanted();
+/// The names request failed: invites are shown at once, without waiting for a name.
+void NamesFailed();
 void ApplyNames(const std::string& rpcBody);
 void MarkAsked(const std::vector<std::uint64_t>& ids);
+
+/// The member (the game's index) whose game account number is `account`, from what their runtime shared; -1: none. The
+/// game compares platforms too and so misses a member who plays on another one.
+int MemberByAccount(std::uint64_t account);
+/// The platform code of a member's account; 0: ours, or their runtime does not say.
+std::uint64_t MemberPlatform(std::uint32_t index);
+/// Where a member is, for the line under their name; nullptr: not known.
+const char* MemberPlace(std::uint32_t index);
 
 /// Tests and the check list.
 std::size_t QueuedCount();

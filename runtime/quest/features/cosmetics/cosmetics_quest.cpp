@@ -21,8 +21,11 @@
 #include "features/cosmetics/cosmetics_logic.h"
 #include "features/cosmetics/cosmetics_pins.h"
 #include "features/regions/guild_row_quest.h"
+#include "features/scripts/script_patches.h"
+#include "crash/guard.h"
 #include "hook/hook.h"
 #include "log/log.h"
+#include "game/switches.h"
 #include "module/module.h"
 
 namespace evr::quest::cosmetics {
@@ -258,8 +261,25 @@ Ret DCardGet(EVR_ARGS) {  // (node, output symbol, kind, out*)
     }
     return r;
 }
+// The rarity the card's text colour is picked by; Story has no colour of its own and gets the grey default (PC CardGetHook).
+void* volatile g_cardRarity = nullptr;
+thread_local uint64_t t_cardRarity = 0;
+uint64_t DCardRarity(void* thread, int64_t otherwise, float dt) {
+    return t_cardRarity = reinterpret_cast<uint64_t (*)(void*, int64_t, float)>(g_cardRarity)(thread, otherwise, dt);
+}
+
 Ret DCardSetColor(EVR_ARGS) {  // (node, EXECUTION_THREAD&)
     const uint64_t n = ++g_cardCalls[kCardSetColorNode];
+    if (t_cardRarity == kStoryRarity) {
+        static guard::Site site("CardSetColor");
+        uint32_t rgb[3] = {};
+        if (guard::Read(site, a0 + kCardNodeColour, rgb, sizeof rgb) && IsCardGrey(rgb)) {
+            std::memcpy(reinterpret_cast<void*>(a0 + kCardNodeColour), kStoryFrameColour, sizeof kStoryFrameColour);
+            t_cardRarity = 0;
+            static std::atomic<bool> said{false};
+            if (!said.exchange(true)) log::Log("cosmetics: item card: Story text coloured");
+        }
+    }
     if (RateOk(n)) log::Log("cosmetics: card SetColorNode #%llu node=0x%llx thread=0x%llx", (ull)n, (ull)a0, (ull)a1);
     return OrigOf<Fn>(&g_cardOrig[kCardSetColorNode])(EVR_PASS);
 }
@@ -325,8 +345,12 @@ void CardWorker(std::string root) {
     for (int i = 0; i < kCardPinCount; ++i)
         if (void* a = Resolve(h, m.bias, kCardPins[i].pin))
             n += HookOne(a, kCardDetours[i], &g_cardOrig[i], kCardPins[i].pin, root, "card");
-    log::Log("cosmetics: card hooks %d/%d (candidates: observer only, stage B never acts through them)", n,
-             static_cast<int>(kCardPinCount));
+    log::Log("cosmetics: card hooks %d/%d", n, static_cast<int>(kCardPinCount));
+    if (!g_stageB || g_cardOrig[kCardSetColorNode] == nullptr || !scriptpatches::On()) return;
+    // Not exported, so by address: the md5 above is the check.
+    const hook::Result r = hook::Install(reinterpret_cast<void*>(m.bias + kCardRarityVaddr),
+                                         reinterpret_cast<void*>(DCardRarity), const_cast<void**>(&g_cardRarity));
+    log::Log("cosmetics: card text colour %s%s", r.ok ? "on" : "refused: ", r.reason.c_str());
 }
 
 }  // namespace
@@ -345,8 +369,10 @@ int Install(void* libr15, uint64_t bias, const std::string& root) {
     for (int i = 0; i < kPinCount; ++i) found += (g_addr[i] = Resolve(libr15, bias, kPins[i].pin)) != nullptr;
     log::Log("cosmetics: symbols %d/%d", found, static_cast<int>(kPinCount));
 
-    // Stage B: only on request, and only when every pin it acts through resolved with confidence name + signature.
-    bool wantB = FileExists(root + "/evr-on-cosmetics"), canB = true;
+    // Stage B: by default since 2026-12-21 (game/switches.h), and only when every pin it acts through resolved with confidence name + signature.
+    const evr::quest::switches::Decision sw = evr::quest::switches::Decide(root, "cosmetics");
+    const std::string swText = evr::quest::switches::StageText("cosmetics", sw);
+    bool wantB = sw.stageB, canB = true;
     for (int i = 0; i < kPinCount; ++i) {
         if (kPins[i].confidence != Confidence::kNameSignature) {
             if (wantB) log::Log("cosmetics: %s is below name+signature: observer only, stage B does not act through it",
@@ -366,9 +392,11 @@ int Install(void* libr15, uint64_t bias, const std::string& root) {
     log::Log("cosmetics: stage A hooks %d/%d installed", installed, wanted);
     if (wantB && canB) {
         g_stageB = true;
-        log::Log("cosmetics: stage B ON (evr-on-cosmetics): Story frames, label, source lines");
+        log::Log("cosmetics: stage %s: Story frames, label, source lines", swText.c_str());
+    } else if (wantB) {
+        log::Log("cosmetics: stage A (switch says %s, but a pin it needs did not resolve or hook)", swText.c_str());
     } else {
-        log::Log("cosmetics: stage B off (%s)", wantB ? "a pin it needs did not resolve or hook" : "no evr-on-cosmetics");
+        log::Log("cosmetics: stage %s", swText.c_str());
     }
     std::thread(CardWorker, root).detach();
     return installed;

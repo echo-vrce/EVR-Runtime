@@ -19,12 +19,20 @@
 #include "evr/core.h"
 #include "evr/frame.h"
 #include "evr/ui_text.h"
+#include "login/login.h"
+#include "menu/build_line.h"
 #include "menu/wording.h"
+#include "party/friend_requests.h"
+#include "party/party.h"
 
 namespace evr_wording {
 namespace {
 
-const char* Filter(std::uint64_t /*item*/, const char* text) { return Reword(text); }
+const char* Filter(std::uint64_t item, const char* text) {
+  if (const char* line = evr_build_line::Text(item, text, EVR_VERSION, &evr_login::UpdateChannel)) return line;
+  if (const char* ours = evr_party::FriendReword(text, evr_party::FriendTextWanted())) return ours;
+  return Reword(text);
+}
 
 constexpr DWORD kMaxModules = 1024;
 
@@ -34,6 +42,15 @@ struct Site {
   const char* written;
 };
 std::map<HMODULE, std::vector<Site>> g_libraries;  // game-loop thread only
+
+// The invite popup's texts, which read as a friend request's while one is asked (party/friend_requests.h).
+struct FriendSite {
+  char* at;
+  std::size_t span;
+  const evr_party::FriendText* text;
+};
+std::map<HMODULE, std::vector<FriendSite>> g_friendSites;  // game-loop thread only
+evr_party::Ask g_friendShown = evr_party::Ask::kNone;
 
 // Script libraries the loader reported (LdrRegisterDllNotification), handed to the game-loop thread. Asking Windows
 // for every module's name on a timer instead (K32EnumProcessModules + K32GetModuleBaseNameA every 250 ms) walked the
@@ -64,6 +81,10 @@ bool Write(char* at, const char* text, std::size_t clear) {
   return true;
 }
 
+void SwapFriendTexts(HMODULE lib, evr_party::Ask kind) {
+  for (const FriendSite& f : g_friendSites[lib]) Write(f.at, f.text->For(kind), f.span);
+}
+
 std::size_t Span(const Site& s) {
   return std::max(std::strlen(s.rewrite->stock), std::strlen(s.written)) + 1;
 }
@@ -83,6 +104,17 @@ std::vector<Site> Scan(HMODULE lib, const char* name) {
     const std::size_t size = std::min<std::size_t>(sec->Misc.VirtualSize, sec->SizeOfRawData);
     auto* data = base + sec->VirtualAddress;
     if (size == 0 || !evr::IsReadable(data, size)) continue;
+    for (const evr_party::FriendText& t : evr_party::kFriendTexts) {
+      for (std::size_t off : FindWhole(data, size, t.stock)) {
+        const char* longest = std::strlen(t.friends) >= std::strlen(t.party) ? t.friends : t.party;
+        const bool room = InPlace(data, size, off, Rewrite{t.stock, longest}) != nullptr;
+        evr::Log(room ? evr::LogLevel::Info : evr::LogLevel::Warning, "[EVR.WORDING] %s \"%s\"%s", name, t.stock,
+                 room ? " can ask about a friend" : ": no room, stays stock for friend requests");
+        if (room)
+          g_friendSites[lib].push_back({reinterpret_cast<char*>(data + off),
+                                        std::max(std::strlen(t.stock), std::strlen(longest)) + 1, &t});
+      }
+    }
     for (const Rewrite& r : kRewrites) {
       for (std::size_t off : FindWhole(data, size, r.stock)) {
         const char* want = InPlace(data, size, off, r);
@@ -147,9 +179,23 @@ void ScanLoaded() {
     g_queued.store(false, std::memory_order_relaxed);
   }
   for (const Loaded& l : queue) {
-    if (l.loaded) g_libraries[l.lib] = Scan(l.lib, l.name);
-    else g_libraries.erase(l.lib);
+    if (l.loaded) {
+      g_friendSites.erase(l.lib);
+      g_libraries[l.lib] = Scan(l.lib, l.name);
+      if (g_friendShown != evr_party::Ask::kNone) SwapFriendTexts(l.lib, g_friendShown);
+    } else {
+      g_libraries.erase(l.lib);
+      g_friendSites.erase(l.lib);
+    }
   }
+}
+
+/// Frame callback, after ScanLoaded: the popup's texts follow what it asks.
+void FollowFriendText() {
+  const evr_party::Ask wanted = evr_party::FriendTextWanted();
+  if (wanted == g_friendShown) return;
+  g_friendShown = wanted;
+  for (const auto& lib : g_friendSites) SwapFriendTexts(lib.first, wanted);
 }
 
 /// The script libraries already loaded when the runtime starts (once, at Install).
@@ -183,6 +229,7 @@ void Install() {
   const bool watching = WatchLoads();  // before the existing ones: a library loading meanwhile is queued twice, harmless
   QueueExisting();
   evr::OnFrame(&ScanLoaded);
+  evr::OnFrame(&FollowFriendText);
   evr::Log(watching ? evr::LogLevel::Info : evr::LogLevel::Warning, "[EVR.WORDING] ready%s",
            watching ? "" : " (no load notifications: only libraries loaded now are reworded)");
 }

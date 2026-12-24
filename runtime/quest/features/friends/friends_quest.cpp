@@ -22,7 +22,10 @@
 #include "features/friends/friends_roster.h"
 #include "hook/hook.h"
 #include "log/log.h"
+#include "game/switches.h"
 #include "platform/platform.h"
+#include "social/presence.h"
+#include "social/roster_cell.h"
 #include "social/social.h"
 
 namespace evr::quest::friends {
@@ -31,7 +34,6 @@ namespace {
 using ull = unsigned long long;
 namespace P = evr::quest::friends::pins;
 
-constexpr const char* kSwitchFile = "evr-on-friends";
 constexpr const char* kAddressFile = "evr-friends-service";
 constexpr int kRosterEveryMs = 20000;  // social_pc.cpp kRosterEveryMs
 
@@ -57,6 +59,8 @@ using Fn = Ret (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, u
 #define EVR_F_PASS a0, a1, a2, a3, a4, a5, a6, a7
 
 void* volatile g_orig[P::kFriendsPinCount] = {};
+bool (*g_havePoster)() = nullptr;
+uint64_t (*g_pictureFor)(uint64_t, uint64_t) = nullptr;
 std::atomic<uint64_t> g_calls[P::kFriendsPinCount];
 
 inline Ret Orig(int id, EVR_F_ARGS) {
@@ -85,8 +89,19 @@ Ret DDynLoadInit(EVR_F_ARGS) {
 // LoadAndApplyTexture(this, CSymbol64 texture): the PC's SetTexture.
 Ret DDynLoadApply(EVR_F_ARGS) {
     const uint64_t n = ++g_calls[P::kLoadAndApplyTexture];
+    const uint64_t prim = Word(a0 + P::kBehaviourPrimitive);
+    if (a1 == P::kNewsTexture && prim != ~0ULL && P::TextureFor(Word(prim), a1, g_havePoster != nullptr && g_havePoster()) != a1) {
+        a1 = P::kLobbyPoster;
+        log::Log("friends: the lobby's news board shows evr_lobby_poster");
+    }
+    if (const uint64_t element = prim != ~0ULL ? Word(prim) : ~0ULL; g_pictureFor != nullptr && element != ~0ULL) {
+        const uint64_t instead = g_pictureFor(element, a1);
+        if (instead != a1)
+            log::Log("updates: picture 0x%016llx: 0x%016llx instead of 0x%016llx", static_cast<ull>(element),
+                     static_cast<ull>(instead), static_cast<ull>(a1));
+        a1 = instead;
+    }
     if (n <= 64 || n % 500 == 0) {
-        const uint64_t prim = Word(a0 + P::kBehaviourPrimitive);
         log::Log("friends DynLoadApply #%llu behaviour=0x%llx texture=0x%016llx prim.word0=0x%016llx custom=0x%llx",
                  static_cast<ull>(n), static_cast<ull>(a0), static_cast<ull>(a1),
                  static_cast<ull>(prim == ~0ULL ? ~0ULL : Word(prim)),
@@ -145,20 +160,16 @@ struct State {
     std::condition_variable wake;
     bool wakeSoon = false;
     std::atomic<bool> started{false};
-    std::shared_ptr<evr_social::Roster> fetched;
-    std::vector<uint64_t> removals;
+    evr_social::RosterCell roster;  // has its own lock
     std::string base;  // "" = no address: no request
     std::function<std::string()> token;
+    std::function<std::string()> baseSource;  // features/social ServiceBase (lane B14), used when kAddressFile is absent
 };
 // Never destroyed: the detached worker may still run while the process exits (MEASURED in the first stand-in run: a
 // fetch after static destruction read a freed address string, "argument is not UTF-8").
 State& S() {
     static State* s = new State;
     return *s;
-}
-evr_social::Roster& Current() {  // game-loop thread only
-    static evr_social::Roster* r = new evr_social::Roster;
-    return *r;
 }
 
 evr::HttpReply QuestHttp(const char* method, const std::string& url, const std::string& bearer,
@@ -173,6 +184,7 @@ void Worker() {
     for (;;) {
         auto roster = std::make_shared<evr_social::Roster>();
         const FetchResult r = FetchRoster(evr_social::ServiceBase(), evr_social::Token(), QuestHttp, roster.get());
+        if (r.status == FetchStatus::kOk) evr_social::FetchPresence(roster.get());
         if (first || r.status != last || (r.status == FetchStatus::kOk && roster->friends_.size() != lastCount)) {
             log::Log("friends roster %s requests=%d status=%ld bytes=%zu friends=%zu online=%u skipped=%zu",
                      FetchStatusName(r.status), r.requests, r.httpStatus, r.bytes, roster->friends_.size(),
@@ -183,7 +195,7 @@ void Worker() {
         }
         State& s = S();
         std::unique_lock<std::mutex> lock(s.mutex);
-        if (r.status == FetchStatus::kOk) s.fetched = std::move(roster);
+        if (r.status == FetchStatus::kOk) s.roster.Fetched(std::move(roster));
         s.wake.wait_for(lock, std::chrono::milliseconds(kRosterEveryMs), [&] { return s.wakeSoon; });
         s.wakeSoon = false;
     }
@@ -191,26 +203,41 @@ void Worker() {
 
 }  // namespace
 
+void SetPosterSource(bool (*has)()) { g_havePoster = has; }
+void SetPictureSource(uint64_t (*pictureFor)(uint64_t, uint64_t)) { g_pictureFor = pictureFor; }
+
 InstallResult Install(const std::string& root, uint64_t libr15Bias) {
     InstallResult out;
     out.observers = InstallObservers(root, libr15Bias);
     log::Log("friends observers %d/2", out.observers);
-    out.stageB = FileExists(root + "/" + kSwitchFile);
+    const evr::quest::switches::Decision sw = evr::quest::switches::Decide(root, "friends");  // default B (game/switches.h)
+    out.stageB = sw.stageB;
     if (!out.stageB) {
-        log::Log("friends stage B off (no %s): no request will be made", kSwitchFile);
+        log::Log("friends stage B off (%s): no request will be made", evr::quest::switches::StageText("friends", sw).c_str());
         return out;
     }
-    const std::string base = ParseServiceAddress(evr::ReadFile(root + "/" + kAddressFile));
+    // The address as on PC (friends_panel_pc.cpp:175 = evr_social::ServiceBase): features/social's base, unless the
+    // override file kAddressFile exists.
+    const bool ownFile = access((root + "/" + kAddressFile).c_str(), F_OK) == 0;
+    std::function<std::string()> social;
+    {
+        std::lock_guard<std::mutex> lock(S().mutex);
+        social = S().baseSource;
+    }
+    const std::string base = ownFile ? ParseServiceAddress(evr::ReadFile(root + "/" + kAddressFile))
+                                     : (social ? social() : std::string());
+    const char* from = ownFile ? kAddressFile : "social";
     if (base.empty()) {
-        log::Log("friends stage B: %s present but no valid service address in %s: no request will be made", kSwitchFile,
-                 kAddressFile);
+        log::Log("friends stage B (%s) but no valid service address (from %s): no request will be made",
+                 evr::quest::switches::StageText("friends", sw).c_str(),
+                 from);
         return out;
     }
     {
         std::lock_guard<std::mutex> lock(S().mutex);
         S().base = base;
     }
-    log::Log("friends stage B on: roster worker started (address set, %zu chars)", base.size());
+    log::Log("friends stage B on: roster worker started (address from %s, %zu chars)", from, base.size());
     evr_social::Start();
     out.worker = true;
     return out;
@@ -219,6 +246,11 @@ InstallResult Install(const std::string& root, uint64_t libr15Bias) {
 void SetTokenSource(std::function<std::string()> source) {
     std::lock_guard<std::mutex> lock(S().mutex);
     S().token = std::move(source);
+}
+
+void SetBaseSource(std::function<std::string()> source) {
+    std::lock_guard<std::mutex> lock(S().mutex);
+    S().baseSource = std::move(source);
 }
 
 void OnFrame() { evr_social::Adopt(); }
@@ -235,32 +267,12 @@ void Start() {
     std::thread(evr::quest::friends::Worker).detach();
 }
 
-void Adopt() {
-    auto& s = S();
-    std::shared_ptr<Roster> next;
-    std::vector<std::uint64_t> removals;
-    {
-        std::lock_guard<std::mutex> lock(s.mutex);
-        next = std::move(s.fetched);
-        removals.swap(s.removals);
-    }
-    Roster& cur = evr::quest::friends::Current();
-    if (next) cur.friends_ = std::move(next->friends_);
-    for (const std::uint64_t id : removals) {
-        std::vector<Friend> kept;
-        for (Friend& f : cur.friends_)
-            if (f.id != id) kept.push_back(std::move(f));
-        cur.friends_ = std::move(kept);
-    }
-}
+void Adopt() { S().roster.Adopt(); }
 
-const Roster& Friends() { return evr::quest::friends::Current(); }
+std::shared_ptr<const Roster> Friends() { return S().roster.Get(); }
 
 void Remove(std::uint64_t id) {
-    {
-        std::lock_guard<std::mutex> lock(S().mutex);
-        S().removals.push_back(id);
-    }
+    S().roster.Remove(id);
     RefreshSoon();
 }
 
@@ -324,9 +336,9 @@ RpcReply InviteToParty(const std::string& userId) {
 
 const char* PartyInviteLabel(const RpcReply& r) {  // social_pc.cpp, platform-free
     if (r.ok) return "INVITED";
-    if (r.error == "not_in_game") return "JOIN A GAME FIRST";
-    if (r.error == "not_in_party") return "MAKE A PARTY FIRST";
-    if (r.error == "target_offline") return "FRIEND IS OFFLINE";
+    if (r.error == "not_in_game") return "NOT IN GAME";
+    if (r.error == "not_in_party") return "NO PARTY";
+    if (r.error == "target_offline") return "OFFLINE";
     if (r.status == 404) return "INVITES SOON";
     return "TRY AGAIN";
 }

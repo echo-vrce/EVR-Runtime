@@ -19,6 +19,7 @@
 
 #include "evr/resources.h"
 #include "evr/symbol.h"
+#include "crash/guard.h"
 #include "features/resources/resources_pins.h"
 #include "log/log.h"
 
@@ -414,7 +415,11 @@ void Handler(void* request) {
     const uint64_t n = ++g_calls;
     if (n <= kObserveFirst) Observe(req, n);
     if (g_watchN.load(std::memory_order_acquire) > 0) Watch(req);
-    if (g_level.load(std::memory_order_acquire) == static_cast<int>(Level::kServe)) Apply(req);
+    if (g_level.load(std::memory_order_acquire) != static_cast<int>(Level::kServe)) return;
+    // Guard (lane CS1, crash/guard.h): Apply and Serve read and write the request's header (+0x00..+0x38) directly;
+    // an unreadable header leaves the request as the stock callback left it.
+    static guard::Site s_site("AsyncResourceIOCallback");
+    if (guard::Probe(s_site, reinterpret_cast<uint64_t>(req), kReqAlign + 8)) Apply(req);
 }
 
 bool RegisterQuestTransform(uint64_t packaging_type, uint64_t name, uint32_t index, evr::ResourceTransform fn,

@@ -10,4 +10,8 @@ namespace evr::quest::game {
 // (/sdcard/Android/media/<pkg>/files/EVR): a file `evr-nohook-<label>` there skips that one hook.
 void Start(const std::string& root);
 
+// The loader's call after each library, before the game's thread exists: with libr15.so there, its file and script opens
+// are swapped now. The thread does it when this never comes.
+void LibraryReady();
+
 }  // namespace evr::quest::game

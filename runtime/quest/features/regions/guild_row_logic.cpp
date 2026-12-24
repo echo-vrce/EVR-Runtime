@@ -1,6 +1,7 @@
 // The GUILD row's state and rules on Quest (guild_row_quest.h). No libr15 dependency: the canvas calls come in as
 // function pointers (guild_row_hooks.cpp sets the game's, the tests set stand-ins). Port of regions_pc.cpp:313-442.
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -23,6 +24,7 @@ static_assert(sizeof(kGuildHintText) == sizeof(gr::kHint), "hint text equals gui
 
 std::atomic<CanvasNameFn> g_name{nullptr};
 std::atomic<CanvasSetTextFn> g_setText{nullptr};
+std::atomic<EnableListenerFn> g_listener{nullptr};
 std::atomic<bool> g_guildRow{false};      // stage B: the game hid the AI row (no AI in this type): it is the GUILD row
 std::atomic<int> g_guildPick{0};          // the GUILD row's pick: an index into the guild list (main first)
 std::atomic<int> g_picked{-1};            // the row's value index the game looked up last (logged only)
@@ -33,6 +35,21 @@ std::atomic<bool> g_hovered[2];           // the arrows' hover sprites
 std::atomic<unsigned> g_seenKeys{0};      // stage A: bit per wizard key logged (11 regions, 5 values, label, tooltip)
 std::atomic<int> g_enableLogs{0};
 std::atomic<int> g_armedLogged{0};
+// 0.10.6 (regions_pc.cpp g_shareCanvas / g_rewriteUntil): the SHARE INVITE page after a create is the picker canvas;
+// the game puts the AI row's stock texts back on it, so the GUILD texts are written again while it settles.
+std::atomic<void*> g_shareCanvas{nullptr};    // the picker canvas (element 21), as the game last showed or hid it
+std::atomic<long long> g_rewriteUntil{0};     // clock ms: keep rewriting until then (NoteCreated)
+std::atomic<long long> g_lastRewrite{0};      // clock ms of the last forced rewrite (every kRewriteEveryMs)
+std::atomic<int> g_loggedPick{-2};            // the pick last logged (-1 = main guild, no list); log on change only
+constexpr long long kRewriteForMs = 3000;     // regions_pc.cpp NoteCreated: NowMs() + 3000
+constexpr long long kRewriteEveryMs = 100;    // regions_pc.cpp Frame: every 100 ms
+
+long long SteadyMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+std::atomic<ClockFn> g_clock{&SteadyMs};
+long long NowMs() { return g_clock.load()(); }
 
 bool IsRowId(std::uint32_t id) {
     return id == gr::kPickerElement || id == gr::kRowElements[0] || id == gr::kRowElements[1] ||
@@ -55,6 +72,7 @@ bool IsRowElement(std::uint64_t name, std::uint32_t id) {
 }  // namespace
 
 std::uint64_t FilterEnable(std::uint64_t canvasWord, std::uint64_t idWord, std::uint64_t onWord) {
+    if (const EnableListenerFn listener = g_listener.load(std::memory_order_acquire)) listener(canvasWord, idWord, onWord);
     const auto id = static_cast<std::uint32_t>(idWord);
     if (!IsRowId(id) || StageNow() == 0) return onWord;  // every other element: untouched, nothing read
     void* canvas = reinterpret_cast<void*>(canvasWord);
@@ -83,6 +101,7 @@ std::uint64_t FilterEnable(std::uint64_t canvasWord, std::uint64_t idWord, std::
     // regions_pc.cpp:409-418: the game hides the AI row for a type with no AI: it stays shown, as the GUILD row.
     const bool guildRow = !on;
     if (id != gr::kPickerElement) g_rowCanvas.store(canvas);
+    else g_shareCanvas.store(canvas);  // 0.10.6: the SHARE INVITE page's canvas
     if (g_guildRow.exchange(guildRow) != guildRow) {
         Log("regions: wizard row: %s", guildRow ? "GUILD" : "AI DIFFICULTY");
         SetHintActive(guildRow);
@@ -113,7 +132,16 @@ void OnLookup(std::uint64_t table, std::uint64_t id) {
 }
 
 // regions_pc.cpp WriteRowTexts: the GUILD row's label and value (the game writes them only for a type with AI).
+// 0.10.6 (regions_pc.cpp Frame + WriteRowTexts): after a create, every kRewriteEveryMs until g_rewriteUntil, the
+// texts are due again, and the SHARE INVITE page's 4th row (elements 23/24 of the picker canvas, checked by its asset
+// id: a canvas of a reloaded menu is gone) gets them too. The line is logged only when the shown pick changes.
 void OnRowFrame() {
+    const long long now = NowMs();
+    const long long until = g_rewriteUntil.load();
+    if (now < until && now - g_lastRewrite.load() >= kRewriteEveryMs) {
+        g_lastRewrite.store(now);
+        g_rowTextDirty.store(true);
+    }
     if (!g_guildRow.load() || !g_rowTextDirty.exchange(false)) return;
     const CanvasSetTextFn set = g_setText.load();
     void* canvas = g_rowCanvas.load();
@@ -123,12 +151,35 @@ void OnRowFrame() {
     const std::string name = g != nullptr ? gr::Shown(g->name) : std::string(gr::kNoGuild);
     // Quest's SetText copies the text into the element (F4 1c), so no pointer has to outlive the call.
     const bool ok = set(canvas, gr::kLabelElement, gr::kRowLabel) != 0 && set(canvas, gr::kValueElement, name.c_str()) != 0;
+    if (now < until) {
+        void* share = g_shareCanvas.load();
+        if (share != nullptr && NameOf(share) == gr::kPickerCanvas) {
+            set(share, gr::kShareLabelElement, gr::kRowLabel);
+            set(share, gr::kShareValueElement, name.c_str());
+        }
+    }
+    const int pick = g == nullptr ? -1 : g_guildPick.load() % static_cast<int>(guilds.size());
+    if (ok && g_loggedPick.exchange(pick) == pick) return;
+    if (!ok) g_loggedPick.store(-2);
     if (g == nullptr)
         Log("regions: GUILD row shows %s%s", gr::kNoGuild, ok ? "" : " (write failed)");
     else
-        Log("regions: GUILD row shows guild %d of %zu%s", g_guildPick.load() % static_cast<int>(guilds.size()) + 1,
-            guilds.size(), ok ? "" : " (write failed)");
+        Log("regions: GUILD row shows guild %d of %zu%s", pick + 1, guilds.size(), ok ? "" : " (write failed)");
 }
+
+void NoteCreated() {
+    if (g_guildRow.load()) g_rewriteUntil.store(NowMs() + kRewriteForMs);
+}
+
+bool SetCanvasText(void* canvas, std::uint32_t id, const char* text) {
+    const CanvasSetTextFn set = g_setText.load();
+    return canvas != nullptr && text != nullptr && set != nullptr && set(canvas, id, text) != 0;
+}
+
+bool CanSetCanvasText() { return g_setText.load() != nullptr; }
+void SetEnableListener(EnableListenerFn fn) { g_listener.store(fn, std::memory_order_release); }
+
+void SetClockForTest(ClockFn clock) { g_clock.store(clock != nullptr ? clock : &SteadyMs); }
 
 std::string ChosenGuild() {
     if (!g_guildRow.load()) return std::string();
@@ -170,6 +221,10 @@ void ResetRowForTests() {
     g_seenKeys = 0;
     g_enableLogs = 0;
     g_armedLogged = 0;
+    g_shareCanvas = nullptr;
+    g_rewriteUntil = 0;
+    g_lastRewrite = 0;
+    g_loggedPick = -2;
     SetHintActive(false);
 }
 int RowPickForTest() { return g_guildPick.load(); }

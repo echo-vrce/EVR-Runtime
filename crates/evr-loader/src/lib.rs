@@ -1,7 +1,8 @@
 //! EVR loader (PC). The only file a player installs by hand; kept small and stable.
 //!
 //! Before echovr.exe's entry point runs it:
-//! 1. promotes a staged update and counts the boot (rollback after repeated failed boots),
+//! 0. with `-autoupdate`, takes a newer release at once instead of offering it in the menu (`auto_update`),
+//! 1. promotes a staged update and counts the boot (rollback after repeated failed boots; not on a `-server`),
 //! 2. loads `evr-runtime.dll` from the active loose folder if the release ships one,
 //! 3. in dev mode only (`plugins\config.json` `"dev": true`), loads every `*.dll` in `plugins\local\` by name order.
 //!
@@ -23,6 +24,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 use windows_sys::Win32::Foundation::HINSTANCE;
+use windows_sys::Win32::System::Environment::{GetCommandLineA, GetCommandLineW};
 use windows_sys::Win32::System::LibraryLoader::{DisableThreadLibraryCalls, GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Memory::{VirtualProtect, PAGE_EXECUTE_READWRITE};
 use windows_sys::Win32::System::Diagnostics::Debug::{FlushInstructionCache, IMAGE_NT_HEADERS64};
@@ -100,7 +102,7 @@ fn relaunch() {
 
 /// The (feed, channel) Atlas gave this boot; unset until the worker has asked.
 static RESOLVED: OnceLock<(String, String)> = OnceLock::new();
-/// The channel this boot's feed check uses, once decided (`EvrUpdateChannel`).
+/// The channel whose content this boot uses, once decided (`EvrUpdateChannel`).
 static CHANNEL: OnceLock<String> = OnceLock::new();
 
 fn updater(lc: &LocalConfig) -> Updater {
@@ -116,24 +118,101 @@ fn updater(lc: &LocalConfig) -> Updater {
 
 /// Worker thread, before the feed check: asks Atlas whether this player is a beta tester (`/beta` in Discord) and
 /// remembers the beta feed if so. Skipped when `plugins\config.json` sets `feed` or `channel` (dev override).
-/// Anything going wrong means stable.
+/// A server that cannot be asked leaves the last answer (`channel::settle`).
 fn resolve_channel(lc: &LocalConfig) {
     if lc.feed.is_some() || lc.channel.is_some() {
         log("channel: feed/channel set in config.json, Atlas not asked");
         return;
     }
     let path = game_dir().join("..").join("..").join("_local").join("config.json");
-    let Some(login) = std::fs::read(&path).ok().and_then(|b| channel::parse_game_config(&b)) else {
-        log("channel: stable (no Atlas login in _local\\config.json)");
-        return;
-    };
-    match channel::ask_atlas(&login) {
-        Ok(channel::Channel::Beta { feed }) => {
-            log(&format!("channel: beta (Atlas) feed {feed}"));
-            let _ = RESOLVED.set((feed, "beta".into()));
+    let login = std::fs::read(&path).ok().and_then(|b| channel::parse_game_config(&b));
+    let answer = login.as_ref().map(channel::ask_atlas);
+    if let Some(Err(e)) = &answer {
+        log(&format!("channel: Atlas not asked: {e}"));
+    }
+    let base = login.as_ref().map(|l| l.base.as_str());
+    let (channel, why) = channel::settle(&root().join("channel.json"), base, answer);
+    log(&format!("channel: {why}"));
+    if let channel::Channel::Beta { feed } = channel {
+        log(&format!("channel: feed {feed}"));
+        let _ = RESOLVED.set((feed, "beta".into()));
+    }
+}
+
+/// This start's channel, asked once: on the worker, or before the runtime starts when that needs it (a server's
+/// downloads, `-autoupdate`).
+fn settle_channel(lc: &LocalConfig) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        resolve_channel(lc);
+        let _ = CHANNEL.set(channel::content(&updater(lc).cfg.channel, lc.channel.is_some()));
+    });
+}
+
+fn has_arg(name: &str) -> bool {
+    std::env::args_os().skip(1).any(|a| a.eq_ignore_ascii_case(name))
+}
+
+/// `-autoupdate`, ours alone: the game ends on a switch it does not know, so it is blanked in the command line before the
+/// game reads it. The variable tells the runtime, and any restart of the game, which inherits it.
+const AUTO_UPDATE: &str = "-autoupdate";
+const AUTO_UPDATE_VAR: &str = "EVR_AUTOUPDATE";
+
+fn take_auto_update() -> bool {
+    if has_arg(AUTO_UPDATE) {
+        std::env::set_var(AUTO_UPDATE_VAR, "1");
+        // Both are the process's own copies, which the game's C runtime reads after us.
+        unsafe {
+            let w = GetCommandLineW() as *mut u16;
+            let n = (0..).take_while(|&i| *w.add(i) != 0).count();
+            blank(std::slice::from_raw_parts_mut(w, n), AUTO_UPDATE);
+            let a = GetCommandLineA() as *mut u8;
+            let n = (0..).take_while(|&i| *a.add(i) != 0).count();
+            blank(std::slice::from_raw_parts_mut(a, n), AUTO_UPDATE);
         }
-        Ok(channel::Channel::Stable) => log("channel: stable (Atlas)"),
-        Err(e) => log(&format!("channel: stable (could not ask Atlas: {e})")),
+    }
+    std::env::var_os(AUTO_UPDATE_VAR).is_some()
+}
+
+/// Overwrites every whole argument `name` (any case, quoted or not) in a command line with spaces.
+fn blank<C: Copy + Into<u32> + From<u8>>(line: &mut [C], name: &str) {
+    let is = |c: C, b: u8| c.into() < 128 && (c.into() as u8).eq_ignore_ascii_case(&b);
+    let edge = |c: Option<&C>| c.is_none_or(|&c| matches!(c.into(), 0x20 | 0x09 | 0x22));
+    let n = name.len();
+    for at in 1..(line.len() + 1).saturating_sub(n) {
+        let here = line[at..at + n].iter().zip(name.bytes()).all(|(&c, b)| is(c, b));
+        if !here || !edge(line.get(at - 1)) || !edge(line.get(at + n)) {
+            continue;
+        }
+        let quoted = is(line[at - 1], b'"') && line.get(at + n).is_some_and(|&c| is(c, b'"'));
+        let (from, to) = if quoted { (at - 1, at + n + 1) } else { (at, at + n) };
+        line[from..to].fill(C::from(b' '));
+    }
+}
+
+/// Servers of one install start together: one updates and promotes, the others wait here and find it installed. Held
+/// until dropped. (Opened for writing: Windows refuses to lock a file opened for appending only.)
+fn update_turn(root: &std::path::Path) -> std::io::Result<std::fs::File> {
+    std::fs::create_dir_all(root)?;
+    let f = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(root.join("update.lock"))?;
+    f.lock()?;
+    Ok(f)
+}
+
+/// `-autoupdate`: a newer release (a skipped one too) is downloaded, checked and staged now, before `boot` promotes it, so
+/// this very start runs it: nothing to click and no restart. Anything that fails leaves the installed version to start.
+fn auto_update(lc: &LocalConfig) {
+    let u = updater(lc);
+    match u.check() {
+        Ok(Decision::Prompt(o) | Decision::Skipped(o)) => {
+            log(&format!("autoupdate: {} ({} files)", o.manifest.version, o.build.files.len()));
+            match u.stage(&o, |_, _| {}) {
+                Ok(_) => log(&format!("autoupdate: {} staged", o.manifest.version)),
+                Err(e) => log(&format!("autoupdate failed, the installed version starts: {e}")),
+            }
+        }
+        Ok(Decision::UpToDate) => log("autoupdate: up to date"),
+        Err(e) => log(&format!("autoupdate: check failed, the installed version starts: {e}")),
     }
 }
 
@@ -147,11 +226,23 @@ fn early() {
     let _ = std::fs::create_dir_all(game_dir().join("CDN"));
     log(&format!("loader start v{} pid {}", env!("CARGO_PKG_VERSION"), std::process::id()));
     let lc = local_config();
+    let (server, auto) = (has_arg("-server"), take_auto_update());
+    if server || auto {
+        settle_channel(&lc);
+    }
+    let turn = (server || auto).then(|| update_turn(&root()));
+    let alone = !matches!(turn, Some(Err(_)));
+    if let Some(Err(e)) = &turn {
+        log(&format!("update.lock not held, no autoupdate this time: {e}"));
+    }
+    if auto && alone && std::panic::catch_unwind(|| auto_update(&lc)).is_err() {
+        log("autoupdate panicked: the installed version starts");
+    }
     let u = updater(&lc);
     if lc.dev {
         log("dev mode: boot failure counting off");
     }
-    let booted = u.boot();
+    let booted = if server { u.boot_server() } else { u.boot() };
     if lc.dev {
         let _ = u.boot_ok();
     }
@@ -159,6 +250,7 @@ fn early() {
         Ok(s) => log(&format!("boot installed={:?} last_good={:?} fails={}", s.installed, s.last_good, s.boot_fails)),
         Err(e) => log(&format!("boot error: {e}")),
     }
+    drop(turn);
     let runtime = load_runtime(&u);
     if lc.dev {
         let skip = if runtime { built_in(&lc) } else { Vec::new() };
@@ -283,9 +375,8 @@ fn session() -> &'static Session {
 /// Worker thread: check the feed once and hand the result to the session the runtime reads.
 fn run() {
     let lc = local_config();
-    resolve_channel(&lc);
+    settle_channel(&lc);
     let u = updater(&lc);
-    let _ = CHANNEL.set(u.cfg.channel.clone());
     let r = match u.check() {
         Ok(Decision::Skipped(o)) if lc.show_skipped => Ok(Decision::Prompt(o)),
         r => r,
@@ -467,6 +558,52 @@ mod game_exe_tests {
         for n in ["echoxr.exe", "echoxrhands.exe", "echoxrsettings.exe", "echoquest.exe", "notepad.exe", ""] {
             assert!(!is_game_exe(n), "{n} should not be a game exe");
         }
+    }
+}
+
+#[cfg(test)]
+mod command_line_tests {
+    use super::blank;
+
+    fn blanked(line: &str) -> String {
+        let mut b = line.as_bytes().to_vec();
+        blank(&mut b, "-autoupdate");
+        let mut w: Vec<u16> = line.encode_utf16().collect();
+        blank(&mut w, "-autoupdate");
+        assert_eq!(String::from_utf16(&w).unwrap().as_bytes(), b);
+        String::from_utf8(b).unwrap()
+    }
+
+    #[test]
+    fn takes_only_the_switch() {
+        assert_eq!(
+            blanked(r#""C:\Echo VR\echovr.exe" -server -autoupdate -timestep "120-180""#),
+            format!(r#""C:\Echo VR\echovr.exe" -server {} -timestep "120-180""#, " ".repeat(11))
+        );
+        assert_eq!(blanked("e.exe -AutoUpdate"), format!("e.exe {}", " ".repeat(11)));
+        assert_eq!(blanked(r#"e.exe "-autoupdate" -x"#), format!("e.exe {} -x", " ".repeat(13)));
+    }
+
+    #[test]
+    fn leaves_everything_else() {
+        for l in ["e.exe -autoupdater", "e.exe x-autoupdate", "-autoupdate", "e.exe", ""] {
+            assert_eq!(blanked(l), l);
+        }
+    }
+}
+
+#[cfg(test)]
+mod update_turn_tests {
+    #[test]
+    fn one_at_a_time() {
+        let dir = std::env::temp_dir().join(format!("evr-update-turn-{}", std::process::id()));
+        let first = super::update_turn(&dir).unwrap();
+        let second = std::fs::OpenOptions::new().read(true).write(true).open(dir.join("update.lock")).unwrap();
+        assert!(second.try_lock().is_err());
+        drop(first);
+        assert!(second.try_lock().is_ok());
+        drop(second);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

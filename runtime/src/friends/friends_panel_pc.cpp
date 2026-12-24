@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -20,6 +21,7 @@
 #include "friends/friends_panel_platform.h"
 #include "friends/menu_friends_avatars.h"
 #include "social/social.h"
+#include "updates/updates.h"
 
 namespace nevr_friends_pc {
 namespace {
@@ -75,6 +77,7 @@ struct Captured {
 };
 
 SetTextureFn g_setTexture = nullptr;
+SetTextureFn g_originalSetTexture = nullptr;  // for SetTextureHook only
 InitFn g_originalInit = nullptr;
 std::atomic<bool> g_picturesReady{false};
 std::mutex g_captureMutex;
@@ -117,13 +120,29 @@ void Capture(void* behaviour) {
   std::lock_guard<std::mutex> lock(g_captureMutex);
   for (Captured& c : g_captured) {
     if (c.element != element) continue;
-    if (c.hint != behaviour) {
-      c.hint = behaviour;
-      ++c.generation;
-    }
+    c.hint = behaviour;
+    ++c.generation;  // also at the same address: the element is new
     return;
   }
   g_captured.push_back({element, behaviour, 1});
+}
+
+// The element's own texture, except where the update pop-up shows the offered release's poster (updates/offer_art.h).
+void SetTextureHook(void* behaviour, std::uint64_t texture) {
+  const auto* at = static_cast<const std::uint8_t*>(behaviour) + kBehaviourElement;
+  const void* record = nullptr;
+  std::uint64_t element = 0;
+  if (evr::IsReadable(at, sizeof(record))) std::memcpy(&record, at, sizeof(record));
+  if (record != nullptr && evr::IsReadable(record, sizeof(element))) {
+    std::memcpy(&element, record, sizeof(element));
+    const std::uint64_t instead = evr_updates::PictureFor(element, texture);
+    if (instead != texture)
+      evr::Log(evr::LogLevel::Info, "[EVR.UPDATES] picture %016llx: %016llx instead of %016llx",
+               static_cast<unsigned long long>(element), static_cast<unsigned long long>(instead),
+               static_cast<unsigned long long>(texture));
+    texture = instead;
+  }
+  g_originalSetTexture(behaviour, texture);
 }
 
 std::uint64_t InitHook(void* behaviour, std::uint64_t a, std::uint64_t b, std::uint64_t c, std::uint64_t d,
@@ -203,10 +222,16 @@ void ServePicture(std::uint64_t name, const std::vector<std::uint8_t>& rgba, con
     out[i + 2] = rgba[i];
     out[i + 3] = rgba[i + 3];
   }
-  g_keep.push_back(dds);
+  // The same picture again (its player is back on screen): the bytes served before.
+  static auto* last = new std::map<std::uint64_t, std::shared_ptr<const std::vector<std::uint8_t>>>;
+  std::shared_ptr<const std::vector<std::uint8_t>>& kept = (*last)[name];
+  if (kept == nullptr || *kept != *dds) {
+    kept = dds;
+    g_keep.push_back(dds);
+  }
   // The payload (buffer 1) is served by a one-shot override written over the game's own buffer, same size; a transform
   // is offered buffer 0 only. g_keep holds the bytes for the rest of the process.
-  RegisterResourceOverride(kTextureGpuType, name, dds->data(), dds->size(), label.c_str());
+  RegisterResourceOverride(kTextureGpuType, name, kept->data(), kept->size(), label.c_str());
 }
 
 bool PicturesReady() { return nevr_friends_pc::g_picturesReady.load(); }
@@ -228,6 +253,8 @@ void Install(std::uintptr_t /*gameBase*/) {
   }
   g_setTexture = reinterpret_cast<SetTextureFn>(setTexture);
   g_originalInit = reinterpret_cast<InitFn>(init);
+  evr::Hook(setTexture, reinterpret_cast<void*>(&SetTextureHook), reinterpret_cast<void**>(&g_originalSetTexture),
+            "CR15DynLoadTextureBehavior::SetTexture");
   if (evr::Hook(init, reinterpret_cast<void*>(&InitHook), reinterpret_cast<void**>(&g_originalInit),
                 "CR15DynLoadTextureBehavior::Initialize")) {
     g_picturesReady.store(true);

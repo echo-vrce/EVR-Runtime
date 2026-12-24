@@ -17,6 +17,9 @@ namespace evr::quest::hook {
 // `module` is matched like module::Find (last path component, or a path suffix if it contains '/').
 // *original receives the value the first matching slot held (the resolved function).
 Result HookImport(const char* module, const char* symbol, void* replacement, void** original);
+// As HookImport, also where the import is hooked already: `replacement` then runs first and *original is the hook before it.
+// Only for hooks that stay: UnhookImport puts back what stood there before the first of them.
+Result ChainImport(const char* module, const char* symbol, void* replacement, void** original);
 // Puts back every slot HookImport changed for (module, symbol).
 Result UnhookImport(const char* module, const char* symbol);
 

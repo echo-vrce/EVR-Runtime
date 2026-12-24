@@ -69,6 +69,26 @@ TEST(CosmeticsItems, ChassisRecordsCarryTheirModels) {
   EXPECT_EQ(again, out);
 }
 
+TEST(CosmeticsItems, QuestRecordsNameTheLightModels) {
+  std::string stock = TemplateList(), out;
+  const std::uint64_t light = 0x2222222222222222ULL;  // the template's own light models
+  for (std::size_t at : {std::size_t{576}, std::size_t{624}}) std::memcpy(&stock[evr_cdn::kListHeader + at], &light, 8);
+  const auto items = evr_cosmetics::QuestChassisItems();
+  ASSERT_EQ(items.size(), evr_cosmetics::ChassisItems().size());
+  ASSERT_TRUE(evr_cdn::AppendCosmeticItems(stock, items, &out, nullptr));
+  const std::size_t delta = evr_cdn::kListHeader + evr_cdn::kEntryBytes;
+  EXPECT_EQ(Get<std::uint64_t>(out, delta + 624), 0x5CBFC8FB292585BFULL);  // 3p: the field a Quest loads
+  EXPECT_EQ(Get<std::uint64_t>(out, delta + 576), 0x55517547374D8DC4ULL);  // 1p
+  EXPECT_EQ(Get<std::uint64_t>(out, delta + 144), ~0ULL);                  // the PC's material is not there
+  EXPECT_EQ(Get<std::uint64_t>(out, delta + 152), ~0ULL);
+  EXPECT_TRUE(items[2].hasLightModel3p && !items[2].hasLightModel1p);      // a booster has one model
+  EXPECT_EQ(items[2].lightModel3p, 0xAE32A9AE46AFD867ULL);
+  // The PC's records leave the light models as the template has them.
+  ASSERT_TRUE(evr_cdn::AppendCosmeticItems(stock, evr_cosmetics::ChassisItems(), &out, nullptr));
+  EXPECT_EQ(Get<std::uint64_t>(out, delta + 624), light);
+  EXPECT_EQ(Get<std::uint64_t>(out, delta + 576), light);
+}
+
 TEST(CosmeticsItems, CdnSpecsMayNameModels) {
   evr_cdn::CosmeticItem it;
   std::string error;

@@ -6,16 +6,16 @@ license-file.workspace = true
 build = "build.rs"
 
 [lib]
-# Built as libevr_loader.so for aarch64-linux-android. The Quest patcher loads it into the r15 app process
-# (com.readyatdawn.r15); its ELF constructor runs early() when the library loads. The counterpart of evr-loader's
-# hid.dll on PC. On a non-Android host it still builds (as a stub cdylib) so `cargo build/test --workspace` passes.
+# Built as libevr_loader.so for aarch64-linux-android and put into the app by the kit (quest/kit). Our libvrapi.so needs
+# it, so its ELF constructor runs before anything of the game. The counterpart of evr-loader's hid.dll on PC. On a
+# non-Android host it still builds (as a stub cdylib) so `cargo build/test --workspace` passes.
 name = "evr_loader"
 crate-type = ["cdylib"]
 
 [features]
-# The worker thread that checks the update feed over the network. Off by default: the runtime is put in the loose
-# folder by adb until the feed is turned on (`cargo ndk ... --features net-update`).
-default = []
+# The worker thread that asks Atlas for the channel and checks the update feed. On by default, as on PC. Off for one
+# headset: the file `evr-off-updates` in the EVR folder.
+default = ["net-update"]
 net-update = []
 
 [dependencies]
@@ -27,3 +27,4 @@ base64.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 libc = "0.2"
+jni-sys = "0.3"

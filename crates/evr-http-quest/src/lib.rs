@@ -17,7 +17,7 @@
 //! - HTTPS always verifies the certificate chain and host name against the compiled-in Mozilla roots. There is no
 //!   switch to turn that off: no code path builds a TLS config without verification. Plain `http://` is allowed.
 
-use std::ffi::{c_char, CStr};
+use std::ffi::{c_char, CStr, CString};
 use std::io::Read;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -247,6 +247,149 @@ pub unsafe extern "C" fn evr_sha256(data: *const u8, len: usize, out: *mut u8) {
     let d = if data.is_null() || len == 0 { &[][..] } else { std::slice::from_raw_parts(data, len) };
     let h = Sha256::digest(d);
     std::ptr::copy_nonoverlapping(h.as_ptr(), out, 32);
+}
+
+// ---- streaming GET / HEAD and file hashing (the CDN's downloads: runtime/quest/features/cdn) ----
+
+/// Told once per transfer, before any body byte: the final status and the body length (-1 when the server does not say
+/// or the transfer is chunked). Return 0 to stop there.
+/// `tag` is the ETag, else Last-Modified; `sha256` the X-Sha256 header. "" for a header that is not there.
+pub type HeadFn =
+    unsafe extern "C" fn(user: *mut std::ffi::c_void, status: i64, length: i64, tag: *const c_char, sha256: *const c_char) -> i32;
+/// Body bytes in order. Return 0 to stop.
+pub type DataFn = unsafe extern "C" fn(user: *mut std::ffi::c_void, data: *const u8, len: usize) -> i32;
+
+enum Streamed {
+    Done,
+    Stopped,
+    Failed(String),
+}
+
+/// GET (or HEAD) without a token, with `Range: bytes=<from>-` when from > 0, following redirects as `request` does.
+fn stream(
+    url: &str,
+    from: u64,
+    head: bool,
+    on_head: &mut dyn FnMut(i64, i64, &str, &str) -> bool,
+    on_data: &mut dyn FnMut(&[u8]) -> bool,
+) -> Streamed {
+    let mut url = url.to_string();
+    let mut redirects = 0;
+    let res = loop {
+        let mut req = agent().request(if head { "HEAD" } else { "GET" }, &url);
+        if from > 0 {
+            req = req.set("Range", &format!("bytes={from}-"));
+        }
+        let res = match req.call() {
+            Ok(r) => r,
+            Err(ureq::Error::Status(_, r)) => r,
+            Err(e) => return Streamed::Failed(e.to_string()),
+        };
+        if ![301, 302, 303, 307, 308].contains(&res.status()) {
+            break res;
+        }
+        let Some(location) = res.header("location") else { break res };
+        if redirects >= MAX_REDIRECTS {
+            return Streamed::Failed(format!("more than {MAX_REDIRECTS} redirects"));
+        }
+        let Some(next) = join(&url, location) else { return Streamed::Failed("bad redirection".into()) };
+        redirects += 1;
+        url = next;
+    };
+    let length = res.header("content-length").and_then(|v| v.trim().parse::<i64>().ok()).unwrap_or(-1);
+    let tag = res.header("etag").or_else(|| res.header("last-modified")).unwrap_or("").trim();
+    let sha256 = res.header("x-sha256").unwrap_or("").trim();
+    if !on_head(i64::from(res.status()), length, tag, sha256) {
+        return Streamed::Stopped;
+    }
+    if head {
+        return Streamed::Done;
+    }
+    let mut body = res.into_reader();
+    let mut buf = vec![0u8; 256 << 10];
+    let mut got: i64 = 0;
+    loop {
+        match body.read(&mut buf) {
+            Ok(0) if length >= 0 && got != length => {
+                return Streamed::Failed(format!("the body ended after {got} of {length} bytes"))
+            }
+            Ok(0) => return Streamed::Done,
+            Ok(n) => {
+                got += n as i64;
+                if !on_data(&buf[..n]) {
+                    return Streamed::Stopped;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Streamed::Failed(e.to_string()),
+        }
+    }
+}
+
+/// One streamed GET (`head` 0) or HEAD (`head` 1). Returns 1 when the whole body arrived, 0 on a failed transfer
+/// (reason in `err`), 2 when a callback stopped it. No credential is ever sent.
+///
+/// # Safety
+/// `url` NUL-terminated; the callbacks valid for `user`; `err` valid for `err_cap` bytes or null.
+#[no_mangle]
+pub unsafe extern "C" fn evr_http_stream(
+    url: *const c_char,
+    from: u64,
+    head: i32,
+    on_head: HeadFn,
+    on_data: DataFn,
+    user: *mut std::ffi::c_void,
+    err: *mut c_char,
+    err_cap: usize,
+) -> i32 {
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(u) = str_arg(url) else { return Streamed::Failed("argument is not UTF-8".into()) };
+        let mut head_fn = |s: i64, n: i64, tag: &str, sha256: &str| {
+            let (tag, sha256) = (CString::new(tag).unwrap_or_default(), CString::new(sha256).unwrap_or_default());
+            on_head(user, s, n, tag.as_ptr(), sha256.as_ptr()) != 0
+        };
+        stream(u, from, head != 0, &mut head_fn, &mut |b| on_data(user, b.as_ptr(), b.len()) != 0)
+    }))
+    .unwrap_or_else(|_| Streamed::Failed("panic".into()));
+    let (code, text) = match r {
+        Streamed::Done => (1, String::new()),
+        Streamed::Stopped => (2, String::new()),
+        Streamed::Failed(e) => (0, e),
+    };
+    if !err.is_null() && err_cap > 0 {
+        let n = text.len().min(err_cap - 1);
+        std::ptr::copy_nonoverlapping(text.as_ptr(), err as *mut u8, n);
+        *err.add(n) = 0;
+    }
+    code
+}
+
+/// SHA-256 of a whole file, read in pieces, into `out[32]`. 1 on success, 0 when it cannot be read to its end.
+///
+/// # Safety
+/// `path` NUL-terminated; `out` valid for 32 bytes.
+#[no_mangle]
+pub unsafe extern "C" fn evr_sha256_file(path: *const c_char, out: *mut u8) -> i32 {
+    let digest = std::panic::catch_unwind(|| -> Option<[u8; 32]> {
+        let mut f = std::fs::File::open(str_arg(path)?).ok()?;
+        let mut h = Sha256::new();
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            match f.read(&mut buf) {
+                Ok(0) => return Some(h.finalize().into()),
+                Ok(n) => h.update(&buf[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => return None,
+            }
+        }
+    });
+    match digest {
+        Ok(Some(d)) => {
+            std::ptr::copy_nonoverlapping(d.as_ptr(), out, 32);
+            1
+        }
+        _ => 0,
+    }
 }
 
 #[cfg(test)]

@@ -78,6 +78,12 @@ class InviteGate {
         return due;
     }
 
+    /// No popup for this party's invite: the player asked for it.
+    void Popped(std::uint64_t partyId) { popped_.insert(partyId); }
+
+    /// The popups went away without an answer (a level loaded): they are raised again.
+    void PopupsLost() { popped_.clear(); }
+
  private:
     std::map<std::uint64_t, std::uint64_t> seen_;  // party id -> first seen (ms)
     std::set<std::uint64_t> popped_;               // party ids whose popup was raised

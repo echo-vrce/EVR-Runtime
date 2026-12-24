@@ -32,6 +32,12 @@ int InstallWith(const std::string& root, evr::quest::invite::HttpFn http, bool s
 
 /// Where the Atlas token comes from (the integrator passes the same source as features/invite).
 void SetTokenSource(std::function<std::string()> source);
+/// A token source that never waits, for what the game's own threads ask (RowArmed). Unset: the one above.
+void SetTokenNow(std::function<std::string()> source);
+
+/// The Atlas base when `evr-invite-service` is absent (lane B14: features/social ServiceBase, as on PC). Read at
+/// Install. Unset or "": no request.
+void SetBaseSource(std::function<std::string()> source);
 
 /// regions.h: Atlas's code for a label the picker shows ("AUTO" -> "default"), "" when not one of ours.
 std::string CodeForLabel(const std::string& label);

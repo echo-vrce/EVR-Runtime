@@ -29,6 +29,37 @@ TEST(ConfigList, ParsesTheRpcReply) {
   EXPECT_TRUE(ParseSaved(R"({"configs":5})").empty());
 }
 
+TEST(ConfigList, WrongTypesInAFileAreNoCrash) {
+  EXPECT_TRUE(ParseSaved(R"({"configs":[{"name":5,"config":"{}"},{"name":"A","config":{}}]})").empty());
+  EXPECT_EQ(ServerOf(R"({"configservice_host":7})"), "");
+}
+
+TEST(ConfigList, AddedConfigsComeBeforeTheOnesOnAtlas) {
+  const Saved added{"Mine", "m:1", "2026-12-21T00:00:00Z", R"({"configservice_host":"ws://m:1/config"})"};
+  auto all = WithAdded(Three(), {added});
+  ASSERT_EQ(all.size(), 4u);
+  EXPECT_EQ(all[0].name, "Mine");
+  EXPECT_EQ(all[1].name, "Home");
+  EXPECT_EQ(Layout(all, kHome)[1].name, "MINE");
+  EXPECT_EQ(WithAdded(Three(), {}).size(), 3u);
+  EXPECT_EQ(WithAdded({}, {added}).size(), 1u);
+  // The same config in both is listed once, by the name it has here
+  all = WithAdded(Three(), {Saved{"House", "", "2026-12-01T00:00:00Z", kHomeReordered}});
+  ASSERT_EQ(all.size(), 3u);
+  EXPECT_EQ(all[0].name, "House");
+  // The installer names a config it only kept by its server: Atlas's name says more
+  all = WithAdded(Three(), {Saved{"10.0.0.1:4280", "10.0.0.1:4280", "2026-12-21T00:00:00Z", kHome}});
+  ASSERT_EQ(all.size(), 3u);
+  EXPECT_EQ(all[0].name, "Home");
+  // One name, two configs: the one saved last
+  all = WithAdded(Three(), {Saved{"TEST", "", "2026-12-21T00:00:00Z", added.config}});
+  ASSERT_EQ(all.size(), 3u);
+  EXPECT_EQ(all[0].config, added.config);
+  all = WithAdded(Three(), {Saved{"test", "", "2026-12-19T00:00:00Z", added.config}});
+  ASSERT_EQ(all.size(), 3u);
+  EXPECT_EQ(all[2].name, "Test");
+}
+
 TEST(ConfigList, SameConfigIgnoresOrderAndSpacing) {
   EXPECT_TRUE(SameConfig(kHome, kHomeReordered));
   EXPECT_FALSE(SameConfig(kHome, kOther));
@@ -60,8 +91,8 @@ TEST(ConfigList, RunningConfigFirstThenTheOthers) {
 }
 
 TEST(ConfigList, UnsavedRunningConfigShowsItsServer) {
-  const auto rows = Layout(Three(), R"({"configservice_host":"ws://192.168.1.157:4280/config"})");
-  EXPECT_EQ(rows[0].name, "192.168.1.157:4280");
+  const auto rows = Layout(Three(), R"({"configservice_host":"ws://192.168.1.2:4280/config"})");
+  EXPECT_EQ(rows[0].name, "192.168.1.2:4280");
   EXPECT_EQ(Layout({}, "{}")[0].name, "UNSAVED CONFIG");
   EXPECT_EQ(rows[1].saved, 0);
   EXPECT_EQ(rows[3].saved, 2);  // four saved would not all fit: three under the running one

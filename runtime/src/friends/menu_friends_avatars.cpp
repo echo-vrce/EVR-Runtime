@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -13,13 +12,13 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
-#include <nlohmann/json.hpp>
-
 #include "evr/symbol.h"
+#include "friends/friends_canvas.h"
 #include "friends/friends_panel_platform.h"
-#include "social/social.h"
+#include "friends/menu_friends_pack.h"
 
 namespace nevr_menu_friends_avatars {
 namespace {
@@ -27,56 +26,47 @@ namespace {
 using nevr_friends_platform::Level;
 using nevr_friends_platform::Log;
 
-constexpr std::uint32_t kRows = 5;
 constexpr int kSide = nevr_friends_platform::kPictureSide;
-constexpr std::uint64_t kRefetchMs = 60000;
+constexpr std::uint64_t kRetryMs = 60000;    // a picture that did not load
+constexpr std::uint64_t kReleasedMs = 1000;  // a texture nobody shows is given to another player only after this long
+constexpr std::uint64_t kCheckMs = 100;
 
 // The panel actor (SEASON INFO) draws the rows; the pop-up actor (SUPPORT & SOCIAL) draws the profile.
 constexpr std::uint64_t kPanelActor = 0x9E0BF5FE92ABA570ULL;
 constexpr std::uint64_t kPopupActor = 0x3DC5205E08A99CA4ULL;
 
-// The picture slots of the pictures set (friends_package.h): a, the placeholder; b and c, the pictures, alternating so
-// the name the engine is asked for is one it has not loaded yet and is read again.
-std::uint64_t SlotTexture(std::uint32_t row, std::uint32_t slot) {
-  const std::string name = "nevr_friend_avatar_" + std::to_string(row) + "_" + static_cast<char>('a' + slot);
-  return evr::Symbol64(name.c_str());
-}
-
 // The profile pop-up's avatar is its banner sprite, which keeps its stock name.
 constexpr std::uint64_t kProfileElement = evr::Symbol64("social");
-
-std::uint64_t ProfileTexture(std::uint32_t slot) {
-  const std::string name = std::string("nevr_friend_profile_avatar_") + static_cast<char>('a' + slot);
-  return evr::Symbol64(name.c_str());
-}
-
-std::uint64_t AvatarElement(std::uint32_t row) {
-  const std::string name = "friend" + std::to_string(row) + "_avatar";
-  return evr::Symbol64(name.c_str());
-}
 
 using Pixels = std::shared_ptr<const std::vector<std::uint8_t>>;
 
 // ---- state ----
 
+// The textures of the pictures set: the first is the placeholder and never changes, the others hold one player's picture
+// each and are handed out to whoever is on screen. A texture's name is read again only once nothing shows it any more.
+struct Texture {
+  std::uint64_t name = 0;
+  std::uint64_t player = 0;      // 0: never used
+  std::uint64_t releasedMs = 0;  // when the last element stopped showing it
+};
+
+// One picture element and what it shows, for one generation of the element.
+struct Spot {
+  std::uint64_t generation = 0;
+  int texture = -1;  // index in State::textures; -1: the canvas's own (the runtime has not set it yet)
+};
+
 // What the pictures keep between frames; a function-local static (the Quest sentinel may carry no dynamic initializer).
 struct State {
   std::mutex mutex;
-  std::map<std::uint64_t, Pixels> byFriend;          // friend id -> picture, filled by the worker
-  std::array<std::uint64_t, kRows> generation{};      // the element generation each row's state belongs to
-  std::array<std::uint64_t, kRows> shownFriend{};     // the friend whose picture each row shows
-  std::array<std::uint32_t, kRows> nextSlot{1, 1, 1, 1, 1};
-  std::array<std::uint64_t, kRows> rowTexture{};      // the picture texture each row shows (0: the placeholder)
-  // Whether the runtime has set each row's picture since its element was made: the canvas starts every picture on a
-  // texture the level loads (friends_canvas.h), so the placeholder is set once at the start.
-  std::array<bool, kRows> rowSet{};
-  std::atomic<bool> working{false};
-  std::uint64_t lastFetchMs = 0;
-  std::string lastRosterKey;
-  // The profile pop-up's avatar: the friend it should show and the texture it shows, for one element generation.
+  std::map<std::uint64_t, Pixels> byPlayer;         // filled by the worker
+  std::map<std::uint64_t, std::uint64_t> retryAt;   // player -> when to ask for the picture again
   std::uint64_t profileWanted = 0;
-  std::uint64_t profileTexture = 0;
-  std::uint64_t profileGeneration = 0;
+  std::atomic<bool> working{false};
+  // The game-loop thread's alone:
+  std::vector<Texture> textures;
+  std::map<std::uint64_t, Spot> spots;  // by element
+  std::uint64_t nextCheckMs = 0;
 };
 
 State& S() {
@@ -85,11 +75,6 @@ State& S() {
 }
 
 // ---- fetch ----
-
-std::string Lower(std::string s) {
-  for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  return s;
-}
 
 // A Discord avatar URL asked for as a 128 px PNG (animated and webp avatars included); other URLs as they are.
 std::string AsPng128(std::string url) {
@@ -240,62 +225,82 @@ std::vector<std::uint8_t> ToPicture(int w, int h, const std::vector<std::uint8_t
 }
 
 struct Wanted {
-  std::uint64_t id;
-  std::string name;
+  std::uint64_t player;
+  std::string url;
 };
 
 void Fetch(std::vector<Wanted> wanted) {
   State& s = S();
-  const std::string base = nevr_friends_platform::ServiceBase();
-  const std::string token = nevr_friends_platform::Token();
-  std::size_t matched = 0, loaded = 0;
-  if (base.empty() || token.empty()) {
-    Log(Level::Info, "[NEVR.MENU] friends panel avatars skipped reason=%s", token.empty() ? "no_token" : "no_http_uri");
-    s.working = false;
-    return;
-  }
-  const nevr_friends_platform::HttpReply list = nevr_friends_platform::Http("GET", base + "/v2/friend?limit=100", token, "");
-  if (!list.ok || list.status != 200) {
-    Log(Level::Warning, "[NEVR.MENU] friends panel avatars: friend list request failed status=%ld", list.status);
-    s.working = false;
-    return;
-  }
-  std::map<std::string, std::string> urlByName;  // lower-case display name and username -> avatar_url
-  try {
-    const nlohmann::json doc = nlohmann::json::parse(list.body);
-    for (const auto& f : doc.value("friends", nlohmann::json::array())) {
-      const auto& u = f.value("user", nlohmann::json::object());
-      const std::string url = u.value("avatar_url", "");
-      if (url.empty()) continue;
-      for (const char* key : {"display_name", "username"}) {
-        const std::string n = Lower(u.value(key, ""));
-        if (!n.empty()) urlByName.emplace(n, url);
-      }
-    }
-  } catch (const nlohmann::json::exception&) {
-    Log(Level::Warning, "[NEVR.MENU] friends panel avatars: friend list unreadable bytes=%zu", list.body.size());
-    s.working = false;
-    return;
-  }
+  std::size_t loaded = 0;
   for (const Wanted& w : wanted) {
-    const auto it = urlByName.find(Lower(w.name));
-    if (it == urlByName.end()) continue;
-    ++matched;
-    const nevr_friends_platform::HttpReply image = nevr_friends_platform::Http("GET", AsPng128(it->second), "", "");
+    const nevr_friends_platform::HttpReply image = nevr_friends_platform::Http("GET", AsPng128(w.url), "", "");
     int width = 0, height = 0;
     std::vector<std::uint8_t> rgba;
-    if (!image.ok || image.status != 200 || !DecodePng(image.body, &width, &height, &rgba)) {
+    Pixels picture;
+    if (image.ok && image.status == 200 && DecodePng(image.body, &width, &height, &rgba))
+      picture = std::make_shared<const std::vector<std::uint8_t>>(ToPicture(width, height, rgba));
+    else
       Log(Level::Info, "[NEVR.MENU] friends panel avatar not loaded status=%ld bytes=%zu", image.status, image.body.size());
-      continue;
-    }
-    auto picture = std::make_shared<const std::vector<std::uint8_t>>(ToPicture(width, height, rgba));
     std::lock_guard<std::mutex> lock(s.mutex);
-    s.byFriend[w.id] = std::move(picture);
-    ++loaded;
+    if (picture != nullptr) {
+      s.byPlayer[w.player] = std::move(picture);
+      ++loaded;
+    } else {
+      s.retryAt[w.player] = nevr_friends_platform::NowMs() + kRetryMs;
+    }
   }
-  Log(Level::Info, "[NEVR.MENU] friends panel avatars friends_with_avatar=%zu rows=%zu matched=%zu loaded=%zu",
-      urlByName.size() / 2, wanted.size(), matched, loaded);
+  Log(Level::Info, "[NEVR.MENU] friends panel avatars wanted=%zu loaded=%zu", wanted.size(), loaded);
   s.working = false;
+}
+
+bool Held(int texture) {
+  for (const auto& spot : S().spots)
+    if (spot.second.texture == texture) return true;
+  return false;
+}
+
+// The texture for `player`: the one that has their picture, else the free one released longest ago; 0 (the placeholder)
+// while there is none.
+int TextureFor(std::uint64_t player, std::uint64_t now) {
+  std::vector<Texture>& all = S().textures;
+  int best = 0;
+  for (int i = 1; i < static_cast<int>(all.size()); ++i) {
+    if (all[i].player == player) return i;
+    if (Held(i) || (all[i].player != 0 && now - all[i].releasedMs < kReleasedMs)) continue;
+    if (best == 0 || all[i].releasedMs < all[best].releasedMs) best = i;
+  }
+  return best;
+}
+
+void Show(std::uint64_t actor, std::uint64_t element, std::uint64_t player, std::uint64_t now) {
+  State& s = S();
+  const nevr_friends_platform::Picture picture = nevr_friends_platform::FindPicture(actor, element);
+  Spot& spot = s.spots[element];
+  const auto release = [&] {
+    const int was = std::exchange(spot.texture, -1);
+    if (was > 0 && !Held(was)) s.textures[static_cast<std::size_t>(was)].releasedMs = now;
+  };
+  if (picture.behaviour == nullptr || picture.generation != spot.generation) {  // a new canvas starts on its own texture
+    release();
+    spot.generation = picture.generation;
+  }
+  if (picture.behaviour == nullptr) return;
+  Pixels pixels;
+  if (player != 0) {
+    std::lock_guard<std::mutex> lock(s.mutex);
+    const auto it = s.byPlayer.find(player);
+    if (it != s.byPlayer.end()) pixels = it->second;
+  }
+  const int texture = pixels != nullptr ? TextureFor(player, now) : 0;
+  if (texture == spot.texture) return;
+  release();
+  Texture& t = s.textures[static_cast<std::size_t>(texture)];
+  if (texture != 0 && !Held(texture)) {
+    t.player = player;
+    nevr_friends_platform::ServePicture(t.name, *pixels, "friends panel avatar " + std::to_string(texture));
+  }
+  spot.texture = texture;
+  nevr_friends_platform::ApplyTexture(picture.behaviour, t.name);
 }
 
 }  // namespace
@@ -304,99 +309,44 @@ void ShowProfile(std::uint64_t rosterId) {
   State& s = S();
   std::lock_guard<std::mutex> lock(s.mutex);
   s.profileWanted = rosterId;
-  s.profileTexture = 0;  // set it again on open
 }
 
 void OnFrame() {
   if (!nevr_friends_platform::PicturesReady()) return;
   State& s = S();
-  // The profile pop-up shows the texture the friend's row shows: that texture already holds their picture and is
-  // loaded. A friend with no picture shows the placeholder.
-  {
-    const nevr_friends_platform::Picture picture = nevr_friends_platform::FindPicture(kPopupActor, kProfileElement);
-    std::uint64_t texture = ProfileTexture(0);
-    bool apply = false;
-    {
-      std::lock_guard<std::mutex> lock(s.mutex);
-      if (picture.generation != s.profileGeneration) {
-        s.profileGeneration = picture.generation;
-        s.profileTexture = 0;
-      }
-      for (std::uint32_t row = 0; row < kRows; ++row) {
-        if (s.profileWanted != 0 && s.shownFriend[row] == s.profileWanted && s.rowTexture[row] != 0) {
-          texture = s.rowTexture[row];
-        }
-      }
-      if (picture.behaviour != nullptr && s.profileWanted != 0 && texture != s.profileTexture) {
-        s.profileTexture = texture;
-        apply = true;
-      }
-    }
-    if (apply) {
-      Log(Level::Info, "[NEVR.MENU] friend profile avatar applied texture=0x%016llx picture=%s",
-          static_cast<unsigned long long>(texture), texture == ProfileTexture(0) ? "placeholder" : "row");
-      nevr_friends_platform::ApplyTexture(picture.behaviour, texture);
-    }
-  }
-  const evr_social::Roster& roster = evr_social::Friends();
-  const std::uint32_t count = std::min(roster.Count(), kRows);
-  std::vector<Wanted> wanted;
-  std::string key;
-  for (std::uint32_t row = 0; row < count; ++row) {
-    std::uint64_t id = 0;
-    if (!roster.IdAt(row, &id)) continue;
-    wanted.push_back({id, roster.NameAt(row)});
-    key += std::to_string(id) + ':' + roster.NameAt(row) + ';';
-  }
   const std::uint64_t now = nevr_friends_platform::NowMs();
-  if (!wanted.empty() && !s.working && (key != s.lastRosterKey || now - s.lastFetchMs > 10 * kRefetchMs) &&
-      now - s.lastFetchMs > (s.lastFetchMs == 0 ? 0 : kRefetchMs / 6)) {
-    s.lastRosterKey = key;
-    s.lastFetchMs = now;
-    s.working = true;
-    std::thread(Fetch, std::move(wanted)).detach();
-    return;
+  if (now < s.nextCheckMs) return;
+  s.nextCheckMs = now + kCheckMs;
+  if (s.textures.empty()) {
+    const nevr_friends_canvas::Pictures all = nevr_friends_canvas::StandardPictures();
+    for (const auto& row : all.rows)
+      for (const std::uint64_t name : row) s.textures.push_back({name, 0, 0});
+    for (const std::uint64_t name : all.profile) s.textures.push_back({name, 0, 0});
   }
-  // Apply pictures: a row shows the picture of the friend now in that row, the placeholder (its slot a) while that
-  // friend has none and when the row is empty (a friend removed moves the rows below up).
-  for (std::uint32_t row = 0; row < kRows; ++row) {
-    const nevr_friends_platform::Picture picture = nevr_friends_platform::FindPicture(kPanelActor, AvatarElement(row));
-    if (picture.behaviour == nullptr) continue;
-    std::uint64_t id = 0;
-    const bool used = row < count && roster.IdAt(row, &id);
-    std::uint64_t texture = 0;
-    Pixels pixels;
+  const std::vector<nevr_menu_friends_pack::PictureSpot> spots = nevr_menu_friends_pack::Pictures();
+  if (!s.working.load()) {
+    std::vector<Wanted> wanted;
     {
       std::lock_guard<std::mutex> lock(s.mutex);
-      if (picture.generation != s.generation[row]) {  // a new canvas instance starts on its stock texture again
-        s.generation[row] = picture.generation;
-        s.shownFriend[row] = 0;
-        s.rowTexture[row] = 0;
-        s.rowSet[row] = false;
-      }
-      const auto it = used ? s.byFriend.find(id) : s.byFriend.end();
-      const bool have = it != s.byFriend.end();
-      const bool showPicture = have && (s.shownFriend[row] != id || s.rowTexture[row] == 0);
-      const bool showPlaceholder = !have && (!s.rowSet[row] || s.shownFriend[row] != id || s.rowTexture[row] != 0);
-      if (!showPicture && !showPlaceholder) continue;
-      s.shownFriend[row] = used ? id : 0;
-      s.rowSet[row] = true;
-      if (showPicture) {
-        const std::uint32_t slot = s.nextSlot[row];
-        s.nextSlot[row] = slot == 1 ? 2 : 1;
-        pixels = it->second;
-        texture = SlotTexture(row, slot);
-        s.rowTexture[row] = texture;
-      } else {
-        texture = SlotTexture(row, 0);
-        s.rowTexture[row] = 0;
+      for (const auto& p : spots) {
+        const auto retry = s.retryAt.find(p.player);
+        if (p.player != 0 && !p.url.empty() && s.byPlayer.count(p.player) == 0 &&
+            (retry == s.retryAt.end() || now >= retry->second))
+          wanted.push_back({p.player, p.url});
       }
     }
-    Log(Level::Info, "[NEVR.MENU] friends panel avatar applied row=%u texture=0x%016llx picture=%s", row,
-        static_cast<unsigned long long>(texture), pixels ? "friend" : "placeholder");
-    if (pixels) nevr_friends_platform::ServePicture(texture, *pixels, "friends panel avatar " + std::to_string(row));
-    nevr_friends_platform::ApplyTexture(picture.behaviour, texture);
+    if (!wanted.empty()) {
+      s.working = true;
+      std::thread(Fetch, std::move(wanted)).detach();
+    }
   }
+  std::uint64_t profile = 0;
+  {
+    std::lock_guard<std::mutex> lock(s.mutex);
+    profile = s.profileWanted;
+  }
+  for (const auto& p : spots) Show(kPanelActor, p.element, p.player, now);
+  if (profile != 0) Show(kPopupActor, kProfileElement, profile, now);
 }
 
 }  // namespace nevr_menu_friends_avatars

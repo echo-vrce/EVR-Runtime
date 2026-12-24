@@ -39,6 +39,7 @@ std::string Narrow(const std::wstring& w) {
 }
 
 void LoaderLog(int level, const char* line) {
+  OnLoaderLine(line);
   evr::Log(level >= 2 ? evr::LogLevel::Warning : evr::LogLevel::Info, "[EVR.MAPS] %s", line ? line : "");
 }
 

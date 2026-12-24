@@ -37,7 +37,12 @@ struct Entry {
   std::uint64_t size = 0;
   std::string platform;      // "pc", "quest", or empty for both
   std::string asset, title;  // informational
+  // Empty: served always. kWhenChristmasLobby: served in place of the same resource's plain entry, only while this game
+  // is in the Christmas lobby (maps/lobby_ask.h), e.g. the wall posters with the Christmas screen's frost.
+  std::string when;
 };
+
+inline constexpr const char* kWhenChristmasLobby = "christmas_lobby";
 
 struct Index {
   std::uint64_t serial = 0, expires = 0;
@@ -145,6 +150,11 @@ inline bool ParseEntries(const nlohmann::json& idx, Index* out, std::string* err
     }
     if (e.contains("asset") && e["asset"].is_string()) x.asset = e["asset"].get<std::string>();
     if (e.contains("title") && e["title"].is_string()) x.title = e["title"].get<std::string>();
+    x.when = Text(e, "when");
+    if (!x.when.empty() && x.when != kWhenChristmasLobby) {
+      *error = "entry " + x.id;
+      return false;
+    }
     if (x.id.empty() || (x.kind != "poster" && x.kind != "cosmetic" && x.kind != "stock_fix") || !ParseHex64(Text(e, "type"), &x.type) ||
         !ParseHex64(Text(e, "name"), &x.name) || !IsSha256Hex(x.sha256) || x.size == 0 || x.size > kMaxFileBytes) {
       *error = "entry " + x.id;

@@ -186,7 +186,7 @@ TEST(FriendsLevel, ScriptsGiveEachRowAndTheSwitchItsOwnButtonInstance) {
   std::string why;
   ASSERT_TRUE(fl::EditScripts(Scripts(), &out, &why)) << why;
   const std::uint64_t count = Get<std::uint64_t>(out, 48);
-  ASSERT_EQ(count, 5u - 1u + 6u + 2u);
+  ASSERT_EQ(count, 5u - 1u + fl::kPanelButtons.size() + 2u);
   std::vector<std::uint64_t> actors, events;
   std::size_t tail = 56 + 720 * count;
   for (std::size_t k = 0; k < count; ++k) {
@@ -205,14 +205,15 @@ TEST(FriendsLevel, ScriptsGiveEachRowAndTheSwitchItsOwnButtonInstance) {
       if (Get<std::uint64_t>(out, e + d + 48) != 0) tail += Get<std::uint64_t>(out, e + d + 8);
   }
   EXPECT_EQ(tail, out.size());  // the inline arrays read back to the end
-  const std::vector<std::uint64_t> want_actors = {0x1111, fl::kPanel, fl::kPanel, fl::kPanel, fl::kPanel, fl::kPanel,
-                                                  fl::kPanel, fl::kPanel, fl::kPopup, fl::kPopup, fl::kPopup, fl::kPopup};
-  EXPECT_EQ(actors, want_actors);  // the panel's six in place of its one; the switch's two before the pop-up's own
-  ASSERT_EQ(events.size(), 8u);
-  EXPECT_EQ(events[0], evr::Symbol64("evt_friend0_btn_clicked"));
-  EXPECT_EQ(events[5], evr::Symbol64("evt_friends_invite_btn_clicked"));
-  EXPECT_EQ(events[6], evr::Symbol64("evt_nevr_profile_tab_arena"));
-  EXPECT_FALSE(fl::EditScripts(out, &out, &why));  // the panel has six button instances now, not SEASON INFO's one
+  const std::size_t panel = fl::kPanelButtons.size(), tabs = fl::kProfileButtons.size();
+  std::vector<std::uint64_t> want_actors = {0x1111};
+  want_actors.insert(want_actors.end(), panel + 1, fl::kPanel);  // the panel's other script, then our buttons
+  want_actors.insert(want_actors.end(), tabs + 2, fl::kPopup);   // the switch's, before the pop-up's own
+  EXPECT_EQ(actors, want_actors);
+  ASSERT_EQ(events.size(), panel + tabs);
+  for (std::size_t i = 0; i < panel; ++i) EXPECT_EQ(events[i], evr::Symbol64(fl::kPanelButtons[i].event));
+  for (std::size_t i = 0; i < tabs; ++i) EXPECT_EQ(events[panel + i], evr::Symbol64(fl::kProfileButtons[i].event));
+  EXPECT_FALSE(fl::EditScripts(out, &out, &why));  // the panel has our button instances now, not SEASON INFO's one
 }
 
 
@@ -232,6 +233,7 @@ TEST(FriendsLevel, EveryEditAppliesToTheStockLevel) {
   EXPECT_TRUE(fl::EditPageElements(read("CR15UIPage2ElementCRWin10"), &out, &why)) << why;
   const Bytes scripts = read("CScriptCRWin10");
   ASSERT_TRUE(fl::EditScripts(scripts, &out, &why)) << why;
-  // Eight instances in place of SEASON INFO's one: 7 more entries, 8 x 288 bytes of settings, less its own 264.
-  EXPECT_EQ(out.size(), scripts.size() + 7 * 720 + 8 * (96 + 160 + 32) - (72 + 160 + 32));
+  // Our instances in place of SEASON INFO's one: 288 bytes of settings each, less its own 264.
+  const std::size_t ours = fl::kPanelButtons.size() + fl::kProfileButtons.size();
+  EXPECT_EQ(out.size(), scripts.size() + (ours - 1) * 720 + ours * (96 + 160 + 32) - (72 + 160 + 32));
 }

@@ -6,6 +6,9 @@ name: release
 #              "devtest". Only players a global operator added with Atlas's Discord command /beta get that feed
 #              (Atlas answers GET /evr/runtime/channel with it); everyone else never sees beta builds.
 # A beta manifest is signed for channel "beta", so a stable loader refuses it, and the other way round.
+# Every release is for PC and Quest together, with the one version number of Cargo.toml: also when only one of them
+# changed, both are built and get the new number. If either half is missing, fails or has another number, nothing is
+# published. Secrets, of the REPOSITORY (quest/README.md, Release): QUEST_BYTE_TABLE, and optionally EVR_QUEST_HTTP_KEY.
 # Build from source, then wait on the channel's environment (`release` for Main, `beta` for DevTest; set required
 # reviewers on them in GitHub) before the signing key (secret EVR_SIGNING_KEY) is exposed.
 on:
@@ -19,6 +22,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: The release's changelog   # first: old notes stop the release before anything is built
+        shell: bash
+        run: python -I runtime/tools/release_notes.py runtime/news/notes.txt "$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
       - run: cargo test --workspace --locked
 
   build-pc:
@@ -26,6 +32,7 @@ jobs:
     runs-on: windows-latest
     env:
       EVR_RELEASE_BUILD: "1"   # the players' hid.dll pins only the RELEASE key (crates/evr-loader/build.rs)
+      EVR_CHANNEL: ${{ github.ref_name == 'Main' && 'stable' || 'beta' }}   # until a server says otherwise (crates/evr-updater/src/channel.rs)
     steps:
       - uses: actions/checkout@v4
       - run: cargo build --release --locked --workspace
@@ -56,10 +63,48 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: runtime, path: runtime/build/evr-runtime.dll, if-no-files-found: error }
 
-  # build-quest: aarch64-linux-android via cargo-ndk (phase 5)
+  # The Quest libraries (quest/build.sh, no Docker), in every release.
+  build-quest:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      EVR_RELEASE_BUILD: "1"   # the players' loader pins only the RELEASE key and takes no unsigned runtime
+      EVR_CHANNEL: ${{ github.ref_name == 'Main' && 'stable' || 'beta' }}   # until a server says otherwise (crates/evr-updater/src/channel.rs)
+      NDK: "30.0.16248370"
+    steps:
+      - uses: actions/checkout@v4
+      - name: What the Quest half needs   # first: a missing secret stops the release before anything is built
+        env:
+          EVR_QUEST_HTTP_KEY: ${{ secrets.EVR_QUEST_HTTP_KEY }}
+          QUEST_BYTE_TABLE: ${{ secrets.QUEST_BYTE_TABLE }}
+        run: |
+          ok=1
+          [ -n "$QUEST_BYTE_TABLE" ] || { echo "::error::repository secret QUEST_BYTE_TABLE is not set (quest/README.md, Release)"; ok=0; }
+          [ -n "$EVR_QUEST_HTTP_KEY" ] || echo "::warning::repository secret EVR_QUEST_HTTP_KEY is not set: this Quest build offers no website sign-in code, only Discord /link"
+          python3 -I quest/kit/test_release.py
+          [ $ok = 1 ]
+      - name: Tools
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq ninja-build
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK" >/dev/null
+          rustup target add aarch64-linux-android
+          cargo install cargo-ndk --version 4.1.2 --locked
+      - name: Build
+        env:
+          EVR_QUEST_HTTP_KEY: ${{ secrets.EVR_QUEST_HTTP_KEY }}
+        run: |   # the reason goes on the run's page too, not only into the log
+          set -o pipefail
+          ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK" bash quest/build.sh 2>&1 | tee build.log || {
+            { grep -E "error:|No such file|undefined|lacks|missing exports" build.log | head -5; tail -3 build.log; } | cut -c1-300 | sed 's/^/::error::/'
+            exit 1; }
+      - uses: actions/upload-artifact@v4
+        with: { name: quest-libs, path: target/quest/lib, if-no-files-found: error }
+      - uses: actions/upload-artifact@v4   # for reading crash frames; not part of the release
+        with: { name: quest-symbols, path: target/quest/symbols }
 
   publish:
-    needs: [build-pc, build-runtime]
+    needs: [build-pc, build-runtime, build-quest]
     runs-on: windows-latest
     environment: ${{ github.ref_name == 'Main' && 'release' || 'beta' }}
     permissions:
@@ -72,10 +117,12 @@ jobs:
       REPO_URL: https://github.com/${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }   # tags: was runtime/news/update.png changed since the channel's last release?
       - uses: actions/download-artifact@v4
+        with: { pattern: "!quest-symbols" }
       - name: Channel, version and tag
         id: v
-        run: |
+        run: |   # the one number of both platforms
           ver=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           if [ "$GITHUB_REF_NAME" = "Main" ]; then
             echo "channel=stable" >> "$GITHUB_OUTPUT"; echo "tag=v$ver" >> "$GITHUB_OUTPUT"
@@ -88,6 +135,7 @@ jobs:
       - name: Sign the manifest
         env:
           EVR_SIGNING_KEY: ${{ secrets.EVR_SIGNING_KEY }}
+          QUEST_BYTE_TABLE: ${{ secrets.QUEST_BYTE_TABLE }}   # quest/kit/make_table.py's output, not in git
         run: |
           mkdir -p upload
           test -f runtime/evr-runtime.dll || { echo "::error::build-runtime made no evr-runtime.dll"; exit 1; }
@@ -102,12 +150,11 @@ jobs:
           cp runtime/ovrplatform/evr_ovrplatform.dll rel/pc/
           # Release package sets (models; runtime src/content). New ones go to the CDN instead, inside a cosmetics
           # pack (runtime/tools/make_cdn_pack.py), so a release normally carries none. They are game-derived and
-          # large, so they are not in git: they live as assets of fixed per-platform content releases (manifest
-          # <16 hex>, package <16 hex>_<n>, made with runtime tools/make_set.cpp). PCVR sets (rad15/win10) are in
-          # "content-pc", Quest sets (rad15/android) in "content-quest". evr-sign builds a separate per-platform build
-          # from rel/pc and rel/quest, and each loader applies only its own platform's files (Platform::current), so a
-          # PCVR client never downloads Quest packages and a Quest client never downloads PCVR ones. Every release
-          # carries them; the updater copies an unchanged file from the installed version instead of re-downloading.
+          # large, so they are not in git: they live as assets of the fixed release "content-pc" (manifest <16 hex>,
+          # package <16 hex>_<n>, made with runtime tools/make_set.cpp). Quest content comes only from the CDN
+          # (runtime/quest/features/cdn). evr-sign makes one build per platform from rel/pc and rel/quest, and each
+          # loader applies only its own platform's files (Platform::current). Every release carries them; the updater
+          # copies an unchanged file from the installed version instead of re-downloading.
           #
           # fetch_content <release> <rel subdir> <rad15 platform dir>: lay a content release out as a loose-folder tree.
           fetch_content() {
@@ -128,7 +175,6 @@ jobs:
             fi
           }
           fetch_content content-pc pc win10
-          fetch_content content-quest quest android
           # The map loader (runtime/maploader, prebuilt and committed; its source is EchoConstruct's): custom and
           # seasonal levels, src/maps.
           cp runtime/maploader/EvrMapLoader.dll rel/pc/
@@ -137,12 +183,42 @@ jobs:
           7z x -y -orel/pc runtime/combatpack/echocombat-pack.zip >/dev/null   # the runner has no unzip
           test -f rel/pc/content/echocombat/content.json && test -f rel/pc/PowerBoost.ini
           echo "EchoCombat: $(ls rel/pc/content/echocombat/scripts | wc -l) script(s)"
+          # The UPDATES card's art (runtime/updates/news_texture.h): runtime/news/update.png, when it changed since this
+          # channel's last release, goes in as news/ui_mnu_news_latest.dds (2048 x 1024 BC1, tools/make_news_texture.py)
+          # and onto the release as update-news-<tag>.png. Otherwise the release has none and the stock UPDATE NEWS art
+          # shows. The lobby poster (evr_lobby_poster, from the CDN) is a different texture and never changes with it.
+          news=runtime/news/update.png
+          if [ "${{ steps.v.outputs.channel }}" = "beta" ]; then
+            prev=$(git tag --list 'v*-beta' --sort=-creatordate | head -1)
+          else
+            prev=$(git tag --list 'v*' --sort=-creatordate | grep -v -- '-beta$' | head -1)
+          fi
+          if [ -f "$news" ] && { [ -z "$prev" ] || ! git diff --quiet "$prev" HEAD -- "$news"; }; then
+            python -m pip install --quiet pillow numpy
+            mkdir -p rel/pc/news rel/quest/news
+            python -I runtime/tools/make_news_texture.py "$news" rel/pc/news/ui_mnu_news_latest.dds
+            python -I runtime/tools/make_news_texture.py "$news" rel/quest/news/ui_mnu_news_latest.astc
+            cp "$news" "upload/update-news-${{ steps.v.outputs.tag }}.png"
+          else
+            echo "update art: unchanged since ${prev:-the first release}, the stock UPDATE NEWS shows"
+          fi
+          # The Quest part (build-quest): what the headset's UPDATES menu installs, and evr-runtime-quest.zip, the kit the
+          # installer app patches the player's own APK with. Anything wrong with it ends the release here.
+          printf '%s' "$QUEST_BYTE_TABLE" > byte-table.json
+          bash quest/kit/release.sh quest-libs byte-table.json "${{ steps.v.outputs.version }}" \
+            "${{ steps.v.outputs.channel }}" rel upload
+          rm -f byte-table.json
+          python -I runtime/tools/release_notes.py runtime/news/notes.txt "${{ steps.v.outputs.version }}" notes.out
           printf '%s' "$EVR_SIGNING_KEY" > signing.key
           ./tools/evr-sign.exe build --key signing.key --label RELEASE --version "${{ steps.v.outputs.version }}" \
             --channel "${{ steps.v.outputs.channel }}" --commit "$GITHUB_SHA" --dir rel \
             --base-url "$REPO_URL/releases/download/${{ steps.v.outputs.tag }}" \
-            --title "EVR-Runtime ${{ steps.v.outputs.tag }}" --out upload
+            --title "EVR-Runtime ${{ steps.v.outputs.tag }}" --notes notes.out --pinned keys/pinned.txt --out upload
           rm -f signing.key
+      - name: Both platforms, one version
+        run: |
+          python -I quest/kit/check_release.py upload --version "${{ steps.v.outputs.version }}" \
+            --channel "${{ steps.v.outputs.channel }}" --release-keys keys/pinned.txt
       - name: Package the PC install (evr-runtime-pc.zip)
         # What the launcher (Echo-VR-Launcher) lays into a game's bin\win10 on first install: the loader, this
         # release as plugins\versions\<ver> and a state.json naming it. Every later update comes through the game's
@@ -155,6 +231,10 @@ jobs:
           cp pc/hid.dll pkg/
           cp -r rel/pc/. "pkg/plugins/versions/$ver/"
           cp upload/manifest.signed.json "pkg/plugins/versions/$ver/"
+          # The licence, inside the release folder: the launcher copies that folder whole and nothing from the zip's root.
+          mkdir -p "pkg/plugins/versions/$ver/LICENSES"
+          cp LICENSE "pkg/plugins/versions/$ver/LICENSES/EVR-Runtime.txt"
+          cp NOTICE "pkg/plugins/versions/$ver/LICENSES/EVR-Runtime-NOTICE.txt"
           printf '{"installed":"%s","skipped":null,"pending":null,"last_good":null,"boot_fails":0,"bad":[],"ok":[]}\n' "$ver" \
             > pkg/plugins/state.json
           (cd pkg && 7z a -tzip -mx=7 ../upload/evr-runtime-pc.zip . >/dev/null)
@@ -171,4 +251,5 @@ jobs:
         run: |
           gh release view devtest >/dev/null 2>&1 || gh release create devtest --target "$GITHUB_SHA" --prerelease \
             --latest=false --title "DevTest beta feed" --notes "Rolling beta feed. Only Atlas beta testers are pointed here."
-          gh release upload devtest upload/manifest.signed.json upload/evr-runtime-pc.zip upload/evr-runtime-pc.zip.sha256 --clobber
+          gh release upload devtest upload/evr-runtime-{pc,quest}.zip upload/evr-runtime-{pc,quest}.zip.sha256 --clobber
+          gh release upload devtest upload/manifest.signed.json --clobber   # last: it is what offers the update

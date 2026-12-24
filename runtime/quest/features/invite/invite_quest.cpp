@@ -7,14 +7,25 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <mutex>
+#include <optional>
 #include <thread>
 
 #include <nlohmann/json.hpp>
 
+#include "evr/actors.h"
+#include "evr/events.h"
+#include "evr/symbol.h"
+#include "evr/ui_text.h"
+#include "features/actors/actors_quest.h"
 #include "features/invite/invite_pins.h"
 #include "log/log.h"
+#include "game/switches.h"
+#include "menu/invite_texts.h"
+#include "menu/match_type.h"
 #include "platform/platform.h"
 
 namespace evr::quest::invite {
@@ -23,7 +34,15 @@ namespace {
 using ull = unsigned long long;
 namespace P = evr::quest::invite::pins;
 
-constexpr const char* kSwitchFile = "evr-on-invite";
+// The menu's PLAY (invite_pc.cpp SendPlay): the home page gets evt_card_clicked with PLAY's page element as key; it shows
+// the connecting page and asks the game to begin multiplayer, which takes a staged lobby id before it searches. Both ids
+// READ in the Quest's own menu level (mnu_master_lowspec: CR15UIPage2CR, CR15UIPage2ElementCR, CScriptCR).
+constexpr uint64_t kHomePage = 0x05ce113632359ce3ULL, kPlayElement = 0x35ec861316abbb34ULL;
+constexpr uint64_t kCardClicked = evr::Symbol64("evt_card_clicked"), kCloseLink = evr::Symbol64("evt_close_link_clicked");
+constexpr int kPlayFrames = 90;                                // then the direct begin
+constexpr int kAfterCreate = 30, kAfterClose = 90, kEvery = 10;  // frames in which the pages' texts are written again
+
+constexpr const char* kSwitchFile = "evr-off-invite";
 constexpr const char* kAddressFile = "evr-invite-service";
 
 struct State {
@@ -36,14 +55,20 @@ struct State {
     uint8_t nil[16] = {};
     bool joinReady = false;
     evr_invite::Result last;
-    std::string lastRegion, lastExpires, lastGuild;
+    Click lastCreate;  // for REGENERATE
+    std::string lastGuild;
+    std::function<std::string()> baseSource;  // features/social ServiceBase (lane B14), when kAddressFile is absent
     std::function<std::string(const std::string&)> codeForLabel;  // features/regions CodeForLabel (0.10.4)
     std::function<std::string()> chosenGuild;                     // features/regions ChosenGuild (0.10.4)
+    std::function<void()> created;                                // features/regions NoteCreated (0.10.6)
     std::string pendingJoin;  // a lobby id for the next frame; "" = none
     std::atomic<uint64_t> lines{0};
     std::atomic<int> requests{0};
     std::atomic<int> busy{0};
     std::atomic<bool> toldNoSend{false};
+    std::atomic<int> repostFrames{0};
+    int playFrames = 0;       // game loop only
+    uint8_t staged[16] = {};  // game loop only
 };
 State& S() {  // never destroyed: a detached worker may outlive static destruction
     static State* s = new State;
@@ -88,30 +113,64 @@ void QueueJoin(const std::string& lobby) {
     S().pendingJoin = lobby;
 }
 
+// "2026-11-17T21:31:36Z" -> "11-17 22:31" in the headset's time zone; "" when it does not read.
+std::string LocalExpiry(const std::string& iso) {
+    tm utc{}, local{};
+    if (std::sscanf(iso.c_str(), "%d-%d-%dT%d:%d:%d", &utc.tm_year, &utc.tm_mon, &utc.tm_mday, &utc.tm_hour, &utc.tm_min,
+                    &utc.tm_sec) != 6)
+        return "";
+    utc.tm_year -= 1900;
+    utc.tm_mon -= 1;
+    const time_t t = timegm(&utc);
+    if (t == -1 || localtime_r(&t, &local) == nullptr) return "";
+    char out[32];
+    std::snprintf(out, sizeof out, "%02d-%02d %02d:%02d", local.tm_mon + 1, local.tm_mday, local.tm_hour, local.tm_min);
+    return out;
+}
+
+// invite_pc.cpp ShowCode: the page asks for the code before Atlas has answered, so it is written when it arrives.
+void ShowCreated(const evr_invite::Result& r) {
+    for (const evr_invite::PageText& t : evr_invite::CreateTexts(r, LocalExpiry(r.expiresAt), false))
+        evr::PostUiText(t.actor, t.item, t.text);
+}
+
 // 0.10.4 (invite_pc.cpp RegionCode/Create): a label the regions feature wrote is its code; else the invite/regions
 // match as before, now for the picked guild; the create goes to that guild (group_id, "" = main).
-void Create(std::string region, std::string expires, std::string guild) {
+void Create(Click want, std::string guild) {
+    const std::string& region = want.region;
     std::function<std::string(const std::string&)> ours;
     {
         std::lock_guard<std::mutex> lock(S().mutex);
-        S().lastRegion = region;
-        S().lastExpires = expires;
+        S().lastCreate = want;
         S().lastGuild = guild;
         ours = S().codeForLabel;
     }
-    const long long seconds = ExpirySeconds(expires);
+    const std::optional<evr_invite::MatchType> type = evr_invite::ReadMatchType(want.gameType);
+    const long long seconds = ExpirySeconds(want.expires);
     std::string code = "default";
     const std::string known = (ours && RegionNeedsLookup(region)) ? ours(region) : std::string();
     if (!known.empty()) {
         code = known;
-    } else if (RegionNeedsLookup(region)) {
-        const Rpc rr = Call("invite/regions", RegionsBody(guild));
+    } else if (type && RegionNeedsLookup(region)) {
+        const Rpc rr = Call("invite/regions", RegionsBody(guild, type->experience));
         code = RegionCode(region, rr.ok, rr.body);
     }
-    const Rpc r = Call("invite/create", CreateBody(code, seconds, guild));
+    Rpc r;
+    if (type) r = Call("invite/create", evr_invite::CreateBody(*type, code, seconds, guild));
+    else r.error = evr_invite::kUnknownType;
     const evr_invite::Result out = ReadCreate(r.ok, r.body, r.error);
     Store(out);
-    log::Log("invite create guild=%s region=%s (%s) expires_s=%lld -> %s code_len=%zu lobby_len=%zu status=%ld",
+    std::function<void()> created;
+    {
+        std::lock_guard<std::mutex> lock(S().mutex);
+        created = S().created;
+    }
+    ShowCreated(out);
+    S().repostFrames = kAfterCreate;
+    if (created) created();  // 0.10.6: the share page opens for a refused create too
+    log::Log("invite create type=%s%s%s%s%s guild=%s region=%s (%s) expires_s=%lld -> %s code_len=%zu lobby_len=%zu status=%ld",
+             type ? type->experience.c_str() : "unreadable", type && !type->map.empty() ? "/" : "",
+             type ? type->map.c_str() : "", type && !type->ai.empty() ? "/ai-" : "", type ? type->ai.c_str() : "",
              guild.empty() ? "main" : "picked", code.c_str(), known.empty() ? "matched" : "regions feature", seconds,
              out.ok ? "ok" : out.error.c_str(), out.code.size(), out.matchId.size(), r.status);
 }
@@ -127,18 +186,18 @@ std::string PickedGuild() {
 
 void Regenerate() {
     const evr_invite::Result last = evr_invite::Last();
-    std::string region, expires, guild;
+    Click want;
+    std::string guild;
     {
         std::lock_guard<std::mutex> lock(S().mutex);
-        region = S().lastRegion;
-        expires = S().lastExpires;
+        want = S().lastCreate;
         guild = S().lastGuild;
     }
     if (last.kind == evr_invite::Kind::Create && last.ok) {
         const Rpc r = Call("invite/revoke", nlohmann::json{{"code", last.code}}.dump());
         log::Log("invite revoke code_len=%zu -> %s status=%ld", last.code.size(), r.ok ? "ok" : r.error.c_str(), r.status);
     }
-    Create(region, expires, guild);
+    Create(want, guild);
 }
 
 void Resolve(std::string code) {
@@ -146,8 +205,8 @@ void Resolve(std::string code) {
     const evr_invite::Result out = ReadResolve(code, r.ok, r.body, r.error);
     Store(out);
     if (out.ok) QueueJoin(out.matchId);
-    log::Log("invite join code_len=%zu -> %s lobby_len=%zu status=%ld", code.size(), out.ok ? "ok" : out.error.c_str(),
-             out.matchId.size(), r.status);
+    log::Log("invite join code_len=%zu -> %s mode=%s level=%s lobby_len=%zu status=%ld", code.size(),
+             out.ok ? "ok" : out.error.c_str(), out.mode.c_str(), out.level.c_str(), out.matchId.size(), r.status);
 }
 
 template <class F, class... A>
@@ -157,6 +216,33 @@ void Spawn(F f, A... a) {
         f(a...);
         --S().busy;
     }).detach();
+}
+
+bool SendPlay() {
+    const uint64_t space = actors::FindSpace(kHomePage);  // a loaded one, asked now
+    const int index = space != 0 ? evr::ActorIndex(space, kHomePage) : -1;
+    uint64_t id = 0;
+    if (index < 0 || !SafeRead(space + actors::kSpaceId, &id, 8)) return false;
+    const uint64_t event[5] = {kCardClicked, id, evr::SenderWord(static_cast<uint16_t>(index)),
+                               kPlayElement, ~0ull};
+    static_assert(sizeof event == evr::event_layout::kEventBytes);
+    return evr::SendComponentEvent(space, event);
+}
+
+// After PLAY: the game took the stage (joined), or it did not and we begin directly.
+void CheckStage(uint8_t* game, void* begin) {
+    State& s = S();
+    if (s.playFrames <= 0 || --s.playFrames > 0) return;
+    uint8_t now[16];
+    if (game == nullptr || begin == nullptr || !SafeRead(reinterpret_cast<uint64_t>(game + route::kLobbyId), now, 16)) return;
+    if (std::memcmp(now, s.staged, 16) != 0) return log::Log("invite join: the menu's PLAY took the staged lobby");
+    log::Log("invite join: the staged lobby is still there after PLAY; CR15Game::BeginMultiplayer()");
+    reinterpret_cast<void (*)(void*)>(begin)(game);
+}
+
+// After CLOSE on the share page the summary comes back with its stock texts: the code is written again for a while.
+void OnEvent(uint64_t, uint64_t event) {
+    if (*reinterpret_cast<const uint64_t*>(event) == kCloseLink) S().repostFrames = kAfterClose;
 }
 
 }  // namespace
@@ -193,18 +279,22 @@ InstallResult Install(void* libr15, uint64_t bias, const std::string& root) {
     }
     log::Log("invite check BeginMultiplayer %s, routing words %d/%d, empty SUuid %s", begin ? "found" : "NOT FOUND", words,
              nWords, t.nil ? "found" : "not found");
-    const bool stageB = FileExists(root + "/" + kSwitchFile);
+    const bool stageB = evr::quest::switches::Decide(root, "invite").stageB;  // default B (game/switches.h)
     std::string address;
     if (!stageB) {
-        log::Log("invite stage B off (no %s): MetricLog lengths only, no request", kSwitchFile);
+        log::Log("invite stage B off (%s or evr-look-invite): MetricLog lengths only, no request", kSwitchFile);
     } else {
-        address = ParseServiceAddress(evr::ReadFile(root + "/" + kAddressFile));
+        const char* from = "";
+        address = StageBAddress(root, &from);
         if (address.empty())
-            log::Log("invite stage B: no valid address in %s: no request will be made", kAddressFile);
+            log::Log("invite stage B: no valid address (from %s): no request will be made", from);
+        else
+            log::Log("invite stage B: address from %s", from);
     }
     HttpFn http = [](const char* m, const std::string& u, const std::string& b, const std::string& p, std::size_t mx) {
         return evr::Http(m, u, b, p, mx);
     };
+    if (stageB) evr::OnComponentEvent(&OnEvent);
     return InstallAt(t, stageB, address, std::move(http));
 }
 
@@ -213,11 +303,34 @@ void SetTokenSource(std::function<std::string()> source) {
     S().token = std::move(source);
 }
 
+void SetBaseSource(std::function<std::string()> source) {
+    std::lock_guard<std::mutex> lock(S().mutex);
+    S().baseSource = std::move(source);
+}
+
+// As on PC (invite_pc.cpp calls evr_social::CallRpc = the social base): features/social's base, unless the override
+// file kAddressFile exists (lane B14).
+std::string StageBAddress(const std::string& root, const char** from) {
+    const bool ownFile = FileExists(root + "/" + kAddressFile);
+    std::function<std::string()> social;
+    {
+        std::lock_guard<std::mutex> lock(S().mutex);
+        social = S().baseSource;
+    }
+    if (from) *from = ownFile ? kAddressFile : "social";
+    return ownFile ? ParseServiceAddress(evr::ReadFile(root + "/" + kAddressFile)) : (social ? social() : std::string());
+}
+
 void SetRegionSource(std::function<std::string(const std::string&)> codeForLabel,
                      std::function<std::string()> chosenGuild) {
     std::lock_guard<std::mutex> lock(S().mutex);
     S().codeForLabel = std::move(codeForLabel);
     S().chosenGuild = std::move(chosenGuild);
+}
+
+void SetCreatedSink(std::function<void()> sink) {
+    std::lock_guard<std::mutex> lock(S().mutex);
+    S().created = std::move(sink);
 }
 
 void OnMetricLog(uint64_t line, uint64_t length) {
@@ -240,7 +353,7 @@ void OnMetricLog(uint64_t line, uint64_t length) {
     log::Log("invite wizard click %s", ClickName(c.kind));
     switch (c.kind) {
         case Click::kCreate:
-            Spawn(Create, c.region, c.expires, PickedGuild());
+            Spawn(Create, c, PickedGuild());
             break;
         case Click::kJoinCreated: {
             const evr_invite::Result last = evr_invite::Last();
@@ -264,10 +377,21 @@ void OnMetricLog(uint64_t line, uint64_t length) {
 
 void OnFrame(void* cr15Game) {
     State& s = S();
+    if (int left = s.repostFrames.load(); left > 0) {
+        s.repostFrames.compare_exchange_strong(left, left - 1);  // a new window set meanwhile stays
+        if (left % kEvery == 0) ShowCreated(evr_invite::Last());
+    }
     std::string lobby;
     void* begin;
     uint8_t nil[16];
     bool ready;
+    if (s.playFrames > 0) {
+        {
+            std::lock_guard<std::mutex> lock(s.mutex);
+            begin = s.begin;
+        }
+        CheckStage(static_cast<uint8_t*>(cr15Game), begin);
+    }
     {
         std::lock_guard<std::mutex> lock(s.mutex);
         if (s.pendingJoin.empty()) return;
@@ -285,8 +409,22 @@ void OnFrame(void* cr15Game) {
         return log::Log("invite join not started: game object unreadable");
     const Stage st = StageLobby(game, nil, guid);
     if (st != Stage::kStaged) return log::Log("invite join not started: %s", StageName(st));
-    log::Log("invite joining: lobby id staged, CR15Game::BeginMultiplayer()");
+    std::memcpy(s.staged, guid, 16);
+    if (SendPlay()) {
+        s.playFrames = kPlayFrames;
+        return log::Log("invite joining: lobby id staged, through the menu's PLAY");
+    }
+    log::Log("invite joining: lobby id staged, no home page: CR15Game::BeginMultiplayer()");
     reinterpret_cast<void (*)(void*)>(begin)(game);
+}
+
+const char* FilterText(uint64_t item, const char* text) {
+    if (item != evr_invite::kCodeItem || text == nullptr || std::strcmp(text, "<notset>") != 0) return nullptr;
+    static thread_local std::string code;
+    const evr_invite::Result last = evr_invite::Last();
+    if (last.kind != evr_invite::Kind::Create || !last.ok) return nullptr;
+    code = last.code;
+    return code.c_str();
 }
 
 int RequestsForTest() { return S().requests.load(); }

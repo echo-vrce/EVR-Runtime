@@ -71,13 +71,13 @@ class CreateJoin : public ::testing::Test {
   std::string root;
   const std::uint64_t lvl = evr::Symbol64("mnu_master_lowspec");
   void SetUp() override {
-    char t[] = "/tmp/evrcjXXXXXX";
+    char t[] = "tmp/evrcjXXXXXX";
     root = mkdtemp(t);
     cj::ResetForTests();
     g_reg.clear();
   }
   void TearDown() override {
-    for (const char* f : {"/evr-on-createjoin", "/evr-off-createjoin"}) unlink((root + f).c_str());
+    for (const char* f : {"/evr-on-createjoin", "/evr-off-createjoin", "/evr-look-createjoin"}) unlink((root + f).c_str());
     rmdir(root.c_str());
   }
   void On(const char* f) { std::fclose(std::fopen((root + "/" + f).c_str(), "w")); }
@@ -89,7 +89,12 @@ TEST_F(CreateJoin, OffFileRegistersNothing) {
   EXPECT_TRUE(g_reg.empty());
 }
 
+TEST_F(CreateJoin, DefaultIsStageB) {  // no file at all: stage B (game/switches.h, 2026-12-21)
+  EXPECT_EQ(cj::Install(root), 2);
+}
+
 TEST_F(CreateJoin, StageAIsADryRunOnTheQuestLevel) {
+  On("evr-look-createjoin");  // since 2026-12-21 the default is stage B (game/switches.h): this test SAYS stage A
   ASSERT_EQ(cj::Install(root), 1);
   ASSERT_EQ(g_reg.size(), 2u);
   EXPECT_EQ(g_reg[0].type, evr::Symbol64("CR15UIPage2CR"));

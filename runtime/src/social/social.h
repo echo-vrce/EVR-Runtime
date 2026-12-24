@@ -1,18 +1,23 @@
 // social/social.h: the player's friends and party, from Atlas (Nakama REST with the player's own Bearer token).
 //
-// The token comes from Atlas's POST /evr/runtime/token with the discordid and password the game's own login already
-// sends (the loginservice_host of the game's _local\config.json). The REST base is that file's apiservice_host. The
-// password is read, sent to that endpoint and nothing else; it is never logged.
+// The token comes from Atlas's POST /evr/runtime/token: with the key of the game's own login (social/login_key.h), so a
+// player who linked with the code needs nothing else, or with the discordid and password of the loginservice_host in the
+// game's _local\config.json when it has them. The REST base is that file's apiservice_host. The password is read, sent to
+// that endpoint and nothing else; it is never logged.
 //
-// The roster is fetched by a worker (GET /v2/friend, mutual friends only) and adopted on the game-loop thread, so the
-// pointers a Roster hands out stay valid until the next Adopt on that thread.
+// The roster is fetched by a worker (GET /v2/friend, mutual friends only) and put in use on the game-loop thread
+// (roster_cell.h). Clicks and the party calls read it from other threads too, so Friends() hands out a list to hold.
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
 namespace evr_social {
+
+/// Where a friend is in the game (social/presence.h); kUnknown while offline or when Atlas does not say.
+enum class Where : std::uint8_t { kUnknown, kMenu, kLobby, kMatch };
 
 struct Friend {
   std::uint64_t id = 0;   // Symbol64 of the Nakama user id: the panel's key for a friend
@@ -20,14 +25,24 @@ struct Friend {
   std::string name;       // display name, else username
   std::string avatarUrl;
   bool online = false;
+  Where where = Where::kUnknown;
 };
+
+/// The panel's groups, in its order.
+enum class Group : std::uint8_t { kLobby, kOnline, kOffline };
+inline Group GroupOf(const Friend& f) {
+  return !f.online ? Group::kOffline : f.where == Where::kLobby ? Group::kLobby : Group::kOnline;
+}
+inline const char* WhereText(Where w) {
+  return w == Where::kMenu ? "IN MENU" : w == Where::kLobby ? "IN LOBBY" : w == Where::kMatch ? "IN MATCH" : "";
+}
 
 class Roster {
  public:
   std::uint32_t Count() const { return static_cast<std::uint32_t>(friends_.size()); }
   std::uint32_t Online() const;
   const char* NameAt(std::uint32_t row) const { return row < Count() ? friends_[row].name.c_str() : ""; }
-  const char* StatusTextAt(std::uint32_t) const { return ""; }  // "ONLINE" / "OFFLINE" until presence carries more
+  const char* StatusTextAt(std::uint32_t row) const { return row < Count() ? WhereText(friends_[row].where) : ""; }
   bool OnlineAt(std::uint32_t row) const { return row < Count() && friends_[row].online; }
   bool IdAt(std::uint32_t row, std::uint64_t* id) const;
   std::uint64_t PartyIdAt(std::uint32_t) const { return 0; }
@@ -39,11 +54,12 @@ class Roster {
 /// Starts the roster worker (fetches now, then every 20 s and when RefreshSoon is called).
 void Start();
 
-/// Game-loop thread: takes the newest fetched roster. Call once per frame before reading Friends().
+/// Game-loop thread: takes the newest fetched roster. Call once per frame.
 void Adopt();
 
-/// The roster the game-loop thread reads.
-const Roster& Friends();
+/// Any thread: the roster in use, never null. It does not change and lives as long as it is held: keep the pointer in a
+/// variable while using a name or a Friend from it, and take what belongs together from one Friends().
+std::shared_ptr<const Roster> Friends();
 
 /// Any thread: drops a friend at the next Adopt (after an unfriend) and fetches again.
 void Remove(std::uint64_t id);
@@ -54,8 +70,8 @@ void RefreshSoon();
 std::string ServiceBase();
 std::string Token();
 
-/// Any thread: the player's account id (the discordid of the game's login config), 0 when there is none. Never
-/// logged.
+/// Any thread, never waits: the player's account id (the discordid of the game's login config, or as Atlas told us with
+/// the token), 0 while there is none. Never logged.
 std::uint64_t AccountId();
 
 /// Worker threads only: POST /v2/rpc/<id>?unwrap with `json` and the player's token. Not ok when there is no base or
@@ -64,7 +80,8 @@ struct RpcReply {
   bool ok = false;     // 200
   long status = 0;
   std::string body;    // the RPC's answer on 200, else Atlas's error object
-  std::string error;   // the error's message, when there is one
+  std::string error;   // the error's message, when there is one. Without a request: no_address, not_logged_in (the game
+                       // is not yet), login_refused (the config's password), server_old, unreachable, no_token
 };
 RpcReply CallRpc(const std::string& id, const std::string& json);
 

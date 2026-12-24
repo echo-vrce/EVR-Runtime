@@ -12,6 +12,8 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
+#include <vector>
 
 namespace nevr_menu_friends_pack {
 
@@ -26,16 +28,27 @@ void Install(std::uintptr_t gameBase);
 void MarkPackageAdded();
 bool PackageAdded();
 
-// Fills the panel's rows (friend<i>_name, friend<i>_status, friend<i>_mark on the panel actor) and the INVITE FRIENDS
-// label from the friends roster the bridge keeps (nevr_social_roster::Global()), through the UI text writer. Checks once
-// a second, and at once after a click changed something; posts only the texts that changed. Game-loop thread only
-// (frame/tick.cpp).
+// Fills and places what the panel shows: the friends in their groups (IN LOBBY, ONLINE, OFFLINE; friends_layout.h) from
+// evr_social::Friends, or RECENT PLAYERS (menu_friends_recents.h). Checks once a second, and at once after a click changed
+// something; posts only what changed. Game-loop thread only.
 void OnFrame();
+
+// The picture elements and whose picture each one shows now (player 0: nobody's, or the row is not on screen).
+struct PictureSpot {
+  std::uint64_t element = 0;
+  std::uint64_t player = 0;
+  std::string url;
+};
+std::vector<PictureSpot> Pictures();
+
+// The menu's canvas was made again (its texts are the stock ones once more): the next OnFrame writes every text.
+// Game-loop thread.
+void ForgetShown();
 
 // Every component event the game sends passes here first (the SendComponentEvent hook, invite_choice_hook.cpp). Events
 // from the panel actor are logged once per distinct (symbol, component). A row's click opens that friend's profile (the
-// event is rewritten into the SUPPORT & SOCIAL card's click, menu_friends_profile.h); INVITE FRIENDS turns select mode
-// on, and in it a row click ticks or unticks that friend and the button sends one party invite to each ticked friend.
+// event is rewritten into the SUPPORT & SOCIAL card's click, menu_friends_profile.h); SHOW RECENTS and BACK change the
+// page, PAGE n/m shows the next friends, and a recent player's button sends them a friend request.
 // Events from the profile pop-up go to menu_friends_profile.h. `space` is the game space, `event` the SComponentEvent.
 // Never throws.
 void OnComponentEvent(std::uint64_t space, std::uint64_t event) noexcept;

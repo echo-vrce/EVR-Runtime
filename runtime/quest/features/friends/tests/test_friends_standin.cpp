@@ -178,11 +178,13 @@ TEST(FriendsStandIn, SizeCapRespected) {
 TEST(FriendsStandIn, InstallGateEndToEnd) {
     StandIn s;
     s.Answer(200, kRoster);
-    const std::string root = "/tmp/evrq-p2-root";
+    const std::string root = "tmp/evrq-p2-root";
     std::system(("rm -rf " + root + " && mkdir -p " + root).c_str());
+    std::ofstream(root + "/evr-look-friends").put('\n');  // since 2026-12-21 the default is stage B (game/switches.h): this test SAYS stage A
     InstallResult a = Install(root, 0);
     EXPECT_FALSE(a.stageB);
     EXPECT_FALSE(a.worker);
+    std::remove((root + "/evr-look-friends").c_str());
     std::ofstream(root + "/evr-on-friends").put('\n');
     InstallResult b = Install(root, 0);
     EXPECT_TRUE(b.stageB);
@@ -194,14 +196,33 @@ TEST(FriendsStandIn, InstallGateEndToEnd) {
     EXPECT_EQ(s.Requests().size(), 0u) << "no token: no request";
     SetTokenSource([] { return std::string("test-token-2"); });
     evr_social::RefreshSoon();
-    for (int i = 0; i < 50 && evr_social::Friends().Count() == 0; ++i) {
+    for (int i = 0; i < 50 && evr_social::Friends()->Count() == 0; ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         OnFrame();
     }
-    ASSERT_EQ(evr_social::Friends().Count(), 2u);
-    EXPECT_STREQ(evr_social::Friends().NameAt(0), "Test Alpha");
+    ASSERT_EQ(evr_social::Friends()->Count(), 2u);
+    EXPECT_STREQ(evr_social::Friends()->NameAt(0), "Test Alpha");
     const auto seen = s.Requests();
     ASSERT_GE(seen.size(), 1u);
     EXPECT_EQ(seen[0].auth, "Bearer test-token-2");
-    for (const auto& q : seen) EXPECT_EQ(q.target, "/v2/friend?limit=100&state=0");
+    EXPECT_EQ(seen[0].target, "/v2/friend?limit=100&state=0");
+    for (const auto& q : seen)  // the friends, then where they are (social/presence.h)
+        EXPECT_TRUE(q.target == "/v2/friend?limit=100&state=0" || q.target == "/v2/rpc/friends/presence?unwrap") << q.target;
+}
+
+// Lane B14: one address for every feature. Without evr-friends-service the base is features/social's (the base source);
+// with the file, the file decides, even when it is invalid and social has a base.
+TEST(FriendsStandIn, BaseFromSocialUnlessOwnFileExists) {
+    StandIn s;
+    s.Answer(200, kRoster);
+    const std::string root = "tmp/evrq-b14-friends-root";
+    std::system(("rm -rf " + root + " && mkdir -p " + root).c_str());
+    std::ofstream(root + "/evr-on-friends").put('\n');
+    SetBaseSource(nullptr);
+    EXPECT_FALSE(Install(root, 0).worker) << "no file, no social base: no worker";
+    SetBaseSource([&s] { return s.Base(); });
+    EXPECT_TRUE(Install(root, 0).worker) << "no file: social's base";
+    std::ofstream(root + "/evr-friends-service") << "ftp://not-an-address\n";
+    EXPECT_FALSE(Install(root, 0).worker) << "own file wins over social's base";
+    SetBaseSource(nullptr);
 }

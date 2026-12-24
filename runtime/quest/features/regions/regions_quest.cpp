@@ -15,6 +15,7 @@
 #include "features/regions/regions_logic.h"
 #include "features/regions/regions_pins.h"
 #include "log/log.h"
+#include "game/switches.h"
 #include "platform/platform.h"
 
 namespace evr::quest::regions {
@@ -25,7 +26,6 @@ using ull = unsigned long long;
 namespace iv = evr::quest::invite;
 namespace gr = evr_guild_row;
 
-constexpr const char* kSwitchFile = "evr-on-regions";
 constexpr const char* kOffFile = "evr-off-regions";
 constexpr const char* kAddressFile = "evr-invite-service";  // the same Atlas service as features/invite
 
@@ -35,6 +35,9 @@ struct State {
     std::string base;
     iv::HttpFn http;
     std::function<std::string()> token;
+    std::function<std::string()> tokenNow;  // never waits: what the game's threads ask
+    std::function<std::string()> baseSource;  // features/social ServiceBase (lane B14), when kAddressFile is absent
+    const char* addressFrom = "none";         // a name only: kAddressFile or "social"
     Live live;                                   // Atlas's last answer (empty labels = none yet)
     std::vector<gr::Guild> guilds;               // main first (guild_row.h ParseGuilds)
     std::map<std::string, std::string> codes;    // squashed label as written -> code
@@ -42,6 +45,7 @@ struct State {
     std::vector<std::string> written;            // the labels of the last served table (CodeForShownRegion)
     std::atomic<bool> wake{false};               // the GUILD row's pick changed: next round now
     std::atomic<int> requests{0};
+    std::atomic<long> refused{0};  // the status of the last answer without a list
     std::atomic<int> logged{0};  // bits: 1 seen ok, 2 seen refused, 4 served, 8 none yet, 16 no-send, 32 not stock
     std::atomic<bool> registered{false};
 };
@@ -120,7 +124,7 @@ void Worker() {
 std::string Missing(bool stageB, const std::string& address, bool token) {
     std::string m;
     if (!stageB) m += "switch evr-on-regions";
-    if (address.empty()) m += std::string(m.empty() ? "" : ", ") + "address (" + kAddressFile + ")";
+    if (address.empty()) m += std::string(m.empty() ? "" : ", ") + "address (" + kAddressFile + " or social)";
     if (!token) m += std::string(m.empty() ? "" : ", ") + "token (features/social)";
     return m;
 }
@@ -132,13 +136,20 @@ int InstallWith(const std::string& root, iv::HttpFn http, bool startWorker) {
         Log("regions: off by file (%s)", kOffFile);
         return 0;
     }
-    const bool stageB = access((root + "/" + kSwitchFile).c_str(), F_OK) == 0;
-    const std::string address = iv::ParseServiceAddress(evr::ReadFile(root + "/" + kAddressFile));  // read, not used in A
-    std::function<std::string()> source;
+    const evr::quest::switches::Decision sw = evr::quest::switches::Decide(root, "regions");  // default B (game/switches.h)
+    const bool stageB = sw.stageB;
+    // As on PC (regions_pc.cpp calls evr_social::CallRpc = the social base): features/social's base, unless the
+    // override file kAddressFile exists (lane B14). Read, not used in stage A.
+    const bool ownFile = access((root + "/" + kAddressFile).c_str(), F_OK) == 0;
+    std::function<std::string()> source, social;
     {
         std::lock_guard<std::mutex> lock(S().mutex);
         source = S().token;
+        social = S().baseSource;
     }
+    const std::string address = ownFile ? iv::ParseServiceAddress(evr::ReadFile(root + "/" + kAddressFile))
+                                        : (social ? social() : std::string());
+    S().addressFrom = ownFile ? kAddressFile : "social";
     const bool token = source && !source().empty();
     const std::string missing = Missing(stageB, address, token);
     if (!missing.empty())
@@ -153,8 +164,9 @@ int InstallWith(const std::string& root, iv::HttpFn http, bool startWorker) {
     if (!S().registered.exchange(true) &&
         !evr::RegisterResourceTransform(kTableType, kWizardTable, &EditWizard, nullptr, "server region labels"))
         Log("regions: transform not registered");
-    Log("regions: ready, stage %s, address %s, token %s; transform for the wizard table 0x%016llx (type 0x%016llx)",
-        stageB ? "B ON (evr-on-regions)" : "A (look only; evr-on-regions absent)", address.empty() ? "none" : "set",
+    Log("regions: ready, stage %s, address %s (from %s), token %s; transform for the wizard table 0x%016llx (type 0x%016llx)",
+        evr::quest::switches::StageText("regions", sw).c_str(), address.empty() ? "none" : "set",
+        S().addressFrom,
         token ? "present" : "none", (ull)kWizardTable, (ull)kTableType);
     if (stageB && !address.empty() && startWorker) std::thread(Worker).detach();
     return stageB ? 2 : 1;
@@ -174,6 +186,16 @@ void SetTokenSource(std::function<std::string()> source) {
     S().token = std::move(source);
 }
 
+void SetTokenNow(std::function<std::string()> source) {
+    std::lock_guard<std::mutex> lock(S().mutex);
+    S().tokenNow = std::move(source);
+}
+
+void SetBaseSource(std::function<std::string()> source) {
+    std::lock_guard<std::mutex> lock(S().mutex);
+    S().baseSource = std::move(source);
+}
+
 bool RefreshOnce() {
     const iv::Rpc g = Call("invite/guilds", "{}");
     if (g.ok) {
@@ -185,7 +207,12 @@ bool RefreshOnce() {
     }
     const iv::Rpc r = Call("invite/regions", RegionsRequest(ChosenGuild()));
     Live live;
-    if (!r.ok || !ReadRegions(r.body, &live)) return false;
+    if (!r.ok || !ReadRegions(r.body, &live)) {
+        if (r.sent && S().refused.exchange(r.status) != r.status)  // each new status once: the picker keeps what it had
+            Log("regions: Atlas gave no region list: status=%ld %s", static_cast<long>(r.status), r.error.c_str());
+        return false;
+    }
+    S().refused = 0;
     std::size_t guilds;
     {
         std::lock_guard<std::mutex> lock(S().mutex);
@@ -213,7 +240,7 @@ bool RowArmed() {
     {
         std::lock_guard<std::mutex> lock(S().mutex);
         if (S().stage < 2 || S().base.empty()) return false;
-        source = S().token;
+        source = S().tokenNow ? S().tokenNow : S().token;
     }
     return source && !source().empty();
 }
@@ -241,12 +268,16 @@ void ResetForTests() {
     S().stage = 0;
     S().base.clear();
     S().token = nullptr;
+    S().tokenNow = nullptr;
+    S().baseSource = nullptr;
+    S().addressFrom = "none";
     S().live = Live{};
     S().guilds.clear();
     S().codes.clear();
     S().written.clear();
     S().wake = false;
     S().requests = 0;
+    S().refused = 0;
     S().logged = 0;
 }
 

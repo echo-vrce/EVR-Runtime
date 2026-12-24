@@ -14,6 +14,7 @@ TEST(WordingQuest, OffPassesTheGameText) {  // no evr-on-wording: the game's own
 
 TEST(WordingQuest, OnPassesOurText) {
     EXPECT_STREQ(TextToPass("You have no Oculus Friends.", true), "You have no Echo Friends.");
+    EXPECT_STREQ(TextToPass("Party creation in progress.", true), "You are not in a party.");
     EXPECT_STREQ(TextToPass("Arena Ties", true), "Early Quits");
     EXPECT_STREQ(TextToPass("ARENA TIES", true), "EARLY QUITS");
 }

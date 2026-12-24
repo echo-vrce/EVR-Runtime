@@ -7,7 +7,8 @@
 //! 1. `POST <apiservice_host>/evr/runtime/token {"discord_id","password"}` -> `access_token`
 //! 2. `GET <apiservice_host>/evr/runtime/channel` (Bearer) -> `{"channel":"stable"}` or `{"channel":"beta","feed":"<url>"}`
 //!
-//! Any failure (no config, Atlas down, old Atlas without the route) means `stable`. The manifest's own `channel` is
+//! A server that cannot be asked (nobody signed in, Atlas down, a server without the route) changes nothing: the last
+//! answer stays (`settle`). With none so far it is the channel this build was released on (`EVR_CHANNEL`). The manifest's own `channel` is
 //! still checked against the channel chosen here, so a beta manifest is never taken on stable and the other way round.
 
 use std::time::Duration;
@@ -19,6 +20,98 @@ pub struct GameLogin {
     pub base: String,
     pub discord_id: String,
     pub password: String,
+}
+
+/// Where DevTest's releases are; Atlas names the same address to its testers.
+const BETA_FEED: &str = "https://github.com/echo-vrce/EVR-Runtime/releases/download/devtest/manifest.signed.json";
+
+/// The channel of a player no server has said anything about: the one of the build they installed. release.yml sets it;
+/// a build without it is stable. (0.11.2 took stable: a new install on a server that refuses the question had no content.)
+fn built_for() -> Channel {
+    match option_env!("EVR_CHANNEL") {
+        Some("beta") => Channel::Beta { feed: BETA_FEED.into() },
+        _ => Channel::Stable,
+    }
+}
+
+/// The channel whose CDN content this start uses (`EvrUpdateChannel`). A beta build always has beta's: what a server
+/// answers decides which updates are offered, never what the installed build contains. `own`: the player's config.json
+/// names the channel, and is taken at its word.
+pub fn content(updates: &str, own: bool) -> String {
+    content_for(&built_for(), updates, own)
+}
+
+fn content_for(build: &Channel, updates: &str, own: bool) -> String {
+    match build {
+        Channel::Beta { .. } if !own => "beta".into(),
+        _ => updates.into(),
+    }
+}
+
+/// The last answer, kept in a file of the loader's: which server gave it (hashed) and its feed, empty for stable.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Kept {
+    server: String,
+    feed: String,
+}
+
+fn server_id(base: &str) -> String {
+    crate::loose::sha256_hex(base.trim_end_matches('/').to_ascii_lowercase().as_bytes())[..16].to_string()
+}
+
+fn keep(file: &std::path::Path, k: &Kept) {
+    let tmp = file.with_extension("tmp");
+    if let Ok(b) = serde_json::to_vec(k) {
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(&tmp, b).and_then(|_| std::fs::rename(&tmp, file));
+    }
+}
+
+/// This start's channel, and a line for the log. `answer`: None when nobody could ask. Only the server that made this
+/// player a beta tester can end it: CHANGE CONFIG to a server that refuses the question, or knows no testers, took every
+/// Quest pack away with the channel (0.11.1, 2026-12-22).
+pub fn settle(file: &std::path::Path, base: Option<&str>, answer: Option<Result<Channel, String>>) -> (Channel, &'static str) {
+    settle_for(built_for(), file, base, answer)
+}
+
+fn settle_for(
+    build: Channel,
+    file: &std::path::Path,
+    base: Option<&str>,
+    answer: Option<Result<Channel, String>>,
+) -> (Channel, &'static str) {
+    let kept = std::fs::read(file).ok().and_then(|b| serde_json::from_slice::<Kept>(&b).ok());
+    let kept = kept.filter(|k| k.feed.is_empty() || k.feed.starts_with("https://") || k.feed.starts_with("http://"));
+    let server = server_id(base.unwrap_or(""));
+    match (answer, kept) {
+        (Some(Ok(Channel::Beta { feed })), _) => {
+            keep(file, &Kept { server, feed: feed.clone() });
+            (Channel::Beta { feed }, "beta (Atlas)")
+        }
+        (Some(Ok(Channel::Stable)), Some(k)) if k.server != server && !k.feed.is_empty() => {
+            (Channel::Beta { feed: k.feed }, "beta (kept: another server's tester)")
+        }
+        (Some(Ok(Channel::Stable)), _) => {
+            keep(file, &Kept { server, feed: String::new() });
+            (Channel::Stable, "stable (Atlas)")
+        }
+        (_, Some(k)) if k.feed.is_empty() => (Channel::Stable, "stable (kept: Atlas not asked)"),
+        (_, Some(k)) => (Channel::Beta { feed: k.feed }, "beta (kept: Atlas not asked)"),
+        (_, None) => match build {
+            Channel::Stable => (Channel::Stable, "stable (this build's: Atlas not asked)"),
+            beta => (beta, "beta (this build's: Atlas not asked)"),
+        },
+    }
+}
+
+/// The name of the sign-in by code's file for the server of this config, as features/login makes it: one per server,
+/// `session-<first 16 hex digits of the SHA-256 of http(s)://host[:port]>.json`.
+pub fn session_file(base: &str) -> String {
+    let host = base.find("://").map_or(0, |i| i + 3);
+    let end = base[host..].find('/').map_or(base.len(), |i| host + i);
+    format!("session-{}.json", &crate::loose::sha256_hex(base[..end].as_bytes())[..16])
 }
 
 /// What Atlas answered.
@@ -77,6 +170,42 @@ pub fn parse_game_config(text: &[u8]) -> Option<GameLogin> {
     Some(GameLogin { base, discord_id, password })
 }
 
+/// `apiservice_host` of the game's config without the trailing `/`; None when it is no http(s) address.
+pub fn api_base(text: &[u8]) -> Option<String> {
+    let j: serde_json::Value = serde_json::from_slice(text).ok()?;
+    let base = j.get("apiservice_host")?.as_str()?.trim_end_matches('/').to_string();
+    (base.starts_with("http://") || base.starts_with("https://")).then_some(base)
+}
+
+/// What the Quest's sign-in by code left on the headset (runtime/quest/features/login, `session.json`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoredSession {
+    /// Nobody signed in by code.
+    None,
+    /// Signed in, but the access token has run out: the runtime renews it when the game starts.
+    Renewing,
+    /// A valid access token: the same kind `/evr/runtime/token` answers with.
+    Access(String),
+}
+
+pub fn parse_session(text: &[u8], now: u64) -> StoredSession {
+    let Ok(j) = serde_json::from_slice::<serde_json::Value>(text) else { return StoredSession::None };
+    let get = |k: &str| j.get(k).and_then(|v| v.as_str()).filter(|t| plain_token(t));
+    if get("refresh_token").is_none() {
+        return StoredSession::None;
+    }
+    let until = j.get("access_until").and_then(|v| v.as_u64()).unwrap_or(0);
+    match get("access_token") {
+        Some(t) if until > now + 30 => StoredSession::Access(t.to_string()),
+        _ => StoredSession::Renewing,
+    }
+}
+
+/// What may go into a header line.
+fn plain_token(t: &str) -> bool {
+    (8..=4096).contains(&t.len()) && t.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-+/=".contains(&c))
+}
+
 /// Reads Atlas's `/evr/runtime/channel` reply. Beta needs an http(s) feed; anything else is stable.
 pub fn parse_channel_reply(body: &[u8]) -> Channel {
     let Ok(j) = serde_json::from_slice::<serde_json::Value>(body) else { return Channel::Stable };
@@ -89,9 +218,13 @@ pub fn parse_channel_reply(body: &[u8]) -> Channel {
     }
 }
 
+fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new().timeout(Duration::from_secs(8)).user_agent("evr-runtime").build()
+}
+
 /// Asks Atlas for this player's channel (two short requests). Err when Atlas could not be asked.
 pub fn ask_atlas(login: &GameLogin) -> Result<Channel, String> {
-    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(8)).user_agent("evr-runtime").build();
+    let agent = agent();
     let token: serde_json::Value = agent
         .post(&format!("{}/evr/runtime/token", login.base))
         .send_json(serde_json::json!({"discord_id": login.discord_id, "password": login.password}))
@@ -99,9 +232,18 @@ pub fn ask_atlas(login: &GameLogin) -> Result<Channel, String> {
         .into_json()
         .map_err(|e| format!("token reply: {e}"))?;
     let access = token.get("access_token").and_then(|v| v.as_str()).ok_or("token reply has no access_token")?;
+    ask_channel(&agent, &login.base, access)
+}
+
+/// The same with a session the player already has (sign-in by code).
+pub fn ask_atlas_with_token(base: &str, access: &str) -> Result<Channel, String> {
+    ask_channel(&agent(), base, access)
+}
+
+fn ask_channel(agent: &ureq::Agent, base: &str, access: &str) -> Result<Channel, String> {
     let mut body = Vec::new();
     agent
-        .get(&format!("{}/evr/runtime/channel", login.base))
+        .get(&format!("{base}/evr/runtime/channel"))
         .set("Authorization", &format!("Bearer {access}"))
         .call()
         .map_err(|e| format!("channel: {e}"))?
@@ -142,6 +284,71 @@ mod tests {
         ] {
             assert_eq!(parse_game_config(bad), None);
         }
+    }
+
+    #[test]
+    fn session_of_a_code_sign_in() {
+        let s = |access: &str, until: u64| {
+            serde_json::to_vec(&serde_json::json!({"refresh_token": "refresh.tok", "access_token": access, "access_until": until})).unwrap()
+        };
+        assert_eq!(parse_session(&s("access.tok", 5000), 1000), StoredSession::Access("access.tok".into()));
+        assert_eq!(parse_session(&s("access.tok", 1010), 1000), StoredSession::Renewing, "about to run out");
+        assert_eq!(parse_session(&s("", 5000), 1000), StoredSession::Renewing);
+        assert_eq!(parse_session(&s("evil\r\nX: 1", 5000), 1000), StoredSession::Renewing, "never into a header");
+        for bad in [&b""[..], b"null", b"[]", b"{}", br#"{"access_token":"access.tok","access_until":5000}"#] {
+            assert_eq!(parse_session(bad, 1000), StoredSession::None);
+        }
+        assert_eq!(api_base(br#"{"apiservice_host":"http://a:80/"}"#), Some("http://a:80".into()));
+        for bad in [&b"{}"[..], b"x", br#"{"apiservice_host":"ftp://a"}"#] {
+            assert_eq!(api_base(bad), None);
+        }
+    }
+
+    #[test]
+    fn a_server_that_cannot_be_asked_changes_nothing() {
+        let dir = std::env::temp_dir().join(format!("evr-channel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let f = dir.join("channel.json");
+        let beta = || Channel::Beta { feed: "https://x/devtest/manifest.signed.json".into() };
+        let (a, b) = (Some("http://a:1"), Some("http://b:1"));
+        let of = |base, answer| settle_for(Channel::Stable, &f, base, answer).0;
+        assert_eq!(of(a, Some(Err("401".into()))), Channel::Stable, "never answered");
+        assert_eq!(of(None, None), Channel::Stable);
+        assert_eq!(of(a, Some(Ok(beta()))), beta());
+        assert_eq!(of(b, Some(Err("401".into()))), beta(), "CHANGE CONFIG to a server that refuses the question");
+        assert_eq!(of(None, None), beta());
+        assert_eq!(of(b, Some(Ok(Channel::Stable))), beta(), "only the server that said beta can end it");
+        assert_eq!(of(Some("http://A:1/"), Some(Ok(Channel::Stable))), Channel::Stable);
+        assert_eq!(of(a, Some(Err("down".into()))), Channel::Stable, "ended for good");
+        std::fs::write(&f, br#"{"server":"","feed":"file:///x"}"#).unwrap();
+        assert_eq!(of(a, None), Channel::Stable);
+        std::fs::write(&f, b"not json").unwrap();
+        assert_eq!(of(a, None), Channel::Stable);
+        // A beta build that no server has said anything about; a server's own "stable" goes before it, and stays.
+        let _ = std::fs::remove_file(&f);
+        let of = |base, answer| settle_for(beta(), &f, base, answer).0;
+        assert_eq!(of(b, Some(Err("401".into()))), beta());
+        assert_eq!(of(None, None), beta());
+        assert_eq!(of(a, Some(Ok(Channel::Stable))), Channel::Stable);
+        assert_eq!(of(a, Some(Err("down".into()))), Channel::Stable);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn content_belongs_to_the_build() {
+        let beta = Channel::Beta { feed: "https://x".into() };
+        assert_eq!(content_for(&beta, "stable", false), "beta", "whatever the server answered");
+        assert_eq!(content_for(&beta, "stable", true), "stable");
+        assert_eq!(content_for(&Channel::Stable, "beta", false), "beta");
+        assert_eq!(content_for(&Channel::Stable, "stable", false), "stable");
+    }
+
+    #[test]
+    fn session_file_of_a_server() {
+        let want = format!("session-{}.json", &crate::loose::sha256_hex(b"http://a:80")[..16]);
+        assert_eq!(session_file("http://a:80"), want);
+        assert_eq!(session_file("http://a:80/api"), want);
+        assert_ne!(session_file("http://b:80"), want);
     }
 
     #[test]

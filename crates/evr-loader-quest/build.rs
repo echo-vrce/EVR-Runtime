@@ -27,4 +27,15 @@ fn main() {
     assert!(pinned > 0, "keys/pinned.txt has no key for this build (release builds need a non-DEV key)");
     src += "];\n";
     fs::write(out.join("pinned.rs"), src).unwrap();
+    // Release loaders never load an unsigned drop (lib.rs `dev_drop`).
+    println!("cargo:rustc-check-cfg=cfg(evr_release)");
+    if release {
+        println!("cargo:rustc-cfg=evr_release");
+    }
+    // A soname, so libvrapi.so's DT_NEEDED and the runtime's dlopen(NOLOAD) name it whatever folder it came from; 16 KiB
+    // pages as every library of the kit.
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        println!("cargo:rustc-cdylib-link-arg=-Wl,-soname,libevr_loader.so");
+        println!("cargo:rustc-cdylib-link-arg=-Wl,-z,max-page-size=16384");
+    }
 }

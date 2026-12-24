@@ -117,6 +117,7 @@ LONG CALLBACK OnException(EXCEPTION_POINTERS* info) {
   const int mine = g_reports.fetch_add(1);
   if (mine >= kMaxReports) return EXCEPTION_CONTINUE_SEARCH;
   g_seen[mine] = at;
+  FlushLog(500);  // what led up to it comes first, and is not lost if the game ends here
 
   HANDLE f = CreateFileA(g_logPath, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
                          FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -267,6 +268,7 @@ bool WayOut(const CONTEXT& fault, char* name, std::size_t n, CONTEXT* out) {
 }
 
 void LogLine(const char* format, const char* name, unsigned long code, unsigned long long at) {
+  FlushLog(500);
   HANDLE l = CreateFileA(g_logPath, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
                          FILE_ATTRIBUTE_NORMAL, nullptr);
   if (l == INVALID_HANDLE_VALUE) return;

@@ -14,12 +14,18 @@
 #include <string>
 #include <thread>
 
+#include "features/actors/actors_quest.h"
+#include "features/cdn/cdn_net.h"
 #include "features/cdn/cdn_quest.h"
+#include "features/cdn/cdn_redirect.h"
+#include "features/configswitch/configswitch_quest.h"
 #include "features/cosmetics/cosmetics_quest.h"
 #include "features/createjoin/createjoin_quest.h"
 #include "features/earlyquit/earlyquit_quest.h"
 #include "features/friends/friends.h"
+#include "features/friends/panel_quest.h"
 #include "features/invite/invite_quest.h"
+#include "features/login/login_quest.h"
 #include "features/party/party_quest.h"
 #include "features/regions/guild_row_quest.h"
 #include "features/regions/regions_quest.h"
@@ -27,10 +33,36 @@
 #include "features/resources/resources_quest.h"
 #include "features/social/social_quest.h"
 #include "features/updates/updates_quest.h"
+#include "features/veilnet/veilnet_quest.h"
+#include "features/queue/queue_quest.h"
+#include "features/quit/quit_quest.h"
+#include "features/scripts/script_patches.h"
+#include "features/scripts/scripts_quest.h"
+#include "features/station/station_quest.h"
+#include "features/uitext/uitext_quest.h"
 #include "features/wording/wording_quest.h"
+#include "features/combat/combat_quest.h"
+#include "features/drawset/drawset_quest.h"
+#include "features/fullview/fullview_quest.h"
+#include "features/gameheap/gameheap_quest.h"
+#include "features/nullbuffers/nullbuffers_quest.h"
+#include "features/pipelines/pipelines_quest.h"
+#include "features/profiler/profiler_quest.h"
+#include "features/profiler/stopwatch.h"
+#include "features/maps/maps_quest.h"
+#include "features/settingspage/settingspage_quest.h"
+#include "features/sharpmenu/sharpmenu_quest.h"
+#include "crash/crash.h"
+#include "crash/freeze.h"
+#include "crash/guard.h"
+#include "game/event_write.h"
+#include "game/libr15_builds.h"
 #include "game/pins.h"
 #include "hook/hook.h"
+#include "evr/ui_text.h"
 #include "log/log.h"
+#include "party/party_rules.h"
+#include "game/switches.h"
 #include "module/module.h"
 
 namespace evr::quest::game {
@@ -119,22 +151,55 @@ Ret DAddPackage(EVR_ARGS) {  // (this, CSymbol64 set, const char* root)
     return r;
 }
 
+// This many RunLoop passes (about 8 s) and the start counts as good: the loader keeps the installed version. Not in
+// features/updates: a player who turned that off must not be rolled back for it.
+constexpr uint64_t kGoodStartPasses = 600;
+void StartIsGood() {
+    evr::quest::pipelines::StartIsGood();
+    evr::quest::nullbuffers::StartIsGood();
+    evr::quest::settingspage::StartIsGood();
+    void* h = dlopen("libevr_loader.so", RTLD_NOW | RTLD_NOLOAD);
+    const auto ok = reinterpret_cast<int (*)()>(dlsym(h ? h : RTLD_DEFAULT, "EvrUpdateBootOk"));
+    if (!ok) return log::Log("start good after %llu passes; no loader to tell", static_cast<ull>(kGoodStartPasses));
+    std::thread([ok] { log::Log("start good after %llu passes: loader says %d", static_cast<ull>(kGoodStartPasses), ok()); }).detach();
+}
+
 std::atomic<uint64_t> g_passes{0};  // CR15Game::Update calls with x1 == 0 = RunLoop passes (F1 7a)
 
 Ret DR15GameUpdate(EVR_ARGS) {  // (this, u64)
     const uint64_t n = ++g_calls[kR15GameUpdate];
-    if (n == 1 || n % 600 == 0)
+    if (n == 1 || n % 600 == 0) {
         log::Log("frame %llu (CR15Game::Update arg=%llu)", static_cast<ull>(n), static_cast<ull>(a1));
+        crash::Reassert();  // the game's breakpad takes SIGSEGV after our start: ours back in front, once (lane B16)
+    }
     // One RunLoop pass (x1 == 0): every feature's frame callback, in the order the READMEs give (lane B8). Each one
     // returns at once while its stage B is off; each is safe before its Install (atomics / mutex, READ).
     if (a1 == 0) {
-        g_passes.fetch_add(1, std::memory_order_relaxed);
-        evr::quest::friends::OnFrame();   // the friends roster adopt
-        evr::quest::party::OnFrame();     // party (after friends, party README)
-        evr::quest::updates::OnFrame();   // the loader poll, card show/hide
-        evr::quest::earlyquit::OnFrame(); // the warning bit (stage B)
-        evr::quest::invite::OnFrame(reinterpret_cast<void*>(a0));  // a staged join (stage B); x0 is the CR15Game
-        evr::quest::regions::OnRowFrame();  // the GUILD row's texts (stage B only; lane U3)
+        namespace prof = evr::quest::profiler;
+        prof::BeginPass(reinterpret_cast<void*>(a0));  // first: it closes the last frame's record (evr-on-profiler)
+        evr::quest::freeze::Beat();
+        const uint64_t pass = g_passes.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (pass == 1) evr::quest::social::GameThread();
+        if (pass == kGoodStartPasses) StartIsGood();
+        evr::quest::actors::OnFrame(reinterpret_cast<const void*>(a0)); prof::Lap(prof::kActors);  // where the loaded spaces are listed
+        evr::quest::friends::OnFrame(); prof::Lap(prof::kFriends);   // the friends roster adopt
+        evr::quest::party::OnFrame(reinterpret_cast<void*>(a0)); prof::Lap(prof::kParty);     // party (after friends, party README)
+        evr::quest::updates::OnFrame(); prof::Lap(prof::kUpdates);   // the loader poll, card show/hide
+        evr::quest::earlyquit::OnFrame(); prof::Lap(prof::kEarlyquit); // the warning bit (stage B)
+        evr::quest::invite::OnFrame(reinterpret_cast<void*>(a0)); prof::Lap(prof::kInvite);  // a staged join (stage B); x0 is the CR15Game
+        evr::quest::uitext::OnFrame(reinterpret_cast<void*>(a0)); prof::Lap(prof::kUiText);  // posted menu texts
+        evr::quest::friends::OnPanelFrame(); prof::Lap(prof::kFriendsPanel);  // the friends panel (evr-off-friendspanel: off)
+        evr::quest::configswitch::OnFrame(); prof::Lap(prof::kChangeConfig);  // CHANGE CONFIG (evr-off-changeconfig: off)
+        evr::quest::regions::OnRowFrame(); prof::Lap(prof::kRegions);  // the GUILD row's texts (stage B only; lane U3)
+        evr::quest::veilnet::OnFrame(reinterpret_cast<void*>(a0)); prof::Lap(prof::kVeilnet);  // netgame look (only with evr-observe-veilnet)
+        evr::quest::pipelines::OnFrame();
+        evr::quest::cdn::OnFrame(); prof::Lap(prof::kCdn);       // the terminals while content downloads (evr-off-cdn: off)
+        evr::quest::station::OnFrame(); prof::Lap(prof::kStation);   // equipment-station look (only with evr-observe-station; lane ST1)
+        evr::quest::maps::OnFrame(); prof::Lap(prof::kMaps);      // the Christmas lobby (evr-off-maps: off)
+        evr::quest::combat::OnFrame(); prof::Lap(prof::kCombat);    // VeilNet over the game (evr-off-combat: off); after veilnet
+        evr::quest::login::OnFrame(); prof::Lap(prof::kLogin);     // the login-failed page's sign-in code
+        evr::quest::sharpmenu::OnFrame(reinterpret_cast<void*>(a0)); prof::Lap(prof::kSharpmenu);  // is it the menu?
+        prof::EndFeatures();
     }
     return Orig(kR15GameUpdate, EVR_PASS);
 }
@@ -145,18 +210,41 @@ Ret DExclusiveUpdateGame(EVR_ARGS) {  // (this)
     return Orig(kExclusiveUpdateGame, EVR_PASS);
 }
 
-// (this, SComponentEvent const& ev, u32 flags): the first 8 bytes of ev (a const& is always readable).
+// One guard site per event hook (crash/guard.h): after N bad reads that hook stops reading for the session.
+guard::Site g_evSite[3] = {guard::Site("SendComponentEvent"), guard::Site("SendComponentEventGlobal"),
+                           guard::Site("SendComponentEventAllLoaded")};
+
+// (this, SComponentEvent const& ev, u32 flags). Guarded (lane CS1): ev is copied once (words 1-4 "no sender, no key" when
+// not readable); an unreadable word 0 passes the call through. All three senders reach the listeners of evr/events.h.
 Ret EventCommon(int id, EVR_ARGS) {
+    evr::quest::profiler::Scope timed(evr::quest::profiler::kEvents);  // to the game's own function
     const uint64_t n = ++g_calls[id];
-    if (a1) {
-        const uint64_t w = *reinterpret_cast<const uint64_t*>(a1);
+    uint64_t ev[5] = {0, 0, ~0ull, 0, ~0ull};
+    uint64_t evp = a1;  // what this body reads: the game's pointer (guard off, as at fd32378) or the guarded copy
+    if (a1 && guard::On()) {
+        if (guard::ReadPrefer(g_evSite[id - kSendComponentEvent], a1, ev, sizeof ev, 8) == 0) return timed.Stop(), Orig(id, EVR_PASS);
+        evp = reinterpret_cast<uint64_t>(ev);
+    }
+    if (evp) {
+        const uint64_t w = *reinterpret_cast<const uint64_t*>(evp);
         const int k = AddDistinct(id, w);
         if (k >= 0)
             log::Log("event %s distinct #%d first-word=0x%016llx flags=0x%x (call %llu)", kPins[id].label, k + 1,
                      static_cast<ull>(w), static_cast<unsigned>(a2), static_cast<ull>(n));
     }
     if (n % 20000 == 0) log::Log("event %s calls=%llu", kPins[id].label, static_cast<ull>(n));
-    if (id == kSendComponentEvent && a1) evr::quest::updates::OnComponentEvent(a0, a1);  // lane U1's callback
+    if (id == kSendComponentEvent && evp && !evr::quest::cdn::AllowEvent(a0, evp)) return Ret{0, 0};  // terminal presses
+    const evr::quest::actors::EventScope scope;  // sends inside this one (Orig) are the same event
+    if (evp) {
+        // A listener may turn the event into another one's: its symbol (word 0) and its component (word 3).
+        const auto* e = reinterpret_cast<const uint64_t*>(evp);
+        const uint64_t symbol = e[0], component = e[3];
+        if (!scope.Dispatch(a0, evp)) return Ret{0, 0};
+        // Not writable: never the stock action.
+        if (evp != a1 && !(WriteEventWord(a1, symbol, e[0]) && WriteEventWord(a1 + 0x18, component, e[3])))
+            return Ret{0, 0};
+    }
+    timed.Stop();
     return Orig(id, EVR_PASS);
 }
 Ret DSendComponentEvent(EVR_ARGS) { return EventCommon(kSendComponentEvent, EVR_PASS); }
@@ -168,7 +256,9 @@ Ret ActorCommon(int id, EVR_ARGS) {  // (this, SActor, EActorEnableCategory)
     if (RateOk(n, 16, 2000))
         log::Log("actor %s #%llu actor=0x%llx category=%u", kPins[id].label, static_cast<ull>(n),
                  static_cast<ull>(a1), static_cast<unsigned>(a2));
-    return Orig(id, EVR_PASS);
+    const Ret r = Orig(id, EVR_PASS);
+    evr::quest::actors::AfterActor(a0, a1, id == kEnableActor);
+    return r;
 }
 Ret DEnableActor(EVR_ARGS) { return ActorCommon(kEnableActor, EVR_PASS); }
 Ret DDisableActor(EVR_ARGS) { return ActorCommon(kDisableActor, EVR_PASS); }
@@ -238,6 +328,10 @@ Ret DCreateConnection(EVR_ARGS) {
         log::Log("f1 CreateConnection #%llu len=%s%zu begins-https://127.0.0.1=%s", static_cast<ull>(n),
                  a1 == 0 ? "(null)" : (terminated ? "" : ">="), len, local ? "yes" : "no");
     }
+    if (const char* host = evr::quest::queue::Address(reinterpret_cast<const char*>(a1)))
+        a1 = reinterpret_cast<uint64_t>(host);
+    else if (const char* api = evr::quest::login::ApiAddress(reinterpret_cast<const char*>(a1)))  // a dead built-in address
+        a1 = reinterpret_cast<uint64_t>(api);
     return Orig(kCreateConnection, EVR_PASS);
 }
 
@@ -245,9 +339,10 @@ Ret DCreateConnection(EVR_ARGS) {
 // straight through. For the token global: only whether the result is non-null.
 Ret DGetGlobal(EVR_ARGS) {
     if (a1 != kTokenGlobalSymbol) return Orig(kGetGlobal, EVR_PASS);
-    const Ret r = Orig(kGetGlobal, EVR_PASS);
+    Ret r = Orig(kGetGlobal, EVR_PASS);
     const uint64_t n = ++g_calls[kGetGlobal];
     if (n <= kF1First) log::Log("f1 GetGlobal #%llu token-global ptr-nonnull=%d", static_cast<ull>(n), r.x0 != 0);
+    if (r.x0 == 0) r.x0 = evr::quest::queue::TokenStandIn();
     return r;
 }
 
@@ -257,6 +352,7 @@ Ret DTcpRaise(EVR_ARGS) {
     if (n <= kF1First)
         log::Log("f1 TcpRaise #%llu sym=0x%016llx size=%llu", static_cast<ull>(n), static_cast<ull>(a1),
                  static_cast<ull>(a4));
+    if (a1 == evr_party::kLoginSuccess) evr::quest::login::OnLoginSuccess();
     if (evr::quest::party::OnTcpRaise(a0, a1, a2, a3, a4)) return Ret{0, 0};  // lane Y1: eats only in party stage B
     return Orig(kTcpRaise, EVR_PASS);
 }
@@ -285,7 +381,9 @@ Ret DProviderCreate(EVR_ARGS) {
             log::Log("f1 ProviderCreate #%llu name-len=%s%zu (not shown)", static_cast<ull>(n), z ? "" : ">=", len);
         std::memset(buf, 0, sizeof buf);
     }
-    return Orig(kProviderCreate, EVR_PASS);
+    const Ret r = Orig(kProviderCreate, EVR_PASS);
+    evr::quest::login::OnProviderCreated();  // libpnsovr is loaded now: the login declaration's hook
+    return r;
 }
 
 // (DynTexInit and TextureAttach moved to features/friends and features/cdn: pins.h, lane B7.)
@@ -358,12 +456,36 @@ constexpr Fn kDetours[kPinCount] = {DAddPackage,
 
 bool FileExists(const std::string& p) { return access(p.c_str(), F_OK) == 0; }
 
-void Work(const std::string& root) {
+std::string g_root;  // written by Start, before the loader calls LibraryReady
+std::atomic<bool> g_opensTaken{false}, g_opensIn{false};
+bool g_setUp = false;  // Work's thread only
+
+/// libr15's file and script opens, once. The second caller waits a moment for the first, never for long: the loader's
+/// thread may hold the linker's lock.
+void HookOpens() {
+    if (g_opensTaken.exchange(true)) {
+        for (int k = 0; k < 250 && !g_opensIn.load(); ++k) usleep(2000);
+        return;
+    }
+    evr::quest::cdn::HookGame();  // first: the game opens its data at once (nothing without evr-on-cdn)
+    evr::quest::scriptpatches::Install(g_root);
+    evr::quest::scripts::HookGame();  // before the game loads its first script
+    g_opensIn.store(true);
+}
+
+/// The game may read its data: on every way out of Work.
+struct SetupEnds {
+    ~SetupEnds() { evr::quest::cdn::SetupDone(); }
+};
+
+void SetUp(const std::string& root) {
+    const SetupEnds ends;
     // M2: libr15 is not linked yet when the loader's constructor runs; poll every 2 ms (60 s at most).
     module::Module m;
     bool have = false;
     for (int k = 0; k < 30000 && !(have = module::Find("libr15.so", &m)); ++k) usleep(2000);
     if (!have) return log::Log("libr15.so did not load within 60 s; installing nothing");
+    HookOpens();
     module::Identity id;
     std::string why;
     if (!module::Identify(m, &id, &why))
@@ -371,9 +493,14 @@ void Work(const std::string& root) {
                         static_cast<ull>(m.base), static_cast<ull>(m.size), why.c_str());
     log::Log("libr15 base=0x%llx size=%llu md5=%s build-id=%s path=%s", static_cast<ull>(m.base),
              static_cast<ull>(m.size), id.md5.c_str(), id.build_id.c_str(), m.path.c_str());
-    if (id.md5 != kLibr15Md5 || id.build_id != kLibr15BuildId)
-        return log::Log("libr15 is not the known build (want md5=%s build-id=%s); installing nothing", kLibr15Md5,
-                        kLibr15BuildId);
+    const Libr15Build* const known = id.build_id == kLibr15BuildId ? FindLibr15(id.md5) : nullptr;
+    if (!known) {
+        evr::quest::cdn::Refuse();
+        evr::quest::scripts::Refuse();
+        return log::Log("libr15 is not the known build (want build-id=%s and an md5 of game/libr15_builds.h); installing "
+                        "nothing", kLibr15BuildId);
+    }
+    log::Log("libr15 is %s", known->what);
 
     // M3: every pin by name, cross-checked against the map's address.
     void* h = dlopen("libr15.so", RTLD_NOW | RTLD_NOLOAD);
@@ -408,6 +535,18 @@ void Work(const std::string& root) {
     CheckFriendsPins(h, m.bias);  // M8, check only
     g_bias = m.bias;
 
+    // Before the hooks: the game asks for its social object once, early. Asked before parties were ready, it kept Meta's
+    // for the whole run and no invite went out (seen on a headset, 2026-12-22).
+    {
+        uint64_t lo = ~0ull, hi = 0;  // libr15's executable range, for party's "callback is game code" check
+        for (const module::Segment& s : m.exec) {
+            if (s.start < lo) lo = s.start;
+            if (s.start + s.size > hi) hi = s.start + s.size;
+        }
+        if (hi == 0) lo = 0;
+        evr::quest::party::Install(root, m.bias, lo, hi);  // stage A: observes through DSocial / DTcpRaise
+    }
+
     // M4-M7: pass-through hooks, each one switchable off with a file evr-nohook-<label> in the loader's folder.
     int installed = 0;
     for (int i = 0; i < kPinCount; ++i) {
@@ -418,7 +557,7 @@ void Work(const std::string& root) {
         }
         // Lane B13: an inline patch on AddPackage makes Ducky's season verdict (it checks that function's first code
         // word) refuse the Christmas lobby. Its only consumer is the package side, which needs evr-on-packages anyway.
-        if (i == kAddPackage && !FileExists(root + "/evr-on-packages")) {
+        if (i == kAddPackage && !evr::quest::switches::Decide(root, "packages").stageB) {
             log::Log("hook %s not installed (no evr-on-packages: its only consumer; keeps the season mount's code "
                      "check intact)", kPins[i].label);
             continue;
@@ -450,44 +589,103 @@ void Work(const std::string& root) {
         ++installed;
     }
     log::Log("hooks %d/%d installed", installed, found);
+    // Which features run at stage B, said once (game/switches.h is the one place that decides it).
+    log::Log("features %s", evr::quest::switches::Summary(root).c_str());
     // Features (runtime/quest/features/<name>/): each resolves and hooks its own table after the identity check.
+    evr::quest::pipelines::Install(h, m.bias, root);  // before the game starts Vulkan (evr-on-pipelines)
+    evr::quest::nullbuffers::Install(h, m.bias, root);
+    evr::quest::fullview::SetSightSource([] { return evr::quest::cdn::SideBytes("evr_sight.bin"); });
+    evr::quest::fullview::SetMoversSource([] { return evr::quest::cdn::SideBytes("evr_sight_movers.bin"); });
+    evr::quest::fullview::SetBlocksSource([] { return evr::quest::cdn::SideBytes("evr_sight_blocks.bin"); });
+    evr::quest::fullview::SetPlainSources([] { return evr::quest::cdn::SideBytes("evr_sight_plain_movers.bin"); },
+                                          [] { return evr::quest::cdn::SideBytes("evr_sight_plain_blocks.bin"); }, &evr::quest::maps::ChristmasLobby);
+    evr::quest::fullview::Install(h, m.bias, root);
+    evr::quest::drawset::Install(h, m.bias, root);
+    evr::quest::settingspage::Install(h, m.bias);     // before VR starts and the menu loads (evr-on-settingspage)
+    evr::quest::quit::Install(h, m.bias, root);       // the menu's QUIT closes the game
+    evr::quest::profiler::SetViewSource(&evr::quest::fullview::View);
+    evr::quest::profiler::SetPoolSource(&evr::quest::gameheap::Free);
+    evr::quest::profiler::Install(h, m.bias, root);   // evr-on-profiler
+    evr::quest::actors::Install(h, m.bias);  // the game calls behind evr/actors.h and evr/events.h
+    evr::quest::login::Install(h, m.bias);  // first: the login comes early
+    evr::quest::queue::Install(h, m.bias, root, evr::quest::login::ApiHost());
+    evr::quest::social::SetSessionSource(&evr::quest::login::Token, &evr::quest::login::Account);
     evr::quest::cosmetics::Install(h, m.bias, root);
     evr::quest::wording::Install(h, m.bias, root);
+    if (evr::quest::uitext::Install(h, m.bias))  // writes only what another feature posts (invite, updates)
+        evr::quest::updates::UseTextWriter([](std::uint64_t actor, std::uint64_t item, const std::string& text) {
+            return evr::PostUiText(actor, item, text) == evr::UiTextResult::Queued;
+        });
     evr::quest::earlyquit::Install(h, m.bias, root);  // its own 3 hooks (no other owner); stage B evr-on-earlyquit
     // The player's token: features/social is the one source (empty unless evr-on-social + a source file). Friends and
     // invite take it from there; set before their Install so no stage B ever sees an unset source.
     evr::quest::social::Install(root, m.bias);
     evr::quest::friends::SetTokenSource(&evr::quest::social::Token);
     evr::quest::invite::SetTokenSource(&evr::quest::social::Token);
+    // One address for every feature, as on PC (lane B14): social's base unless the feature's own file exists.
+    evr::quest::friends::SetBaseSource(&evr::quest::social::ServiceBase);
+    evr::quest::invite::SetBaseSource(&evr::quest::social::ServiceBase);
+    evr::quest::regions::SetBaseSource(&evr::quest::social::ServiceBase);
+    evr::quest::friends::InstallPanel(root, h, m.bias, &evr::quest::cdn::FriendsPicturesMounted);  // before both below
+    evr::quest::friends::SetPosterSource(&evr::quest::cdn::HasLobbyPoster);
+    evr::quest::friends::SetPictureSource(&evr::quest::updates::PictureFor);
     evr::quest::friends::Install(root, m.bias);  // stage A observers; stage B needs evr-on-friends (never on in tests)
-    evr::quest::cdn::Install(root, h, m.bias);    // stage A observer on Attach; stage B needs evr-on-cdn (never)
-    {
-        uint64_t lo = ~0ull, hi = 0;  // libr15's executable range, for party's "callback is game code" check
-        for (const module::Segment& s : m.exec) {
-            if (s.start < lo) lo = s.start;
-            if (s.start + s.size > hi) hi = s.start + s.size;
-        }
-        if (hi == 0) lo = 0;
-        evr::quest::party::Install(root, m.bias, lo, hi);  // stage A: observes through DSocial / DTcpRaise
-    }
-    evr::quest::invite::Install(h, m.bias, root);  // stage A: metric lengths; stage B needs evr-on-invite (never)
+    evr::quest::cdn::Install(root, h, m.bias);    // the observer on Attach; downloads and terminals need evr-on-cdn
+    evr::quest::invite::Install(h, m.bias, root);  // stage A: metric lengths; stage B on by default
     evr::quest::resources::packages::Init(h, m.bias, root);
     evr::quest::resources::Install(h, m.bias, root, id.md5);  // level by file: 0 checks, 1 observe, 2 serve
+    evr::quest::updates::UseDownloader([](const std::string& url, std::size_t most) {
+        std::string body;
+        const auto done = evr::quest::cdn::Stream(
+            url, 0, [](long status, std::int64_t) { return status == 200; },
+            [&](const std::uint8_t* p, std::size_t n) {
+                body.append(reinterpret_cast<const char*>(p), n);
+                return body.size() <= most;
+            });
+        return done == evr::quest::cdn::Transfer::Done ? body : std::string();
+    });
     evr::quest::updates::Install(root);     // menu-level edits (dry run in stage A); needs the registry above
     evr::quest::createjoin::Install(root);  // the CREATE / JOIN cards (dry run in stage A)
     // SERVER REGION (lane U2): after resources (its transform registry) and invite; the same token source as invite,
     // set before its Install. Stage B needs evr-on-regions + an address (never on in tests).
     evr::quest::regions::SetTokenSource(&evr::quest::social::Token);
+    evr::quest::regions::SetTokenNow(&evr::quest::social::TokenNow);
     evr::quest::regions::Install(root);
     evr::quest::regions::InstallRow(h, m.bias, root);  // GUILD row (lane U3): LocLookup observer; Enable via cosmetics
+    evr::quest::configswitch::Install(root, h, m.bias);  // after InstallRow: its text setter
     evr::quest::invite::SetRegionSource(&evr::quest::regions::CodeForLabel, &evr::quest::regions::ChosenGuild);
-    SampleRates();
+    evr::quest::invite::SetCreatedSink(&evr::quest::regions::NoteCreated);
+    // The Christmas lobby and EchoCombat's PC half (evr-on-maps, evr-on-combat; one line each without them). combat
+    // before veilnet: it hands veilnet the bridge.
+    evr::quest::maps::Install(h, m.bias, root);
+    evr::quest::combat::Install(root);
+    // VeilNet stage A (lane VS1): LAST, so every hook above keeps its count and order; without evr-observe-veilnet it
+    // reads no pin, hooks nothing and logs one line.
+    evr::quest::veilnet::Install(h, m.bias, root);
+    // Equipment-station stage A (lane ST1): after VeilNet; installs no hook at all; without evr-observe-station it logs
+    // one line and OnFrame returns at once.
+    evr::quest::station::Install(root);
+    if (crash::Installed()) crash::RefreshModules();  // libr15 is mapped now: a crash line names it (no log line)
+    g_setUp = true;
+}
+
+void Work(const std::string& root) {
+    SetUp(root);
+    if (g_setUp) SampleRates();
 }
 
 }  // namespace
 
 void Start(const std::string& root) {
+    g_root = root;
+    evr::quest::cdn::ExpectSetup();
+    evr::quest::cdn::Start(root);
     std::thread([root] { Work(root); }).detach();
+}
+
+void LibraryReady() {
+    module::Module m;
+    if (!g_opensIn.load() && module::Find("libr15.so", &m)) HookOpens();  // or waits for the thread that is at it
 }
 
 }  // namespace evr::quest::game

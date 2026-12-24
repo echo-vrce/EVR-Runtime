@@ -13,7 +13,9 @@
 #include "features/social/social_pins.h"
 #include "features/social/social_token.h"
 #include "log/log.h"
+#include "game/switches.h"
 #include "platform/platform.h"
+#include "social/login_key.h"
 
 namespace evr::quest::social {
 namespace {
@@ -21,7 +23,6 @@ namespace {
 using ull = unsigned long long;
 namespace P = evr::quest::social::pins;
 
-constexpr const char* kSwitchFile = "evr-on-social";
 constexpr const char* kAddressFile = "evr-social-service";
 constexpr const char* kTokenFile = "evr-social-token";
 constexpr const char* kLoginFile = "evr-social-login";
@@ -35,12 +36,15 @@ struct State {
     std::string fileToken;
     std::string discordId;  // never logged
     std::string password;   // never logged
+    const char* exchangeSource = nullptr;  // where discordId/password came from (a name only): login file | game config
     std::uint64_t account = 0;
     // game-held token (candidate)
     std::uint64_t bias = 0;
     void* getGlobal = nullptr;
     void* getString = nullptr;
     TokenCache cache;
+    TokenCache byLogin;  // the token of the game's own login
+    TokenEvent lastLoginEvent = TokenEvent::kNone;
     TokenEvent lastEvent = TokenEvent::kNone;
     bool saidNoSource = false;
     int lastSource = -1;
@@ -121,9 +125,29 @@ std::string GameToken(State& s) {
     return ParseTokenFile(std::string(buf, n));
 }
 
+std::atomic<int> g_gameThread{0};
+
+std::string DefaultReader(const std::string& path) { return evr::ReadFile(path); }
+std::string (*g_reader)(const std::string&) = &DefaultReader;  // tests count the game config's reads through this
+std::string (*g_sessionToken)() = nullptr;    // features/login; set once before any reader
+std::uint64_t (*g_sessionAccount)() = nullptr;
+
 }  // namespace
 
+void GameThread() { g_gameThread.store(gettid(), std::memory_order_relaxed); }
+
+void SetSessionSource(std::string (*token)(), std::uint64_t (*account)()) {
+    g_sessionToken = token;
+    g_sessionAccount = account;
+}
+
+void SetFileReaderForTest(std::string (*reader)(const std::string&)) { g_reader = reader ? reader : &DefaultReader; }
+
 InstallResult Install(const std::string& root, std::uint64_t libr15Bias) {
+    return Install(root, libr15Bias, GameConfigPathFromRoot(root));
+}
+
+InstallResult Install(const std::string& root, std::uint64_t libr15Bias, const std::string& gameConfigPath) {
     InstallResult out;
     State& s = S();
     std::lock_guard<std::mutex> lock(s.mutex);
@@ -133,44 +157,71 @@ InstallResult Install(const std::string& root, std::uint64_t libr15Bias) {
     s.fileToken.clear();
     s.discordId.clear();
     s.password.clear();
+    s.exchangeSource = nullptr;
     s.account = 0;
     s.bias = 0;
     s.getGlobal = s.getString = nullptr;
     s.cache.Clear();
+    s.byLogin.Clear();
+    s.lastLoginEvent = TokenEvent::kNone;
     s.lastEvent = TokenEvent::kNone;
     s.saidNoSource = false;
     s.lastSource = -1;
-    out.stageB = FileExists(root + "/" + kSwitchFile);
-    if (!out.stageB) {
-        log::Log("social stage B off (no %s): no token, no request", kSwitchFile);
+    const evr::quest::switches::Decision sw = evr::quest::switches::Decide(root, "social");  // default B (game/switches.h)
+    out.stageB = sw.stageB;
+    if (!out.stageB) {  // the game config is not opened at all
+        log::Log("social stage B off (%s): game config not read, no token, no request",
+                 evr::quest::switches::StageText("social", sw).c_str());
         return out;
     }
     s.stageB = true;
-    s.base = ParseServiceAddress(evr::ReadFile(root + "/" + kAddressFile));
-    s.fileToken = ParseTokenFile(evr::ReadFile(root + "/" + kTokenFile));
-    std::string id, pw;
-    if (ParseLoginFile(evr::ReadFile(root + "/" + kLoginFile), &id, &pw)) {
-        s.discordId = id;
-        s.password = pw;
+    // The runtime's own files (overrides for tests).
+    const std::string fileBase = ParseServiceAddress(g_reader(root + "/" + kAddressFile));
+    s.fileToken = ParseTokenFile(g_reader(root + "/" + kTokenFile));
+    std::string fileId, filePw;
+    const bool loginFile = ParseLoginFile(g_reader(root + "/" + kLoginFile), &fileId, &filePw);
+    // The default: the game's config.json, read as the PC reads it (social_pc.cpp:72-96).
+    GameConfig cfg;
+    if (!gameConfigPath.empty()) cfg = ParseGameConfig(g_reader(gameConfigPath));
+    // One address: the override file, else the game's apiservice_host.
+    s.base = !fileBase.empty() ? fileBase : cfg.base;
+    const char* addressFrom = !fileBase.empty() ? kAddressFile : !cfg.base.empty() ? "game config" : "none";
+    // One credential pair for the exchange: the login file WITH the address file, else the game config.
+    if (loginFile && !fileBase.empty()) {
+        s.discordId = fileId;
+        s.password = filePw;
+        s.exchangeSource = kLoginFile;
+    } else if (cfg.HasLogin() && !s.base.empty()) {
+        s.discordId = cfg.discordId;
+        s.password = cfg.password;
+        s.exchangeSource = "game config";
     }
-    s.account = ParseAccountId(evr::ReadFile(root + "/" + kAccountFile));
-    if (s.account == 0 && !s.discordId.empty()) s.account = ParseAccountId(s.discordId);
+    s.account = ParseAccountId(g_reader(root + "/" + kAccountFile));
+    if (s.account == 0 && loginFile) s.account = ParseAccountId(fileId);
+    if (s.account == 0) s.account = ParseAccountId(cfg.discordId);
     if (FileExists(root + "/" + kGameTokenFile) && ResolveGamePins(libr15Bias, &s.getGlobal, &s.getString))
         s.bias = libr15Bias;
     out.address = !s.base.empty();
     out.tokenFile = !s.fileToken.empty();
-    out.loginFile = !s.discordId.empty();
+    out.loginFile = loginFile;
+    out.gameConfig = cfg.present;
+    out.gameConfigLogin = cfg.HasLogin();
     out.gameToken = s.getGlobal != nullptr;
     out.accountId = s.account != 0;
-    log::Log("social stage B on: address=%s token-file=%s login-file=%s game-token=%s account=%s", out.address ? "yes" : "no",
-             out.tokenFile ? "yes" : "no", out.loginFile ? "yes" : "no", out.gameToken ? "yes" : "no",
-             out.accountId ? "yes" : "no");
+    out.source = !s.fileToken.empty() ? kTokenFile : s.exchangeSource ? s.exchangeSource : out.gameToken ? kGameTokenFile : "none";
+    log::Log("social stage B on: source=%s; game config %s (api=%s login=%s); address from %s; token-file=%s login-file=%s "
+             "game-token=%s account=%s",
+             out.source, gameConfigPath.empty() ? "path unknown" : !cfg.present ? "missing" : cfg.parsed ? "read" : "unreadable",
+             cfg.base.empty() ? "no" : "yes", cfg.HasLogin() ? "yes" : "no", addressFrom, out.tokenFile ? "yes" : "no",
+             loginFile ? "yes" : "no", out.gameToken ? "yes" : "no", out.accountId ? "yes" : "no");
     return out;
 }
 
-std::string Token() {
+namespace {
+std::string TokenFrom(bool mayWait) {
     State& s = S();
     std::string fileToken, base, id, pw;
+    const char* exchange = nullptr;
     bool game = false;
     {
         std::lock_guard<std::mutex> lock(s.mutex);
@@ -179,32 +230,54 @@ std::string Token() {
         base = s.base;
         id = s.discordId;
         pw = s.password;
+        exchange = s.exchangeSource;
         game = s.getGlobal != nullptr;
     }
-    auto said = [&](int source, std::size_t len) {
+    auto said = [&](int source, const char* name, std::size_t len) {
         std::lock_guard<std::mutex> lock(s.mutex);
         if (s.lastSource != source) {
-            log::Log("social token from %s (%zu bytes)", source == 1 ? "token file" : source == 2 ? "login exchange" : "game",
-                     len);
+            log::Log("social token from %s (%zu bytes)", name, len);
             s.lastSource = source;
         }
     };
     if (!fileToken.empty()) {
-        said(1, fileToken.size());
+        said(1, kTokenFile, fileToken.size());
         return fileToken;
     }
-    if (!id.empty()) {
+    if (exchange != nullptr) {
         TokenEvent ev;
         long status = 0;
-        const std::string t = s.cache.Get(NowMs(), base, id, pw, PostJson, &ev, &status);
-        {
+        const std::string t = !mayWait ? s.cache.Ready(NowMs()) : s.cache.Get(NowMs(), base, id, pw, PostJson, &ev, &status);
+        if (mayWait) {
             std::lock_guard<std::mutex> lock(s.mutex);
             if (ev != TokenEvent::kCached && ev != TokenEvent::kRetryWait && ev != s.lastEvent)
-                log::Log("social token exchange %s status=%ld", TokenEventName(ev), status);
+                log::Log("social token exchange (%s) %s status=%ld", exchange, TokenEventName(ev), status);
             if (ev != TokenEvent::kCached && ev != TokenEvent::kRetryWait) s.lastEvent = ev;
         }
         if (!t.empty()) {
-            said(2, t.size());
+            said(2, exchange, t.size());
+            return t;
+        }
+    }
+    if (exchange == nullptr && g_sessionToken != nullptr) {
+        const std::string t = g_sessionToken();
+        if (!t.empty()) {
+            said(4, "the player's web session", t.size());
+            return t;
+        }
+    }
+    // A player who linked with the server's own code has no password and no web session, only the game's login.
+    if (!base.empty() && evr_social::login_key::Declared()) {
+        TokenEvent ev = TokenEvent::kCached;
+        long status = 0;
+        const std::string t = mayWait ? s.byLogin.GetByLogin(NowMs(), base, PostJson, &ev, &status) : s.byLogin.Ready(NowMs());
+        if (ev != TokenEvent::kCached && ev != TokenEvent::kRetryWait) {
+            std::lock_guard<std::mutex> lock(s.mutex);
+            if (ev != s.lastLoginEvent) log::Log("social token by the game's login: %s status=%ld", TokenEventName(ev), status);
+            s.lastLoginEvent = ev;
+        }
+        if (!t.empty()) {
+            said(5, "the game's login", t.size());
             return t;
         }
     }
@@ -215,17 +288,22 @@ std::string Token() {
             t = GameToken(s);
         }
         if (!t.empty()) {
-            said(3, t.size());
+            said(3, kGameTokenFile, t.size());
             return t;
         }
     }
     std::lock_guard<std::mutex> lock(s.mutex);
     if (!s.saidNoSource) {
-        log::Log("social: no token source gave a token (%s, %s, %s): no request", kTokenFile, kLoginFile, kGameTokenFile);
+        log::Log("social: no token source gave a token (%s, %s + %s, game config, %s)", kTokenFile, kLoginFile,
+                 kAddressFile, kGameTokenFile);
         s.saidNoSource = true;
     }
     return "";
 }
+}  // namespace
+
+std::string Token() { return TokenFrom(g_gameThread.load(std::memory_order_relaxed) != gettid()); }
+std::string TokenNow() { return TokenFrom(false); }
 
 std::string ServiceBase() {
     std::lock_guard<std::mutex> lock(S().mutex);
@@ -233,8 +311,13 @@ std::string ServiceBase() {
 }
 
 std::uint64_t AccountId() {
-    std::lock_guard<std::mutex> lock(S().mutex);
-    return S().stageB ? S().account : 0;
+    {
+        std::lock_guard<std::mutex> lock(S().mutex);
+        if (!S().stageB) return 0;
+        if (S().account != 0) return S().account;
+    }
+    const std::uint64_t session = g_sessionAccount != nullptr ? g_sessionAccount() : 0;
+    return session != 0 ? session : S().byLogin.Account();
 }
 
 }  // namespace evr::quest::social

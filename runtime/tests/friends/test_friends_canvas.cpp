@@ -81,7 +81,6 @@ TEST(FriendsCanvas, PanelHasEveryElementTheRuntimeWritesTo) {
     const std::string row = "friend" + std::to_string(i) + "_";
     EXPECT_EQ(Named(panel, (row + "name").c_str()).type(), uc::kText);
     EXPECT_EQ(Named(panel, (row + "status").c_str()).type(), uc::kText);
-    EXPECT_EQ(Named(panel, (row + "mark").c_str()).type(), uc::kText);
     // The row button: the two stock button behaviours, the payloads as delivered.
     const std::int64_t btn = panel.Find(evr::Symbol64((row + "btn").c_str()));
     const auto behaviours = On(panel, btn);
@@ -97,9 +96,26 @@ TEST(FriendsCanvas, PanelHasEveryElementTheRuntimeWritesTo) {
     const auto pic = On(panel, av);
     ASSERT_EQ(pic.size(), 1u);
     EXPECT_EQ(PayloadWord(*pic[0], 0), fc::kDynLoadTexture);
-    EXPECT_EQ(PayloadWord(*pic[0], 1), pictures.rows[i][0]);
+    EXPECT_EQ(PayloadWord(*pic[0], 1), pictures.rows[0][0]);  // the placeholder
+    EXPECT_EQ(Named(panel, (row + "row").c_str()).pivot(), (std::array<float, 2>{0.0f, 0.0f}));  // moved by its corner
   }
-  EXPECT_EQ(panel.Text(Named(panel, "play_text")), "INVITE FRIENDS");
+  const std::int64_t friends = panel.Find(evr::Symbol64("page_friends")), recents = panel.Find(evr::Symbol64("page_recents"));
+  EXPECT_EQ(Named(panel, "friend0_row").parent(), friends);
+  EXPECT_EQ(Named(panel, "page_recents").offsets().y0, nevr_friends_layout::kHidden);
+  float below = 0;
+  for (std::uint32_t i = 0; i < fc::kRecents; ++i) {
+    const std::string row = "recent" + std::to_string(i) + "_";
+    const uc::Element& e = Named(panel, (row + "row").c_str());
+    EXPECT_EQ(e.parent(), recents);
+    EXPECT_GE(e.offsets().y0, below);
+    below = e.offsets().y1;
+    EXPECT_EQ(On(panel, panel.Find(evr::Symbol64((row + "add").c_str()))).size(), 2u);
+    EXPECT_EQ(On(panel, panel.Find(evr::Symbol64((row + "avatar").c_str()))).size(), 1u);
+    for (const char* part : {"name", "status", "addtxt"}) EXPECT_EQ(Named(panel, (row + part).c_str()).type(), uc::kText);
+  }
+  EXPECT_LE(below, Named(panel, "back_btn").offsets().y0);
+  for (const char* b : {"more_btn", "play_btn", "back_btn"}) EXPECT_EQ(On(panel, panel.Find(evr::Symbol64(b))).size(), 2u) << b;
+  EXPECT_EQ(panel.Text(Named(panel, "play_text")), "SHOW RECENTS");
   EXPECT_EQ(panel.Text(Named(panel, "header_txt")), "FRIENDS");
   EXPECT_EQ(Named(panel, "background_image").texture(), 0xBEEFu);
 }

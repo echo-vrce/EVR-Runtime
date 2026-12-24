@@ -15,3 +15,4 @@ runtime/ovrplatform/LibOVRPlatform64_1.dll
 
 # local scratch (listening tests, captures)
 /_local/
+__pycache__/

@@ -41,24 +41,62 @@ add_executable(evr_tests
   tests/friends/test_ui_canvas.cpp
   tests/friends/test_friends_canvas.cpp
   tests/friends/test_friends_level.cpp
+  tests/friends/test_friends_quest_tables.cpp
   tests/friends/test_friends_package.cpp
   tests/cdn/test_cdn_index.cpp
   tests/cdn/test_cdn_catalog.cpp
   tests/cdn/test_cdn_manifest.cpp
+  tests/cdn/test_cdn_fetch.cpp
+  tests/cdn/test_cdn_progress.cpp
+  tests/cdn/test_cdn_content.cpp
+  tests/cdn/test_quest_manifest.cpp
+  tests/updates/test_news_texture.cpp
+  tests/updates/test_offer_art.cpp
   tests/cosmetics/test_cosmetics_items.cpp
   tests/updates/test_updates.cpp
   tests/earlyquit/test_lockout_rules.cpp
   tests/menu/test_wording.cpp
+  tests/menu/test_build_line.cpp
   tests/menu/test_region_labels.cpp
   tests/menu/test_guild_row.cpp
+  tests/menu/test_queue_again.cpp
   tests/menu/test_config_list.cpp
+  tests/menu/test_config_switch.cpp src/menu/config_switch.cpp
+  tests/menu/test_evr_settings.cpp
+  tests/menu/test_multiplayer.cpp
+  tests/menu/test_match_type.cpp
+  tests/social/test_roster_cell.cpp
+  tests/social/test_recents.cpp
+  tests/friends/test_friends_layout.cpp
+  tests/party/test_party_request.cpp
+  tests/party/test_party_download.cpp
   tests/party/test_party_rules.cpp
+  tests/party/test_party_invite.cpp
+  tests/party/test_friend_requests.cpp
+  tests/party/test_party_share.cpp
+  tests/party/test_party_members.cpp
   tests/content/test_content_sets.cpp
   tests/combat/test_manifest_merge.cpp
+  tests/combat/test_data_open.cpp
   tests/maps/test_lobby_ask.cpp
+  tests/maps/test_gpu_guard.cpp
+  tests/core/test_gpu_report.cpp
+  tests/core/test_shader_uniform.cpp
+  tests/core/test_root_args.cpp
+  tests/core/test_shader_records.cpp
+  tests/core/test_gpu_memory.cpp
+  tests/core/test_listener_threads.cpp src/cdn/cdn_terminal_pc.cpp src/updates/updates_pc.cpp
+  tests/core/test_launch_args.cpp
+  tests/core/test_log_writer.cpp
   tests/core/test_seh.cpp src/core/seh_pc.cpp)
 target_link_libraries(evr_tests PRIVATE evr_friends_logic GTest::gtest_main nlohmann_json::nlohmann_json zlibstatic)
 target_include_directories(evr_tests PRIVATE ${zlib_SOURCE_DIR} ${zlib_BINARY_DIR})
+# A stand-in for the loader, in a folder of its own: it has the name of a Windows DLL.
+add_library(evr_fake_loader SHARED tests/updates/fake_loader.cpp)
+set_target_properties(evr_fake_loader PROPERTIES PREFIX "" OUTPUT_NAME hid
+  RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/fake_loader/$<0:>)
+add_dependencies(evr_tests evr_fake_loader)
+target_compile_definitions(evr_tests PRIVATE FAKE_LOADER_DIR="${CMAKE_BINARY_DIR}/fake_loader")
 add_test(NAME evr_tests COMMAND evr_tests)
 # The combat Detours shim runs on MinHook (built below); its test joins evr_tests once MinHook exists.
 
@@ -85,13 +123,14 @@ add_library(evr_core STATIC src/core/core_pc.cpp src/core/resources_pc.cpp src/c
 target_include_directories(evr_core PUBLIC include)
 target_link_libraries(evr_core PUBLIC evr_minhook winhttp)
 
-add_library(evr_runtime SHARED src/runtime_main.cpp src/menu/create_join_pc.cpp src/menu/invite_pc.cpp src/menu/regions_pc.cpp src/menu/config_switch_pc.cpp
-  src/maps/maps_pc.cpp src/maps/lobby_ask_pc.cpp
+add_library(evr_runtime SHARED src/runtime_main.cpp src/menu/create_join_pc.cpp src/menu/invite_pc.cpp src/menu/regions_pc.cpp src/menu/config_switch.cpp src/menu/config_switch_pc.cpp
+  src/maps/maps_pc.cpp src/maps/lobby_ask_pc.cpp src/core/gpu_lost_pc.cpp
   src/friends/friends_install_pc.cpp src/friends/friends_panel_resources.cpp src/friends/friends_panel_pc.cpp
-  src/friends/menu_friends_pack.cpp src/friends/menu_friends_profile.cpp src/friends/menu_friends_avatars.cpp
+  src/friends/menu_friends_pack.cpp src/friends/menu_friends_recents.cpp src/friends/menu_friends_profile.cpp src/friends/menu_friends_avatars.cpp
   src/social/social_pc.cpp src/login/login_pc.cpp src/login/ovr_platform_pc.cpp src/login/ovr_diag_pc.cpp
-  src/login/unlocks_probe_pc.cpp src/cdn/cdn_pc.cpp src/cdn/cdn_store_pc.cpp src/updates/updates_pc.cpp
-  src/earlyquit/lockout_pc.cpp src/menu/wording_pc.cpp src/menu/queue_pc.cpp
+  src/login/unlocks_probe_pc.cpp src/cdn/cdn_pc.cpp src/cdn/cdn_store_pc.cpp src/cdn/cdn_terminal_pc.cpp
+  src/updates/news_texture_pc.cpp src/updates/updates_pc.cpp
+  src/earlyquit/lockout_pc.cpp src/menu/multiplayer_pc.cpp src/menu/wording_pc.cpp src/menu/queue_pc.cpp
   src/content/content_pc.cpp src/cosmetics/cosmetics_pc.cpp)
 # Parties (src/party, tablet parties): built into every runtime DLL, stable and beta alike.
 target_sources(evr_runtime PRIVATE src/party/party_pc.cpp)
@@ -129,6 +168,11 @@ execute_process(COMMAND git describe --always --dirty --tags WORKING_DIRECTORY $
   OUTPUT_VARIABLE EVR_GIT_BUILD OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
 execute_process(COMMAND git rev-parse --short HEAD WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
   OUTPUT_VARIABLE EVR_GIT_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+# This build's own version, the workspace Cargo.toml's (the release's and the Quest's number).
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../Cargo.toml" EVR_CARGO_VERSION REGEX "^version = ")
+string(REGEX REPLACE "^version = \"([^\"]+)\".*" "\\1" EVR_CARGO_VERSION "${EVR_CARGO_VERSION}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../Cargo.toml")
+target_compile_definitions(evr_runtime PRIVATE EVR_VERSION="${EVR_CARGO_VERSION}")
 if(EVR_GIT_BUILD)
   target_compile_definitions(evr_runtime PRIVATE EVR_BUILD="${EVR_GIT_BUILD}" EVR_COMMIT="${EVR_GIT_COMMIT}")
 endif()

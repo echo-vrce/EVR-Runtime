@@ -154,7 +154,7 @@ bool WritePicturesSet() {
   namespace fp = nevr_friends_package;
   State& s = S();
   fp::PackageSet set;
-  if (!fp::BuildFriendsPictures(fp::kAndroid, nevr_friends_canvas::kRows, nevr_friends_canvas::kSlots, &set)) {
+  if (!fp::BuildFriendsPictures(fp::kAndroid, nevr_friends_canvas::kPictureRows, nevr_friends_canvas::kSlots, &set)) {
     Say(nevr_quest::LogLevel::kWarn, "[NEVR.MENU] friends panel pictures set NOT written reason=build_failed");
     return false;
   }

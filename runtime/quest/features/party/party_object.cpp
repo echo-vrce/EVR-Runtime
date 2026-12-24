@@ -17,7 +17,13 @@
 
 #include "features/party/party_invites.h"
 #include "log/log.h"
+#include "party/friend_requests.h"
+#include "party/party_download.h"
+#include "party/party_invite.h"
+#include "party/party_members.h"
+#include "party/party_request.h"
 #include "party/party_rules.h"
+#include "party/party_share.h"
 #include "social/social.h"
 
 namespace evr::quest::party {
@@ -78,6 +84,8 @@ Party* g_partyPtr = new Party;  // never destroyed (detached worker)
 void* g_broadcaster = nullptr;
 std::uint64_t g_loginPeer = 0;
 bool g_haveLogin = false;
+std::uint64_t g_loginNumber = 0;  // the account number of the game's own login (LoginSuccess), 0 = not seen
+std::uint64_t g_loginPlatform = 0;  // and its platform code
 std::vector<Message> g_outbox;
 std::map<std::uint64_t, std::string> g_names;
 std::set<std::string> g_interned;
@@ -145,6 +153,22 @@ bool Gate(std::size_t i) {
 
 std::uint64_t g_slotMember[kMaxMembers] = {};
 JsonText g_slotData[kMaxMembers];
+std::uint64_t g_slotAccount[kMaxMembers] = {};  // each member's game account number (party_share.h), 0 = not said
+std::uint64_t g_slotPlace[kMaxMembers] = {};     // the match type each member is in (party_members.h)
+std::uint64_t g_sharedAccount = 0;               // ours, as last shared
+std::uint64_t g_sharedPlace = 0;
+MemberBook g_book;
+OwnPlace g_ownPlace;
+JoinHold g_joins;
+ProfileAsks g_profiles;
+std::uint64_t NowMs() {
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                          std::chrono::steady_clock::now().time_since_epoch())
+                                          .count());
+}
+
+DownloadShare g_downloadShare;                   // our download of assets, as the party hears it (party_download.h)
+DownloadWait g_downloadWait;                     // theirs
 JsonText g_partyLoaded;
 std::uint64_t g_sharedParty = 0;
 bool g_memberWritten = false;
@@ -177,6 +201,9 @@ void ClearJson(void* self) {
     for (std::size_t i = 0; i < kMaxMembers; ++i) g_ops.jsonReset(MemberJson(i));
     for (std::size_t i = 0; i < kMaxMembers; ++i) {
         g_slotMember[i] = 0;
+        g_slotAccount[i] = 0;
+        g_slotPlace[i] = 0;
+        g_downloadWait.Gone(i);
         g_slotData[i].reset();
     }
     g_partyLoaded.reset();
@@ -190,9 +217,21 @@ void LoadReceived(void* self, const std::vector<Member>& members) {
         const std::uint64_t id = i < members.size() ? members[i].id : 0;
         const JsonText data = i < members.size() ? members[i].data : nullptr;
         if (g_slotMember[i] == id && g_slotData[i] == data) continue;
-        if (data != nullptr)
-            Load(MemberJson(i), *data, "member");
-        else if (g_slotData[i] != nullptr)
+        g_slotAccount[i] = 0;
+        g_slotPlace[i] = 0;
+        g_downloadWait.Gone(i);
+        if (data != nullptr) {
+            const Received got = FromParty(*data);
+            if (got.download >= 0) g_downloadWait.Said(i, got.download, NowMs());
+            Load(MemberJson(i), got.json, "member");
+            g_slotAccount[i] = got.account;
+            g_slotPlace[i] = got.place;
+            g_book.Learn(id, {got.platform, got.account});
+            g_profiles.Known(id, {got.platform, got.account});
+            const char* place = PlaceText(got.place);
+            Log("party: member %zu: game account %s, platform %d, %s", i, got.account != 0 ? "known" : "not said (an older version)",
+                static_cast<int>(got.platform), place != nullptr ? place : "place not said");
+        } else if (g_slotData[i] != nullptr)
             g_ops.jsonReset(MemberJson(i));
         g_slotMember[i] = id;
         g_slotData[i] = data;
@@ -200,7 +239,7 @@ void LoadReceived(void* self, const std::vector<Member>& members) {
     const JsonText party = g_party.IsHost() ? nullptr : g_party.PartyData();
     if (!g_party.IsHost() && party != g_partyLoaded) {
         if (party != nullptr)
-            Load(Obj(self) + kPartyJson, *party, "party");
+            Load(Obj(self) + kPartyJson, FromParty(*party).json, "party");
         else
             g_ops.jsonReset(Obj(self) + kPartyJson);
         g_partyLoaded = party;
@@ -213,6 +252,7 @@ void ShareLocal(void* self) {
     if (fresh) {
         g_sharedParty = g_party.PartyId();
         g_memberWritten = true;
+        g_downloadShare = {};
         g_lastShared[0].clear();
         g_lastShared[1].clear();
     }
@@ -220,14 +260,20 @@ void ShareLocal(void* self) {
     const std::uint32_t flags = Get32(self, kFlags);
     if (g_party.IsHost() && ((flags & 1U) != 0 || fresh)) {
         Put32(self, kFlags, flags & ~1U);
-        if (Serialize(Obj(self) + kPartyJson, &text) && text != g_lastShared[0]) {
+        if (Serialize(Obj(self) + kPartyJson, &text) && (text = ForSending(text, 0)) != g_lastShared[0]) {
             g_lastShared[0] = text;
             Queue(g_party.Share(kScopeParty, text), "party data (party)");
         }
     }
-    if (g_memberWritten) {
+    const std::uint64_t account = g_loginNumber;
+    const int download = g_ops.download != nullptr ? g_ops.download() : kNoDownload;
+    const bool progress = g_downloadShare.Due(download, NowMs());
+    const std::uint64_t place = g_ownPlace.Get();
+    if (g_memberWritten || progress || account != g_sharedAccount || place != g_sharedPlace) {  // the account is known only some time after the login
         g_memberWritten = false;
-        if (Serialize(MemberJson(0), &text) && text != g_lastShared[1]) {
+        g_sharedAccount = account;
+        g_sharedPlace = place;
+        if (Serialize(MemberJson(0), &text) && ((text = ForSending(text, account, download, g_loginPlatform, place)) != g_lastShared[1] || progress)) {
             g_lastShared[1] = text;
             Queue(g_party.Share(kScopeMember, text), "party data (member)");
         }
@@ -294,6 +340,12 @@ const char* S_EmptyU32(void*, std::uint32_t) { return ""; }
 void JoinParty(void* self, std::uint64_t partyId);
 void S_JoinInternal(void* self, std::uint64_t partyId) { JoinParty(self, partyId); }
 
+// What the game gets as a member's id: the game account (party_members.h). Under g_mutex.
+std::uint64_t GameId(std::uint64_t member) {
+    if (member != 0 && member == g_party.Self() && g_loginNumber != 0) return g_loginNumber;
+    return g_book.GameId(member);
+}
+
 void S_Leave(void*) {
     std::lock_guard<std::mutex> lock(g_mutex);
     Queue(g_party.Leave(), "leave");
@@ -307,21 +359,42 @@ void S_SetJoinableInternal(void*, std::uint32_t joinable) {
     Queue(g_party.SetLocked(joinable == 0), joinable != 0 ? "unlock" : "lock");
 }
 
+// `target`: a friend's id from the FriendId slot, or the account number of a player in the lobby who is no friend.
 void InviteFriend(std::uint64_t target) {
-    const evr_social::Friend* f = evr_social::Friends().Find(target);
-    if (f == nullptr || f->userId.empty()) {
-        Log("party invite: id 0x%016llx is not a friend in the roster", static_cast<ull>(target));  // a hash, not an id
-        return;
-    }
+    const auto friends = evr_social::Friends();
+    const evr_social::Friend* f = friends->Find(target);
     std::lock_guard<std::mutex> lock(g_mutex);
     EnsureSelf();
     if (g_party.Self() == 0) {
         Log("party invite: no account id (social: evr-social-account or evr-social-login): not sent");
         return;
     }
+    if (f == nullptr || f->userId.empty()) {
+        Queue(g_party.QueueAccountInvite(target), "invite by account number (creates the party)");
+        Log("party invite to a player who is not in the friends list queued");
+        return;
+    }
     Queue(g_party.QueueInvite(f->userId), "invite (creates the party)");
 }
 void S_SendInvite(void*, std::uint64_t target) { InviteFriend(target); }
+void AskFriend(std::uint64_t account);
+
+// The friends panel's invite outside a party (party_invite.h).
+bool MakeParty() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    EnsureSelf();
+    if (g_party.Self() == 0) return false;
+    Queue(g_party.Create(), "create (friends panel invite)");
+    return true;
+}
+bool HaveParty() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return g_party.InParty() && !g_party.Busy();
+}
+std::uint64_t NowMs();
+AwaitedInvite g_awaited;  // the invite we asked a friend for
+void ExpectInvite(std::uint64_t senderId) { g_awaited.Expect(senderId, NowMs()); }
+constexpr PartyMaker kPartyMaker{&MakeParty, &HaveParty, &ExpectInvite};
 
 std::uint64_t S_Initialize(void* self, std::uint32_t maxUsers, const void* callbacks) {
     if (callbacks != nullptr)
@@ -376,7 +449,7 @@ std::uint32_t S_Joinable(void* self) {
 std::uint64_t S_Host(void*) {  // Quest: in x0
     std::lock_guard<std::mutex> lock(g_mutex);
     EnsureSelf();
-    return g_party.Owner();
+    return GameId(g_party.Owner());
 }
 std::uint32_t S_IsHost(void*) {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -390,12 +463,14 @@ std::uint32_t S_MemberCount(void*) {
     std::lock_guard<std::mutex> lock(g_mutex);
     return static_cast<std::uint32_t>(g_party.MemberCount());
 }
-// PC replaces our own id by the game's login account number (GameAccountNumber, PC lobby offsets): not ported
-// (README "Could not port"). The Quest returns the party id.
+// The local member's id goes into the game's own requests (the lobby find's evr id), so it must be the number the game
+// logged in with, not the Discord id of the party protocol: Atlas closes the connection on a mismatch (seen on the PC,
+// party_pc.cpp S_MemberId). The local member is always index 0, also before the party id is known.
 std::uint64_t S_MemberId(void*, std::uint32_t index) {
     std::lock_guard<std::mutex> lock(g_mutex);
     EnsureSelf();
-    return g_party.MemberIdAt(index);
+    if (index == 0 && g_loginNumber != 0) return g_loginNumber;
+    return GameId(g_party.MemberIdAt(index));
 }
 const char* S_MemberName(void*, std::uint32_t index) {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -437,22 +512,36 @@ void S_ExitLobby(void* self) {
     Obj(self)[kLobbyType] = 2;
     Put32(self, kFlags, Get32(self, kFlags) & ~0x10U);
 }
-void S_OpenFriendRequestUI(void*, std::uint32_t, std::uint64_t) {}
+void S_OpenFriendRequestUI(void*, std::uint32_t, std::uint64_t account) { AskFriend(account); }
 void S_OpenInviteUITarget(void*, std::uint32_t, std::uint64_t target) { InviteFriend(target); }
 
 void S_RefreshFriends(void*) { evr_social::RefreshSoon(); }
-std::uint32_t S_FriendCount(void*) { return evr_social::Friends().Count(); }
-std::uint32_t S_FriendOnline(void*) { return evr_social::Friends().Online(); }
-std::uint32_t S_FriendOffline(void*) { return evr_social::Friends().Count() - evr_social::Friends().Online(); }
+std::uint32_t S_FriendCount(void*) { return evr_social::Friends()->Count(); }
+std::uint32_t S_FriendOnline(void*) { return evr_social::Friends()->Online(); }
+std::uint32_t S_FriendOffline(void*) {
+    const auto friends = evr_social::Friends();
+    return friends->Count() - friends->Online();
+}
 std::uint64_t S_FriendId(void*, std::uint32_t index) {  // Quest: in x0 (CNSISocial::FriendId is `mov x0, xzr`)
     std::uint64_t id = 0;
-    evr_social::Friends().IdAt(index, &id);
+    evr_social::Friends()->IdAt(index, &id);
     return id;
 }
-const char* S_FriendName(void*, std::uint32_t index) { return evr_social::Friends().NameAt(index); }
-std::uint32_t S_FriendStatus(void*, std::uint32_t index) { return evr_social::Friends().OnlineAt(index) ? 2U : 0U; }
+// The game may keep the pointer after the friend is gone.
+const char* S_FriendName(void*, std::uint32_t index) {
+    const auto friends = evr_social::Friends();
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return Intern(friends->NameAt(index));
+}
+std::uint32_t S_FriendStatus(void*, std::uint32_t index) { return evr_social::Friends()->OnlineAt(index) ? 2U : 0U; }
+const char* S_FriendStatusText(void*, std::uint32_t index) {
+    const auto friends = evr_social::Friends();
+    const evr_social::Roster& r = *friends;
+    return index < r.Count() ? FriendStatusText(r.OnlineAt(index)) : "";
+}
 std::uint32_t S_FriendIsInvitable(void* self, std::uint32_t index) {
-    const evr_social::Roster& r = evr_social::Friends();
+    const auto friends = evr_social::Friends();
+    const evr_social::Roster& r = *friends;
     if (!r.OnlineAt(index) || index >= r.Count()) return 0;
     std::lock_guard<std::mutex> lock(g_mutex);
     return g_party.CanInvite(HostWantsJoinable(self)) ? 1U : 0U;
@@ -460,35 +549,49 @@ std::uint32_t S_FriendIsInvitable(void* self, std::uint32_t index) {
 // 0.10.4 invite fixes (party_invites.h): the game sees an invite only once its sender is named (3 s at most), and
 // its indexes count the shown invites. All under g_mutex.
 InviteGate g_inviteGate;
-std::uint64_t NowMs() {
-    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                          std::chrono::steady_clock::now().time_since_epoch())
-                                          .count());
+bool g_namesDown = false;  // the last names request failed: waiting for a sender's name would be for nothing
+bool Named(std::uint64_t id) { return g_namesDown || g_names.find(id) != g_names.end(); }
+
+// Friend requests (friend_requests.h) share the game's invite list: it holds the party invites or one friend request.
+FriendRequests g_friendRequests;
+evr_party::PopupPlace g_popupPlace;
+std::vector<FriendAnswer> g_friendAnswers;  // for the worker
+bool g_friendFetch = true;
+std::atomic<Ask> g_friendText{Ask::kNone};
+
+const FriendRequest* FriendAt(std::int32_t index) { return index == 0 ? g_friendRequests.Shown() : nullptr; }
+const Invite* ListedInvite(std::int32_t index, std::size_t* modelIndex = nullptr) {
+    return g_friendRequests.PartyListShown() ? g_inviteGate.Visible(g_party, index, &Named, NowMs(), modelIndex) : nullptr;
 }
-bool Named(std::uint64_t id) { return g_names.find(id) != g_names.end(); }
+/// The player's answer to a friend request at `index`; false: it is a party invite's.
+bool AnswerFriend(std::int32_t index, bool accept) {
+    if (FriendAt(index) == nullptr) return false;
+    const FriendAnswer answer = g_friendRequests.Answer(accept, NowMs());
+    g_friendAnswers.push_back(answer);
+    g_wakeSoon = true;
+    g_wake.notify_one();
+    Log("party %s request answered: %s", g_friendAnswers.back().kind == Ask::kParty ? "party" : "friend", accept ? "yes" : "no");
+    return true;
+}
 
 std::uint32_t S_InviteCount(void*) {
     std::lock_guard<std::mutex> lock(g_mutex);
-    return g_inviteGate.Count(g_party, &Named, NowMs());
+    if (g_friendRequests.Shown() != nullptr) return 1;
+    return g_friendRequests.PartyListShown() ? g_inviteGate.Count(g_party, &Named, NowMs()) : 0;
 }
 const char* S_InviteSender(void*, std::int32_t index) {
     std::lock_guard<std::mutex> lock(g_mutex);
-    const Invite* inv = g_inviteGate.Visible(g_party, index, &Named, NowMs());
+    if (const FriendRequest* asks = FriendAt(index)) return Intern(asks->name);
+    const Invite* inv = ListedInvite(index);
     return inv == nullptr ? "" : Intern(NameOf(inv->senderId));
 }
 std::uint64_t S_InviteSentTime(void*, std::int32_t index) {
     std::lock_guard<std::mutex> lock(g_mutex);
-    const Invite* inv = g_inviteGate.Visible(g_party, index, &Named, NowMs());
+    if (FriendAt(index) != nullptr) return static_cast<std::uint64_t>(std::time(nullptr));
+    const Invite* inv = ListedInvite(index);
     return inv == nullptr ? 0 : inv->sentTime;
 }
-void S_AcceptInvite(void*, std::int32_t index) {
-    std::uint64_t party = 0;
-    {
-        std::lock_guard<std::mutex> lock(g_mutex);
-        const Invite* inv = g_inviteGate.Visible(g_party, index, &Named, NowMs());
-        if (inv == nullptr || g_party.Busy()) return;
-        party = inv->partyId;  // accept takes the invite the popup showed
-    }
+void AcceptParty(std::uint64_t party) {
     if (!Gate(kCbInviteAccepted)) {
         Log("party accept invite: the game declined");
         return;
@@ -498,12 +601,24 @@ void S_AcceptInvite(void*, std::int32_t index) {
     const long at = InviteGate::IndexOfParty(g_party, party);  // the same invite, wherever it now is
     if (at >= 0) Queue(g_party.AcceptInvite(static_cast<std::size_t>(at)), "accept invite");
 }
+void S_AcceptInvite(void*, std::int32_t index) {
+    std::uint64_t party = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (AnswerFriend(index, true)) return;
+        const Invite* inv = ListedInvite(index);
+        if (inv == nullptr) return;
+        party = inv->partyId;  // accept takes the invite the popup showed
+    }
+    AcceptParty(party);
+}
 void S_DismissInvite(void*, std::int32_t index) {
     if (index < 0) return;
     std::lock_guard<std::mutex> lock(g_mutex);
+    if (AnswerFriend(index, false)) return;
     EnsureSelf();
     std::size_t at = 0;
-    if (g_inviteGate.Visible(g_party, index, &Named, NowMs(), &at) == nullptr) return;
+    if (ListedInvite(index, &at) == nullptr) return;
     Queue(g_party.DismissInvite(at), "dismiss invite");
 }
 void JoinParty(void*, std::uint64_t partyId) {
@@ -520,18 +635,71 @@ void JoinParty(void*, std::uint64_t partyId) {
     Queue(g_party.Join(partyId), "join");
 }
 
+// The leader waits while a member downloads assets (party_download.h). Under g_mutex.
+void FollowDownloads() {
+    const int percent = g_downloadWait.Percent(g_party.InParty() && g_party.IsHost(), NowMs());
+    const int before = evr_cdn::g_partyWait.exchange(percent);
+    if ((percent < 0) != (before < 0))
+        Log("party: %s", percent < 0 ? "every member has the assets: matches can be searched for again"
+                                     : "a member downloads assets: no match search until it is done");
+}
+
+// The game hears of a new member once their name and data are here (party_members.h JoinHold). Under g_mutex.
+void HoldJoins(std::vector<Event>* events) {
+    std::vector<Event> out;
+    for (const Event& e : *events) {
+        if (e.kind == EventKind::kMemberJoined) {
+            g_joins.Add(e.id, NowMs());
+            continue;
+        }
+        if (e.kind == EventKind::kMemberUpdated && g_joins.Holds(g_party.MemberIdAt(e.value))) continue;
+        if (e.kind == EventKind::kMemberLeft && g_joins.Drop(e.id)) {
+            evr_cdn::g_partySmaller.store(true);  // the terminals may name the party already
+            continue;
+        }
+        if (e.kind == EventKind::kLeft || e.kind == EventKind::kKicked) g_joins.Clear();
+        out.push_back(e);
+    }
+    const std::vector<Member> members = g_party.Members();
+    const auto index = [&members](std::uint64_t id) {
+        std::size_t i = 0;
+        while (i < members.size() && members[i].id != id) ++i;
+        return i;
+    };
+    const auto ready = [&](std::uint64_t id) {
+        const std::size_t i = index(id);
+        return i < members.size() && members[i].data != nullptr && Named(id);
+    };
+    for (const std::uint64_t id : g_joins.Due(NowMs(), ready))
+        if (const std::size_t i = index(id); i < members.size()) out.push_back({EventKind::kMemberJoined, static_cast<std::uint32_t>(i), id});
+    events->swap(out);
+}
+
 void S_Update(void* self, const void*) {
     std::vector<Event> events;
     std::vector<std::pair<std::uint64_t, std::string>> leftNames;
+    std::uint64_t asked = 0;  // the party of an invite we asked for
+    std::vector<Account> profiles;
+    bool reasons = false;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         EnsureSelf();
+        Queue(g_party.Tick(NowMs()), "accept invite (it waited)");
         const std::vector<Member> members = g_party.Members();
         SyncObject(self, members);
         LoadReceived(self, members);
+        g_profiles.Keep([&members](std::uint64_t id) {
+            for (const Member& m : members)
+                if (m.id == id) return true;
+            return false;
+        });
+        profiles = g_profiles.Take();
+        reasons = g_profiles.ReasonsDue(NowMs());
+        g_ownPlace.Tick(g_ops.gameState ? g_ops.gameState() : PopupPlace::kUnknown, g_ops.matchType ? g_ops.matchType() : 0);
         ShareLocal(self);
         if (g_party.InParty() && g_party.IsHost() && !g_party.Busy())
             Queue(g_party.SetLocked(!HostWantsJoinable(self)), "host joinable");
+        Queue(g_party.ReadyAccountInvites(), "invite by account number");
         const std::vector<std::string> invites = g_party.ReadyInvites();
         if (!invites.empty()) {
             g_inviteQueue.insert(g_inviteQueue.end(), invites.begin(), invites.end());
@@ -539,9 +707,26 @@ void S_Update(void* self, const void*) {
             g_wake.notify_one();
         }
         events = g_party.DrainEvents();
+        if (!events.empty()) {
+            g_wakeSoon = true;  // new members or senders to name
+            g_wake.notify_one();
+        }
+        HoldJoins(&events);
         // 0.10.4: an invite's popup is raised once, when the game first gets to see it (value 1); the model's own
         // invite event (value 0) is held, as on PC.
-        for (int due = g_inviteGate.DuePopups(g_party, &Named, NowMs()); due > 0; --due)
+        for (std::size_t i = 0; asked == 0 && g_party.InviteAt(i) != nullptr; ++i)
+            if (g_awaited.Takes(g_party.InviteAt(i)->senderId, NowMs())) asked = g_party.InviteAt(i)->partyId;
+        if (asked != 0) g_inviteGate.Popped(asked);  // no popup: we asked for it
+        FollowDownloads();
+        const bool popups = g_popupPlace.Tick(g_ops.gameState ? g_ops.gameState() : evr_party::PopupPlace::kUnknown, NowMs());
+        if (g_popupPlace.Left()) {
+            g_friendRequests.PopupLost(NowMs());
+            g_inviteGate.PopupsLost();
+        }
+        const bool askFriend = popups && g_friendRequests.Tick(g_inviteGate.Count(g_party, &Named, NowMs()) != 0, NowMs());
+        g_friendText.store(g_friendRequests.TextFor(), std::memory_order_release);
+        int due = !popups ? 0 : g_friendRequests.PartyListShown() ? g_inviteGate.DuePopups(g_party, &Named, NowMs()) : askFriend ? 1 : 0;
+        for (; due > 0; --due)
             events.push_back(Event{EventKind::kInviteReceived, 1, 0});
         for (const Event& e : events)
             if (e.kind == EventKind::kMemberLeft) leftNames.emplace_back(e.id, NameOf(e.id));
@@ -550,11 +735,25 @@ void S_Update(void* self, const void*) {
             g_wake.notify_one();
         }
     }
+    if (asked != 0) {
+        Log("party: the friend said yes: joining their party");
+        AcceptParty(asked);
+    }
+    for (const Account& a : profiles) {  // stats page, "needs Combat": the game looks both up by account
+        const bool sent = g_ops.requestProfile != nullptr && g_ops.requestProfile(a.platform != 0 ? a.platform : g_loginPlatform, a.number);
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (sent) g_profiles.Asked(NowMs());
+        else if (g_ops.requestProfile != nullptr) g_profiles.Again(a);
+        if (sent) Log("party: a member's profile asked for");
+    }
+    if (reasons) evr_cdn::g_partySmaller.store(true);
     std::size_t left = 0;
     for (const Event& e : events) {
         if (e.kind != EventKind::kInviteReceived || e.value != 0)
             Log("party %s%s (value %u)", EventName(e.kind), e.kind == EventKind::kInviteReceived ? ", popup shown" : "",
                 e.value);
+        if (e.kind == EventKind::kLeft || e.kind == EventKind::kKicked || e.kind == EventKind::kMemberLeft)
+            evr_cdn::g_partySmaller.store(true);
         switch (e.kind) {
             case EventKind::kCreated: Call(kCbCreated); break;
             case EventKind::kCreateFailed: break;
@@ -568,12 +767,14 @@ void S_Update(void* self, const void*) {
             case EventKind::kMemberUpdated: CallU32(kCbMemberUpdated, e.value); break;
             case EventKind::kMemberLeft: {
                 const char* name;
+                std::uint64_t gameId;
                 {
                     std::lock_guard<std::mutex> lock(g_mutex);
+                    gameId = GameId(e.id);
                     name = Intern(left < leftNames.size() ? leftNames[left].second : "PLAYER");
                 }
                 ++left;
-                CallIdName(kCbMemberLeft, e.id, name);
+                CallIdName(kCbMemberLeft, gameId, name);
                 break;
             }
             case EventKind::kInviteReceived:
@@ -581,6 +782,21 @@ void S_Update(void* self, const void*) {
                 break;
         }
     }
+}
+
+/// The tablet's add friend button.
+void AskFriend(std::uint64_t account) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    EnsureSelf();
+    if (account == 0 || g_party.Self() == 0 || account == g_party.Self() || account == g_loginNumber) {
+        Log("party friend request not sent: %s", account == 0 ? "the tablet names no player" : g_party.Self() == 0 ? "our own id is not known yet" : "that is us");
+        return;
+    }
+    if (!g_friendRequests.MayAsk(account, NowMs())) {
+        Log("party friend request not sent: asked a moment ago, or too many at once");
+        return;
+    }
+    Queue({Standard(sym::kFriendInvite, g_party.SelfUuid(), account)}, "friend request");
 }
 
 template <std::size_t N>
@@ -602,6 +818,7 @@ void* V(F f) {
 
 void Build(const GameOps& ops) {
     g_ops = ops;
+    g_partyMaker = &kPartyMaker;
     void* slots[kQuestSlots] = {
         V(&S_NopU32U32),           // 0 SwapMembers
         V(&S_NopU32),              // 1 RemoveRemoteMember
@@ -656,7 +873,7 @@ void Build(const GameOps& ops) {
         V(&S_FriendId),            // 50 FriendId(index) -> x0
         V(&S_FriendName),          // 51 FriendName
         V(&S_FriendStatus),        // 52 FriendStatus: 2 online, 0 offline
-        V(&S_EmptyU32),            // 53 FriendStatusString
+        V(&S_FriendStatusText),    // 53 FriendStatusString
         V(&S_FriendIsInvitable),   // 54 FriendIsInvitable
         V(&S_ZeroU32),             // 55 FriendIsJoinable
         V(&S_ZeroU32),             // 56 FriendPartyId
@@ -690,14 +907,46 @@ void Build(const GameOps& ops) {
     g_party = Party();
     g_outbox.clear();
     g_names.clear();
+    g_namesDown = false;
     g_inviteQueue.clear();
+    g_friendRequests = FriendRequests();
+    g_popupPlace = evr_party::PopupPlace();
+    g_friendAnswers.clear();
+    g_friendFetch = true;
+    g_friendText = Ask::kNone;
     g_broadcaster = nullptr;
     g_loginPeer = 0;
     g_haveLogin = false;
+    g_loginNumber = 0;
+    g_loginPlatform = 0;
+    g_sharedPlace = 0;
+    g_book = {};
+    g_ownPlace = {};
+    g_joins = {};
+    g_profiles = {};
     g_memberWritten = false;
     ResetFields(g_object);
     Put32(g_object, kJoinPolicy, 3);
     SyncObject(g_object, g_party.Members());
+}
+
+int MemberByAccount(std::uint64_t account) {
+    if (account == 0) return -1;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    for (std::size_t i = 1; i < kMaxMembers; ++i)
+        if (g_slotAccount[i] == account && g_slotMember[i] != 0 && g_slotMember[i] == g_party.MemberIdAt(i))
+            return static_cast<int>(i);
+    return -1;
+}
+
+std::uint64_t MemberPlatform(std::uint32_t index) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return index == 0 ? 0 : g_book.Find(g_party.MemberIdAt(index)).platform;
+}
+const char* MemberPlace(std::uint32_t index) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (index == 0) return PlaceText(g_ownPlace.Get());
+    return index < kMaxMembers && g_slotMember[index] != 0 && g_slotMember[index] == g_party.MemberIdAt(index) ? PlaceText(g_slotPlace[index]) : nullptr;
 }
 
 void* Object() { return g_object; }
@@ -736,6 +985,15 @@ bool Dispatch(void* self, std::uint64_t symbol, std::uint64_t peer, const void* 
         g_broadcaster = self;
         g_loginPeer = peer;
         g_haveLogin = true;
+        // SNSLogInSuccess: session GUID (16 bytes), platform (8), account number (8)
+        g_loginNumber = 0;
+        g_loginPlatform = 0;
+        if (data != nullptr && size >= 32) {
+            std::memcpy(&g_loginNumber, static_cast<const std::uint8_t*>(data) + 24, 8);
+            std::memcpy(&g_loginPlatform, static_cast<const std::uint8_t*>(data) + 16, 8);
+            g_loginPlatform = PlatformOf(g_loginPlatform);
+        }
+        Log("party: login connection known, account number %s", g_loginNumber != 0 ? "read" : "NOT in the message");
         EnsureSelf();
         return false;
     }
@@ -744,7 +1002,30 @@ bool Dispatch(void* self, std::uint64_t symbol, std::uint64_t peer, const void* 
         if (!g_party.Feed(symbol, static_cast<const std::uint8_t*>(data), static_cast<std::size_t>(size),
                           static_cast<std::uint64_t>(std::time(nullptr))))
             Log("party reply 0x%016llx unreadable (%llu bytes)", static_cast<ull>(symbol), static_cast<ull>(size));
+        else if (symbol == sym::kInviteNotify)
+            Log("party invite arrived; own id %s", g_party.Self() != 0 ? "known" : "not known");
         return true;
+    }
+    if (symbol == sym::kPartyRequestNotify) {  // Atlas's own message for us; the game has no listener for it
+        Log("party: a friend asks to join our party");
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_friendFetch = g_wakeSoon = true;
+        g_wake.notify_one();
+        return true;
+    }
+    const FriendNews news = FriendNewsOf(symbol);
+    if (news != FriendNews::kNone) {
+        Log("party friend request: %s", news == FriendNews::kSent         ? "sent"
+                                        : news == FriendNews::kReceived   ? "one arrived"
+                                        : news == FriendNews::kNowFriends ? "now friends"
+                                                                          : FriendRefusal(data, static_cast<std::size_t>(size)));
+        if (news == FriendNews::kNowFriends) evr_social::RefreshSoon();
+        if (news == FriendNews::kReceived || news == FriendNews::kNowFriends) {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            if (news == FriendNews::kReceived) g_friendRequests.AskedAgain(NowMs());
+            g_friendFetch = g_wakeSoon = true;
+            g_wake.notify_one();
+        }
     }
     return false;
 }
@@ -776,6 +1057,8 @@ Work WaitForWork(int timeoutMs) {
     g_wake.wait_for(lock, std::chrono::milliseconds(timeoutMs), [] { return g_wakeSoon; });
     g_wakeSoon = false;
     w.invites.swap(g_inviteQueue);
+    w.friendAnswers.swap(g_friendAnswers);
+    w.fetchFriends = std::exchange(g_friendFetch, false);
     std::vector<std::uint64_t> ids = g_party.NamedIds();
     if (g_party.Self() != 0) ids.push_back(g_party.Self());
     for (const std::uint64_t id : ids)
@@ -783,7 +1066,32 @@ Work WaitForWork(int timeoutMs) {
     return w;
 }
 
+void AddFriend(std::uint64_t account) { AskFriend(account); }
+Ask FriendTextWanted() { return g_friendText.load(std::memory_order_acquire); }
+void InviteUser(const std::string& userId) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    EnsureSelf();
+    Queue(g_party.QueueInvite(userId), "invite who asked (creates the party)");
+}
+void FriendsFetched(const std::vector<FriendRequest>& waiting, Ask kind) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_friendRequests.Fetched(waiting, kind);
+}
+void FriendAnswerLost(const std::string& key) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_friendRequests.AnswerLost(key);
+}
+
+void NamesFailed() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_namesDown = true;
+}
+
 void ApplyNames(const std::string& body) {
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_namesDown = false;
+    }
     const nlohmann::json j = nlohmann::json::parse(body, nullptr, false);
     if (!j.is_object() || !j.contains("names") || !j["names"].is_object()) return;
     std::lock_guard<std::mutex> lock(g_mutex);

@@ -13,6 +13,7 @@
 #include "evr/symbol.h"
 #include "features/createjoin/createjoin_pins.h"
 #include "log/log.h"
+#include "game/switches.h"
 #include "menu/menu_page.h"
 #include "menu/menu_slots.h"
 
@@ -100,14 +101,15 @@ int Install(const std::string& root) {
     Log("createjoin: off by file (evr-off-createjoin)");
     return 0;
   }
-  const bool stageB = access((root + "/evr-on-createjoin").c_str(), F_OK) == 0;
+  const evr::quest::switches::Decision sw = evr::quest::switches::Decide(root, "createjoin");  // default B (game/switches.h)
+  const bool stageB = sw.stageB;
   g_stage.store(stageB ? 2 : 1);
   if (!evr::RegisterResourceTransform(kPageType, kQuestLevel, &AddCards, nullptr, "create/join cards"))
     Log("createjoin: cards: transform not registered");
   if (!evr::RegisterResourceTransform(kTransformType, kQuestLevel, &SwapPlayJoin, nullptr, "create/join card places"))
     Log("createjoin: card places: transform not registered");
   Log("createjoin: ready, stage %s; transforms for mnu_master_lowspec 0x%016llx (served only at resources level 2)",
-      stageB ? "B ON (evr-on-createjoin)" : "A (dry run; evr-on-createjoin absent)", (ull)kQuestLevel);
+      evr::quest::switches::StageText("createjoin", sw).c_str(), (ull)kQuestLevel);
   return stageB ? 2 : 1;
 }
 

@@ -1,4 +1,6 @@
 // social_pc.cpp: Atlas access for the runtime on PC (social.h).
+#include "social/login_key.h"
+#include "social/presence.h"
 #include "social/social.h"
 
 #include <windows.h>
@@ -20,6 +22,7 @@
 
 #include "evr/core.h"
 #include "evr/symbol.h"
+#include "social/roster_cell.h"
 
 namespace evr_social {
 namespace {
@@ -34,7 +37,6 @@ constexpr std::uint64_t kTokenMarginS = 120;  // refresh this long before the ac
 // ---- the game's own config ----
 
 struct Config {
-  bool read = false;
   std::string base;       // apiservice_host without the trailing '/'
   std::string discordId;  // from loginservice_host
   std::string password;   // from loginservice_host; never logged
@@ -71,7 +73,6 @@ std::string QueryValue(const std::string& url, const std::string& key) {
 
 Config ReadConfig() {
   Config c;
-  c.read = true;
   const std::string path = evr::GameDir() + "\\..\\..\\_local\\config.json";
   std::string text;
   if (FILE* f = std::fopen(path.c_str(), "rb")) {
@@ -99,10 +100,13 @@ Config ReadConfig() {
 
 struct TokenState {
   std::mutex mutex;
-  Config config;
   std::string access;
   std::uint64_t expiresAtMs = 0;
-  std::uint64_t retryAtMs = 0;
+  std::uint64_t retryAtMs = 0;     // the config's login
+  std::uint64_t keyRetryAtMs = 0;  // the login key
+  bool keyPending = false;         // Atlas knows no login with our key yet
+  std::string refusedNevr;  // nEVR's token this Atlas did not take: our own sign-in is used until nEVR has another
+  std::string why;          // why there is no token (social.h, RpcReply::error)
 };
 
 TokenState& T() {
@@ -110,11 +114,12 @@ TokenState& T() {
   return t;
 }
 
-const Config& Cfg() {
-  TokenState& t = T();
-  if (!t.config.read) t.config = ReadConfig();
-  return t.config;
+const Config& Cfg() {  // read once; no lock, for the game's threads
+  static const Config* c = new Config(ReadConfig());
+  return *c;
 }
+
+std::atomic<std::uint64_t> g_account{0};  // the player's Discord id as the login key's reply has it
 
 // ---- roster ----
 
@@ -122,8 +127,7 @@ struct RosterState {
   std::mutex mutex;
   std::condition_variable wake;
   bool wakeSoon = false;
-  std::shared_ptr<Roster> fetched;      // newest from the worker, not adopted yet
-  std::vector<std::uint64_t> removals;  // applied at Adopt
+  RosterCell roster;  // has its own lock
   std::atomic<bool> started{false};
 };
 
@@ -132,22 +136,26 @@ RosterState& R() {
   return r;
 }
 
-Roster& Current() {  // game-loop thread only
-  static Roster roster;
-  return roster;
-}
+bool RefuseNevrToken(const std::string& token);
 
-std::string Lower(std::string s) {
-  for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  return s;
+// The game has no login with our key yet: the friends come seconds after the player has entered their code.
+bool WaitingForLogin() {
+  std::lock_guard<std::mutex> lock(T().mutex);
+  return T().access.empty() && (T().keyPending || T().why == "not_logged_in");
 }
 
 bool FetchRoster(Roster* out) {
   const std::string base = ServiceBase();
-  const std::string token = Token();
+  std::string token = Token();
   if (base.empty() || token.empty()) return false;
   // state 0: mutual friends.
-  const evr::HttpReply reply = evr::Http("GET", base + "/v2/friend?limit=100&state=0", token, "");
+  const std::string url = base + "/v2/friend?limit=100&state=0";
+  evr::HttpReply reply = evr::Http("GET", url, token, "");
+  if (reply.ok && reply.status == 401 && RefuseNevrToken(token)) {
+    token = Token();
+    if (token.empty()) return false;
+    reply = evr::Http("GET", url, token, "");
+  }
   if (!reply.ok || reply.status != 200) {
     Log(LogLevel::Warning, "[EVR.SOCIAL] friend list request failed status=%ld", reply.status);
     return false;
@@ -171,10 +179,8 @@ bool FetchRoster(Roster* out) {
     Log(LogLevel::Warning, "[EVR.SOCIAL] friend list unreadable bytes=%zu", reply.body.size());
     return false;
   }
-  std::stable_sort(out->friends_.begin(), out->friends_.end(), [](const Friend& a, const Friend& b) {
-    if (a.online != b.online) return a.online;
-    return Lower(a.name) < Lower(b.name);
-  });
+  SortFriends(&out->friends_);
+  FetchPresence(out);
   return true;
 }
 
@@ -188,11 +194,11 @@ void Worker() {
         Log(LogLevel::Info, "[EVR.SOCIAL] friends=%zu online=%u", roster->friends_.size(), roster->Online());
         lastCount = roster->friends_.size();
       }
-      std::lock_guard<std::mutex> lock(r.mutex);
-      r.fetched = std::move(roster);
+      r.roster.Fetched(std::move(roster));
     }
     std::unique_lock<std::mutex> lock(r.mutex);
-    r.wake.wait_for(lock, std::chrono::milliseconds(kRosterEveryMs), [&] { return r.wakeSoon; });
+    r.wake.wait_for(lock, std::chrono::milliseconds(WaitingForLogin() ? login_key::kPendingRetryMs + 500 : kRosterEveryMs),
+                    [&] { return r.wakeSoon; });
     r.wakeSoon = false;
   }
 }
@@ -224,6 +230,16 @@ std::uint64_t NevrDiscordId() {
   return fn ? fn() : 0;
 }
 
+// nEVR's sign-in is for its own service; another Atlas refuses it. True when `token` was nEVR's: ask Token() again.
+bool RefuseNevrToken(const std::string& token) {
+  if (!Nevr() || NevrToken() != token) return false;
+  TokenState& t = T();
+  std::lock_guard<std::mutex> lock(t.mutex);
+  t.refusedNevr = token;
+  Log(LogLevel::Warning, "[EVR.SOCIAL] this server does not take nEVR's sign-in: trying our own");
+  return true;
+}
+
 }  // namespace
 
 std::uint32_t Roster::Online() const {
@@ -247,30 +263,12 @@ void Start() {
   std::thread(Worker).detach();
 }
 
-void Adopt() {
-  RosterState& r = R();
-  std::shared_ptr<Roster> next;
-  std::vector<std::uint64_t> removals;
-  {
-    std::lock_guard<std::mutex> lock(r.mutex);
-    next = std::move(r.fetched);
-    removals.swap(r.removals);
-  }
-  Roster& cur = Current();
-  if (next) cur.friends_ = std::move(next->friends_);
-  for (const std::uint64_t id : removals) {
-    cur.friends_.erase(std::remove_if(cur.friends_.begin(), cur.friends_.end(), [id](const Friend& f) { return f.id == id; }),
-                       cur.friends_.end());
-  }
-}
+void Adopt() { R().roster.Adopt(); }
 
-const Roster& Friends() { return Current(); }
+std::shared_ptr<const Roster> Friends() { return R().roster.Get(); }
 
 void Remove(std::uint64_t id) {
-  {
-    std::lock_guard<std::mutex> lock(R().mutex);
-    R().removals.push_back(id);
-  }
+  R().roster.Remove(id);
   RefreshSoon();
 }
 
@@ -282,18 +280,46 @@ void RefreshSoon() {
   R().wake.notify_all();
 }
 
-std::string ServiceBase() {
-  std::lock_guard<std::mutex> lock(T().mutex);
-  return Cfg().base;
-}
+std::string ServiceBase() { return Cfg().base; }
 
-std::uint64_t AccountId() {
+std::uint64_t AccountId() {  // the game's threads ask: it never waits for a request
   if (const std::uint64_t id = NevrDiscordId()) return id;
-  std::lock_guard<std::mutex> lock(T().mutex);
   const std::string& id = Cfg().discordId;
-  if (id.empty() || id.size() > 20 || id.find_first_not_of("0123456789") != std::string::npos) return 0;
+  if (id.empty() || id.size() > 20 || id.find_first_not_of("0123456789") != std::string::npos) return g_account.load();
   return std::strtoull(id.c_str(), nullptr, 10);
 }
+
+namespace {
+
+// POST /evr/runtime/token; takes the token into t on 200. t.mutex is held.
+evr::HttpReply Ask(TokenState& t, const nlohmann::json& body, const char* by) {
+  const evr::HttpReply reply = evr::Http("POST", Cfg().base + "/evr/runtime/token", "", body.dump(), 64 * 1024);
+  t.access.clear();
+  if (!reply.ok || reply.status != 200) return reply;
+  const nlohmann::json j = nlohmann::json::parse(reply.body, nullptr, false);
+  const auto text = [&](const char* key) {
+    const auto it = j.is_object() ? j.find(key) : j.end();
+    return j.is_object() && it != j.end() && it->is_string() ? it->get<std::string>() : std::string();
+  };
+  t.access = text("access_token");
+  long long expires = 3600;
+  if (j.is_object() && j.contains("expires_in") && j["expires_in"].is_number_integer()) expires = j["expires_in"].get<long long>();
+  const std::uint64_t seconds = static_cast<std::uint64_t>(std::max<long long>(expires - kTokenMarginS, 60));
+  t.expiresAtMs = GetTickCount64() + seconds * 1000;
+  if (t.access.empty()) return reply;
+  if (const std::string id = text("discord_id"); !id.empty() && id.size() <= 20 && id.find_first_not_of("0123456789") == std::string::npos)
+    g_account = std::strtoull(id.c_str(), nullptr, 10);
+  t.why.clear();
+  Log(LogLevel::Info, "[EVR.SOCIAL] token issued by %s, valid for %llus", by, static_cast<unsigned long long>(seconds));
+  return reply;
+}
+
+void Why(TokenState& t, const char* why, long status) {
+  if (t.why != why) Log(LogLevel::Info, "[EVR.SOCIAL] no token: %s status=%ld", why, status);
+  t.why = why;
+}
+
+}  // namespace
 
 std::string Token() {
   TokenState& t = T();
@@ -302,44 +328,41 @@ std::string Token() {
   const std::uint64_t now = GetTickCount64();
   if (Nevr()) {
     std::string token = NevrToken();
-    static bool logged = false;
-    if (!logged || token.empty() != t.access.empty()) {
+    static int logged = -1;
+    if (logged != (token.empty() ? 0 : 1)) {
+      logged = token.empty() ? 0 : 1;
       Log(LogLevel::Info, "[EVR.SOCIAL] %s", token.empty() ? "nEVR loaded, not signed in yet" : "using nEVR's sign-in token");
-      logged = true;
     }
-    t.access = token;
-    return token;
+    if (!token.empty() && token != t.refusedNevr) return token;
   }
   if (!t.access.empty() && now < t.expiresAtMs) return t.access;
-  if (now < t.retryAtMs) return "";
-  if (c.base.empty() || c.discordId.empty() || c.password.empty()) {
-    t.retryAtMs = now + kTokenRetryMs;
-    Log(LogLevel::Info, "[EVR.SOCIAL] no token: the game config has no %s", c.base.empty() ? "apiservice_host" : "login credentials");
+  if (c.base.empty()) {
+    Why(t, "no_address", 0);
     return "";
   }
-  const nlohmann::json body{{"discord_id", c.discordId}, {"password", c.password}};
-  const evr::HttpReply reply = evr::Http("POST", c.base + "/evr/runtime/token", "", body.dump(), 64 * 1024);
-  if (!reply.ok || reply.status != 200) {
+  // The config's own login first: it works before the game has logged in, and with an Atlas that does not know login keys.
+  const bool password = !c.discordId.empty() && !c.password.empty();
+  if (password && now >= t.retryAtMs) {
+    const evr::HttpReply r = Ask(t, {{"discord_id", c.discordId}, {"password", c.password}}, "the config's login");
+    if (!t.access.empty()) return t.access;
     t.retryAtMs = now + kTokenRetryMs;
-    Log(LogLevel::Warning, "[EVR.SOCIAL] token request failed status=%ld (Atlas needs /evr/runtime/token)", reply.status);
+    Why(t, !r.ok ? "unreachable" : r.status == 401 ? "login_refused" : r.status == 404 ? "server_old" : "no_token", r.status);
+  }
+  if (!login_key::Declared()) {
+    if (!password) Why(t, "not_logged_in", 0);
     return "";
   }
-  try {
-    const nlohmann::json j = nlohmann::json::parse(reply.body);
-    t.access = j.value("access_token", "");
-    const long long expires = j.value("expires_in", 3600LL);
-    t.expiresAtMs = now + static_cast<std::uint64_t>(std::max<long long>(expires - kTokenMarginS, 60)) * 1000;
-  } catch (const nlohmann::json::exception&) {
-    t.access.clear();
-  }
-  if (t.access.empty()) {
-    t.retryAtMs = now + kTokenRetryMs;
-    Log(LogLevel::Warning, "[EVR.SOCIAL] token reply unreadable");
-    return "";
-  }
-  Log(LogLevel::Info, "[EVR.SOCIAL] token issued, valid for %llus",
-      static_cast<unsigned long long>((t.expiresAtMs - now) / 1000));
-  return t.access;
+  if (now < t.keyRetryAtMs) return "";
+  const evr::HttpReply r = Ask(t, {{"login_key", login_key::Secret()}}, "the game's login");
+  if (!t.access.empty()) return t.access;
+  const login_key::Refusal refusal = login_key::WhyRefused(r.ok, r.status, r.body);
+  t.keyRetryAtMs = now + (refusal == login_key::Refusal::kPending     ? login_key::kPendingRetryMs
+                          : refusal == login_key::Refusal::kOldServer ? login_key::kOldServerRetryMs
+                                                                      : kTokenRetryMs);
+  t.keyPending = refusal == login_key::Refusal::kPending;
+  if (!password)
+    Why(t, t.keyPending ? "not_logged_in" : refusal == login_key::Refusal::kOldServer ? "server_old" : "unreachable", r.status);
+  return "";
 }
 
 RpcReply InviteToParty(const std::string& userId) {
@@ -358,9 +381,9 @@ RpcReply InviteToParty(const std::string& userId) {
 
 const char* PartyInviteLabel(const RpcReply& r) {
   if (r.ok) return "INVITED";
-  if (r.error == "not_in_game") return "JOIN A GAME FIRST";
-  if (r.error == "not_in_party") return "MAKE A PARTY FIRST";
-  if (r.error == "target_offline") return "FRIEND IS OFFLINE";
+  if (r.error == "not_in_game") return "NOT IN GAME";
+  if (r.error == "not_in_party") return "NO PARTY";
+  if (r.error == "target_offline") return "OFFLINE";
   if (r.status == 404) return "INVITES SOON";
   return "TRY AGAIN";
 }
@@ -370,7 +393,8 @@ RpcReply CallRpc(const std::string& id, const std::string& json) {
   const std::string base = ServiceBase();
   const std::string token = Token();
   if (base.empty() || token.empty()) {
-    r.error = "no_token";
+    std::lock_guard<std::mutex> lock(T().mutex);
+    r.error = T().why.empty() ? "no_token" : T().why;
     return r;
   }
   const evr::HttpReply reply = evr::Http("POST", base + "/v2/rpc/" + id + "?unwrap", token, json);

@@ -14,6 +14,8 @@
 
 #include "features/resources/resources_pins.h"
 #include "log/log.h"
+#include "game/libr15_builds.h"
+#include "game/switches.h"
 
 namespace evr::quest::resources {
 namespace {
@@ -138,9 +140,13 @@ int Install(void* libr15, uint64_t bias, const std::string& root, const std::str
         log::Log("res: off by file (evr-off-resources)");
         return -1;
     }
+    // Serve (level 2) by default since 2026-12-21 (game/switches.h); evr-observe-resources asks for level 1 instead
+    // of the default; evr-on-resources is still accepted and wins over it.
+    const evr::quest::switches::Decision sw = evr::quest::switches::Decide(root, "resources");
     Level level = Level::kCheck;
-    if (FileExists(root + "/evr-on-resources")) level = Level::kServe;
+    if (sw.why == evr::quest::switches::Why::kOnFile) level = Level::kServe;
     else if (FileExists(root + "/evr-observe-resources")) level = Level::kObserve;
+    else if (sw.stageB) level = Level::kServe;
 
     void* cb = libr15 ? Resolve(libr15, bias, kCallback) : nullptr;
     void* mc = libr15 ? Resolve(libr15, bias, kMemoryContext) : nullptr;
@@ -151,7 +157,8 @@ int Install(void* libr15, uint64_t bias, const std::string& root, const std::str
     Target t;
     t.libr15_bias = bias;
     t.libr15_md5 = libr15_md5;
-    t.want_md5 = evr::quest::game::kLibr15Md5;
+    const evr::quest::game::Libr15Build* const known = evr::quest::game::FindLibr15(libr15_md5);
+    t.want_md5 = known ? known->md5 : nullptr;  // null: refused
     t.stub = reinterpret_cast<const uint32_t*>(bias + kStubVaddr);
     for (int i = 0; i < 4; ++i) t.stub_want[i] = kStubWords[i];
     t.callback = static_cast<const uint32_t*>(cb);
@@ -161,10 +168,10 @@ int Install(void* libr15, uint64_t bias, const std::string& root, const std::str
     t.patch_path = kPatchPath;
     t.patch_soname = kPatchSoname;
     t.patch_symbol = kPatchSymbol;
-    log::Log("res: level %d requested (%s)", static_cast<int>(level),
-             level == Level::kServe     ? "evr-on-resources"
-             : level == Level::kObserve ? "evr-observe-resources"
-                                        : "default: checks only");
+    // The reason follows game/switches.h's Decide (an off or look file is named, never called "default").
+    const std::string levelWhy = level == Level::kObserve ? std::string("evr-observe-resources")
+                                                     : evr::quest::switches::StageText("resources", sw);
+    log::Log("res: level %d requested (%s)", static_cast<int>(level), levelWhy.c_str());
     // One mechanism on the callback (lane B7): the slot chain. Its switch keeps the inline hooks' name.
     if (level != Level::kCheck && FileExists(root + "/evr-nohook-AsyncResourceIOCallback")) {
         log::Log("res: evr-nohook-AsyncResourceIOCallback present: the slot is not chained (checks only)");

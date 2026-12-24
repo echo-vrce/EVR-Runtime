@@ -22,6 +22,9 @@ inline constexpr Rewrite kRewrites[] = {
     // label skips the text setter, so it is also rewritten where it sits in the script libraries.
     {"Arena Ties", "Early Quits", "Early Quit"},
     {"ARENA TIES", "EARLY QUITS", "EARLY QUIT"},
+    // The party tab outside a party. Stock always had one, made at login, so its script takes "no party" for one on its
+    // way; ours starts with an invite and nothing is being made.
+    {"Party creation in progress.", "You are not in a party."},
 };
 
 /// Our text for a stock one, or nullptr to keep it.

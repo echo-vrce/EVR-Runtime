@@ -1,7 +1,8 @@
 // cdn/cdn_store_pc.cpp: see cdn_store.h.
 //
 // config.json (dev): "cdn": false turns it off; "cdn_channel" picks "stable" or "beta" whatever the loader says;
-// "cdn_manifest" and "cdn_url" point it at another manifest and file server (a local test).
+// "cdn_manifest" and "cdn_url" point it at another manifest and file server (a local test); "cdn_kbps" sets another
+// speed cap in KB/s (a slow download to watch the lobby terminals, cdn_progress.h).
 #include "cdn/cdn_store.h"
 
 #include <windows.h>
@@ -13,13 +14,16 @@
 #include <cstdio>
 #include <exception>
 #include <map>
+#include <mutex>
 #include <set>
 #include <thread>
 
 #include <nlohmann/json.hpp>
 
+#include "cdn/cdn_fetch.h"
 #include "cdn/cdn_manifest.h"
 #include "cdn/cdn_pack.h"
+#include "cdn/cdn_progress.h"
 #include "cdn/zip_read.h"
 #include "evr/core.h"
 #include "login/login.h"
@@ -32,6 +36,9 @@ using evr::LogLevel;
 
 constexpr DWORD kRetryMs = 60 * 1000;
 constexpr DWORD kChannelWaitMs = 3 * 60 * 1000;
+constexpr int kServerTries = 4;  // a server waits for its downloads, but not for a CDN that is down
+constexpr DWORD kServerRetryMs = 5 * 1000;
+constexpr const wchar_t* kRestarted = L"EVR_CDN_RESTARTED";  // set for the start after a server's downloads
 constexpr std::uint64_t kBytesPerSecond = 6ull << 20;  // a download must not starve the match being played
 constexpr std::uint64_t kSpare = 512ull << 20;         // disk space left alone
 
@@ -140,6 +147,7 @@ struct State {
   std::map<std::string, std::string> stamps;      // store\<sha256> -> its stamp when it was checked
   std::map<std::string, InstalledMap> maps;       // map name -> the file we installed
   std::map<std::string, std::string> packs;       // CDN path -> sha256 of the pack in use
+  FetchMemory memory;                             // what the servers had (cdn_fetch.h)
 };
 
 std::string StatePath() { return Dir() + "\\cdn.json"; }
@@ -159,6 +167,7 @@ State LoadState() {
   s.wanted = Strings(j, "wanted");
   s.stamps = Strings(j, "stamps");
   s.packs = Strings(j, "packs");
+  s.memory = ReadFetchMemory(j);
   if (j.contains("maps") && j["maps"].is_object())
     for (const auto& [name, m] : j["maps"].items())
       if (m.is_object()) s.maps[name] = {Text(m, "path"), Text(m, "sha256"), Text(m, "stamp")};
@@ -166,14 +175,16 @@ State LoadState() {
 }
 
 void SaveState(const State& s) {
-  nlohmann::json j{{"wanted", s.wanted}, {"stamps", s.stamps}, {"packs", s.packs}, {"maps", nlohmann::json::object()}};
+  nlohmann::json j{{"wanted", s.wanted}, {"stamps", s.stamps}, {"packs", s.packs}, {"maps", nlohmann::json::object()},
+                   {"seen", SeenJson(s.memory)}, {"parts", PartsJson(s.memory)}};
   for (const auto& [name, m] : s.maps) j["maps"][name] = {{"path", m.path}, {"sha256", m.sha256}, {"stamp", m.stamp}};
   if (!WriteText(StatePath(), j.dump(1))) Log(LogLevel::Warning, "[EVR.CDN] cdn.json not written");
 }
 
 struct Settings {
   bool on = true;
-  std::string channel, manifest = kManifestUrl, url = kCdnUrl;
+  std::string channel, manifest = kManifestUrl, url = kCdnUrl, backup = kBackupCdnUrl;
+  std::uint64_t bytesPerSecond = kBytesPerSecond;
 };
 
 Settings ReadSettings() {
@@ -183,27 +194,87 @@ Settings ReadSettings() {
   if (j.contains("cdn") && j["cdn"].is_boolean()) s.on = j["cdn"].get<bool>();
   s.channel = Text(j, "cdn_channel");
   if (const std::string m = Text(j, "cdn_manifest"); !m.empty()) s.manifest = m;
-  if (const std::string u = Text(j, "cdn_url"); !u.empty()) s.url = u.back() == '/' ? u : u + "/";
+  if (const std::string u = Text(j, "cdn_url"); !u.empty()) s.url = u.back() == '/' ? u : u + "/", s.backup.clear();
+  if (j.contains("cdn_kbps") && j["cdn_kbps"].is_number_unsigned() && j["cdn_kbps"].get<std::uint64_t>() > 0)
+    s.bytesPerSecond = j["cdn_kbps"].get<std::uint64_t>() << 10;
   return s;
+}
+
+/// This install's own name for a lock shared by its game processes.
+std::string LockName(const char* what) {
+  std::uint64_t id = 14695981039346656037ull;
+  for (char c : Lower(Dir())) id = (id ^ static_cast<std::uint8_t>(c)) * 1099511628211ull;
+  char name[64];
+  std::snprintf(name, sizeof name, "Local\\%s-%016llx", what, static_cast<unsigned long long>(id));
+  return name;
 }
 
 // One game process at a time works on the folder: a second one started beside it only reads what is in use.
 HANDLE g_owner = nullptr;
 bool Own() {
-  std::uint64_t id = 14695981039346656037ull;
-  for (char c : Lower(Dir())) id = (id ^ static_cast<std::uint8_t>(c)) * 1099511628211ull;
-  char name[48];
-  std::snprintf(name, sizeof name, "Local\\evr-cdn-%016llx", static_cast<unsigned long long>(id));
-  const HANDLE h = CreateMutexA(nullptr, FALSE, name);
+  const HANDLE h = CreateMutexA(nullptr, FALSE, LockName("evr-cdn").c_str());
   if (h != nullptr && GetLastError() == ERROR_ALREADY_EXISTS) {
     CloseHandle(h);
     return false;
   }
-  g_owner = h;  // held by its existence, for the whole process
+  g_owner = h;  // held by its existence, for the whole process (a server: until its downloads are done)
   return h != nullptr;
 }
 
 std::vector<std::string> g_packDirs;
+
+// ---- progress (cdn_progress.h): what the lobby terminals show ----
+
+std::mutex g_progressMutex;
+Progress g_progress;                 // under g_progressMutex
+std::vector<std::uint64_t> g_sizes;  // this pass's file sizes, 0 = not known yet; under g_progressMutex
+std::uint64_t g_passBase = 0;        // bytes of the pass's files before the current one; under g_progressMutex
+std::uint64_t g_passGot = 0;         // bytes received in this pass (not resumed ones); under g_progressMutex
+ULONGLONG g_passStart = 0;
+
+void Recount() {  // under g_progressMutex
+  g_progress.total = 0;
+  for (std::uint64_t n : g_sizes) g_progress.total += n;
+  const ULONGLONG spent = GetTickCount64() - g_passStart;
+  g_progress.rate = spent >= 1000 ? g_passGot * 1000 / spent : 0;
+}
+
+void StartPass(const std::vector<std::uint64_t>& sizes) {
+  std::lock_guard<std::mutex> lock(g_progressMutex);
+  g_sizes = sizes;
+  g_passBase = g_passGot = 0;
+  g_passStart = GetTickCount64();
+  g_progress = {};
+  g_progress.phase = Phase::Downloading;
+  g_progress.files = static_cast<int>(sizes.size());
+  Recount();
+}
+
+/// File `index` (0-based) starts; the ones before it are behind us, whatever became of them.
+void StartFile(std::size_t index) {
+  std::lock_guard<std::mutex> lock(g_progressMutex);
+  g_passBase = 0;
+  for (std::size_t i = 0; i < index && i < g_sizes.size(); ++i) g_passBase += g_sizes[i];
+  g_progress.phase = Phase::Downloading;
+  g_progress.file = static_cast<int>(index) + 1;
+  g_progress.done = g_passBase;
+  Recount();
+}
+
+/// The current file has `onDisk` bytes, `size` in all when known (0: not known); `got` more arrived just now.
+void FileMoved(std::uint64_t onDisk, std::uint64_t size, std::uint64_t got) {
+  std::lock_guard<std::mutex> lock(g_progressMutex);
+  const std::size_t i = static_cast<std::size_t>(g_progress.file - 1);
+  if (size > 0 && i < g_sizes.size()) g_sizes[i] = size;
+  g_passGot += got;
+  g_progress.done = g_passBase + onDisk;
+  Recount();
+}
+
+void SetPhase(Phase phase) {
+  std::lock_guard<std::mutex> lock(g_progressMutex);
+  g_progress.phase = phase;
+}
 
 // ---- the start after a download ----
 
@@ -271,7 +342,14 @@ void PutInUse(State* s) {
         there.empty() ? "was removed by the player" : ours ? "taken out: the CDN no longer lists it" : "was changed by the player: left to them");
     it = s->maps.erase(it);
   }
-  for (auto it = s->packs.begin(); it != s->packs.end();) it = s->wanted.count(it->first) != 0 ? std::next(it) : s->packs.erase(it);
+  for (auto it = s->packs.begin(); it != s->packs.end();) {
+    if (s->wanted.count(it->first) != 0) {
+      ++it;
+      continue;
+    }
+    Log(LogLevel::Info, "[EVR.CDN] pack %s taken out: the CDN no longer lists it", it->first.c_str());
+    it = s->packs.erase(it);
+  }
   for (const auto& [path, sha] : s->wanted)
     if (IsDir(PackPath(sha))) s->packs[path] = sha;
   if (before.maps.size() != s->maps.size() || before.packs != s->packs || before.stamps != s->stamps) SaveState(*s);
@@ -279,10 +357,55 @@ void PutInUse(State* s) {
 
 // ---- the worker ----
 
-enum class Got { Yes, Later, Never };
+/// A response header, "" when it is not there. `name` as WinHttpQueryHeaders takes it with WINHTTP_QUERY_CUSTOM.
+std::string Header(HINTERNET r, const wchar_t* name) {
+  wchar_t text[256]{};
+  DWORD len = sizeof text - sizeof(wchar_t);
+  if (!WinHttpQueryHeaders(r, WINHTTP_QUERY_CUSTOM, name, text, &len, WINHTTP_NO_HEADER_INDEX)) return {};
+  std::string out;
+  for (const wchar_t* c = text; *c != 0; ++c) out += *c < 128 ? static_cast<char>(*c) : '?';
+  return out;
+}
+
+/// What the server says about its file (a HEAD request).
+Remote AskAbout(const std::string& url) {
+  std::wstring wide(url.begin(), url.end());  // SafePath: ASCII
+  URL_COMPONENTS uc{};
+  uc.dwStructSize = sizeof uc;
+  wchar_t host[256]{}, path[1024]{};
+  uc.lpszHostName = host;
+  uc.dwHostNameLength = 256;
+  uc.lpszUrlPath = path;
+  uc.dwUrlPathLength = 1024;
+  if (!WinHttpCrackUrl(wide.c_str(), 0, 0, &uc)) return {};
+  Remote remote;
+  const HINTERNET s = WinHttpOpen(L"evr-runtime", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0);
+  if (s != nullptr) WinHttpSetTimeouts(s, 5000, 5000, 10000, 10000);
+  const HINTERNET c = s != nullptr ? WinHttpConnect(s, host, uc.nPort, 0) : nullptr;
+  const HINTERNET r = c != nullptr ? WinHttpOpenRequest(c, L"HEAD", path, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                                        uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)
+                                   : nullptr;
+  if (r != nullptr && WinHttpSendRequest(r, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+      WinHttpReceiveResponse(r, nullptr)) {
+    DWORD status = 0, len = sizeof status;
+    WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &len,
+                        WINHTTP_NO_HEADER_INDEX);
+    wchar_t length[32]{};
+    len = sizeof length;
+    if (status == 200 && WinHttpQueryHeaders(r, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX, length, &len,
+                                             WINHTTP_NO_HEADER_INDEX)) {
+      const std::string tag = Header(r, L"ETag");
+      remote = MakeRemote(_wcstoui64(length, nullptr, 10), tag.empty() ? Header(r, L"Last-Modified") : tag, Header(r, L"X-Sha256"));
+    }
+  }
+  if (r != nullptr) WinHttpCloseHandle(r);
+  if (c != nullptr) WinHttpCloseHandle(c);
+  if (s != nullptr) WinHttpCloseHandle(s);
+  return remote;
+}
 
 /// GET url into `part`, going on where an earlier try stopped.
-Got Download(const std::string& url, const std::string& part) {
+Got Download(const std::string& url, const std::string& part, std::uint64_t bytesPerSecond) {
   std::wstring wide(url.begin(), url.end());  // SafePath: ASCII
   URL_COMPONENTS uc{};
   uc.dwStructSize = sizeof uc;
@@ -331,6 +454,7 @@ Got Download(const std::string& url, const std::string& part) {
           static_cast<unsigned long long>(room.QuadPart >> 20), static_cast<unsigned long long>((coming * 2 + kSpare) >> 20));
       result = Got::Never;
     } else if (f != nullptr) {
+      FileMoved(have, sized ? have + coming : 0, 0);
       std::vector<char> buf(256 << 10);
       std::uint64_t got = 0;
       const ULONGLONG start = GetTickCount64();
@@ -343,7 +467,8 @@ Got Download(const std::string& url, const std::string& part) {
         }
         if (std::fwrite(buf.data(), 1, n, f) != n) break;
         got += n;
-        const ULONGLONG due = got * 1000 / kBytesPerSecond, spent = GetTickCount64() - start;
+        FileMoved(have + got, sized ? have + coming : 0, n);
+        const ULONGLONG due = got * 1000 / bytesPerSecond, spent = GetTickCount64() - start;
         if (due > spent) Sleep(static_cast<DWORD>(due - spent));
       }
     }
@@ -417,16 +542,30 @@ bool Have(State* s, const WantedFile& w) {
   return false;
 }
 
-Got Fetch(State* s, const Settings& settings, const WantedFile& w) {
+Got Fetch(State* s, const Settings& settings, Servers* servers, const WantedFile& w) {
   const std::string file = StorePath(w.sha256), part = file + ".part";
-  Log(LogLevel::Info, "[EVR.CDN] %s: downloading", w.path.c_str());
-  MoveFileExA(file.c_str(), part.c_str(), MOVEFILE_REPLACE_EXISTING);  // whole, but its unpacked copy is gone
-  if (const Got g = Download(settings.url + w.path, part); g != Got::Yes) return g;
-  if (const std::string sha = HashFile(part); sha != w.sha256) {
-    Log(LogLevel::Warning, "[EVR.CDN] %s refused: its sha256 is %s, the manifest says %s", w.path.c_str(), sha.c_str(), w.sha256.c_str());
-    DeleteFileA(part.c_str());
-    return Got::Never;
-  }
+  // Whole, but its unpacked copy is gone (InstallMap): no download when it still is the right file.
+  const bool whole = MoveFileExA(file.c_str(), part.c_str(), MOVEFILE_REPLACE_EXISTING) != 0 && HashFile(part) == w.sha256;
+  FetchOps ops;
+  ops.ask = AskAbout;
+  ops.download = [&](const std::string& url) {
+    SetPhase(Phase::Downloading);
+    Log(LogLevel::Info, "[EVR.CDN] %s: downloading", w.path.c_str());
+    return Download(url, part, settings.bytesPerSecond);
+  };
+  ops.partSize = [&]() -> std::uint64_t {
+    WIN32_FILE_ATTRIBUTE_DATA d;
+    return GetFileAttributesExA(part.c_str(), GetFileExInfoStandard, &d) ? std::uint64_t{d.nFileSizeHigh} << 32 | d.nFileSizeLow : 0;
+  };
+  ops.dropPart = [&] { DeleteFileA(part.c_str()); };
+  ops.hashPart = [&] {
+    SetPhase(Phase::Installing);  // the hash and the unpacking: the bar stays full meanwhile
+    return HashFile(part);
+  };
+  ops.save = [&] { SaveState(*s); };
+  ops.warn = [&](const std::string& what) { Log(LogLevel::Warning, "[EVR.CDN] %s: %s", w.path.c_str(), what.c_str()); };
+  if (!whole)
+    if (const Got g = FetchChecked(servers, &s->memory, w.path, w.sha256, ops); g != Got::Yes) return g;
   if (w.kind == FileKind::Pack) {
     const bool ok = UnpackPack(part, w.sha256);
     RemoveTree(PackPath(w.sha256) + ".tmp");
@@ -455,49 +594,105 @@ void Clean(State* s) {
   for (const auto& [path, sha] : s->wanted) keep.insert(sha);
   for (const auto& [path, sha] : s->packs) keep.insert(sha);  // the previous one, still in use this session
   for (const std::string& n : Names(Dir() + "\\store"))
-    if (keep.count(n.substr(0, 64)) == 0) DeleteFileA((Dir() + "\\store\\" + n).c_str());
+    if (keep.count(n.substr(0, 64)) == 0 && DeleteFileA((Dir() + "\\store\\" + n).c_str()))
+      Log(LogLevel::Info, "[EVR.CDN] store\\%s removed: the CDN no longer lists it", n.c_str());
   for (const std::string& n : Names(Dir() + "\\packs"))
-    if (keep.count(n) == 0) RemoveTree(Dir() + "\\packs\\" + n);
+    if (keep.count(n) == 0) {
+      RemoveTree(Dir() + "\\packs\\" + n);
+      Log(LogLevel::Info, "[EVR.CDN] packs\\%s %s: the CDN no longer lists it", n.c_str(),
+          IsDir(Dir() + "\\packs\\" + n) ? "NOT removed (held): next start" : "removed");
+    }
   for (auto it = s->stamps.begin(); it != s->stamps.end();) it = keep.count(it->first) != 0 ? std::next(it) : s->stamps.erase(it);
   // The cache of the Atlas CDN, which this replaced.
   for (const char* old : {"\\files", "\\index.signed.json", "\\state.json"}) RemoveTree(Dir() + old);
 }
 
-void Work(const Settings& settings) {
+/// Brings the folder up to the manifest; how many files it downloaded. A player's game goes on until it has them all. A
+/// server (`server`) waits for this before it starts, so there it gives up after kServerTries.
+int Work(const Settings& settings, bool server) {
   std::string channel = settings.channel;
   for (const ULONGLONG start = GetTickCount64(); channel.empty(); Sleep(500)) {
     channel = evr_login::UpdateChannel();
-    if (channel.empty() && GetTickCount64() - start > kChannelWaitMs) {
-      Log(LogLevel::Warning, "[EVR.CDN] the update channel is not known: nothing checked this time");
-      return;
+    if (channel.empty() && (server || GetTickCount64() - start > kChannelWaitMs)) {
+      Log(LogLevel::Warning, "[EVR.CDN] the update channel is not known%s: nothing checked this time",
+          server ? " (hid.dll is from before server downloads: install the new one)" : "");
+      return 0;
     }
     if (!channel.empty()) break;
   }
   const std::string folder = ChannelFolder("pc", channel);
   std::vector<WantedFile> files;
   std::vector<std::string> ignored;
-  for (;; Sleep(kRetryMs)) {
+  for (int tries = 1;; ++tries, Sleep(server ? kServerRetryMs : kRetryMs)) {
     const evr::HttpReply r = evr::Http("GET", settings.manifest, "", "", 8u << 20);
     if (r.ok && r.status == 200 && ParseManifest(r.body, folder, &files, &ignored)) break;
-    Log(LogLevel::Warning, "[EVR.CDN] manifest not read (HTTP %ld, %zu bytes): again in a minute", r.status, r.body.size());
+    const bool last = server && tries >= kServerTries;
+    Log(LogLevel::Warning, "[EVR.CDN] manifest not read (HTTP %ld, %zu bytes): %s", r.status, r.body.size(),
+        last ? "the server starts with what is here" : server ? "again in a moment" : "again in a minute");
+    if (last) return 0;
   }
   for (const std::string& path : ignored) Log(LogLevel::Info, "[EVR.CDN] %s ignored: not a name this build knows", path.c_str());
   for (const char* d : {"\\store", "\\packs"}) MakeDirs(Dir() + d);
   State s = LoadState();
+  // As on Quest: a folder without files (pc/prod/ until the first stable content) never takes anything away.
+  if (files.empty()) {
+    Log(LogLevel::Info, "[EVR.CDN] %s lists no files: the %zu here stay", folder.c_str(), s.wanted.size());
+    return 0;
+  }
   s.wanted.clear();
   for (const WantedFile& w : files) s.wanted[w.path] = w.sha256;
+  Forget(&s.memory, s.wanted);
   Clean(&s);
   std::vector<WantedFile> missing;
   for (const WantedFile& w : files)
     if (!Have(&s, w)) missing.push_back(w);
   SaveState(s);
   Log(LogLevel::Info, "[EVR.CDN] %s: %zu files, %zu to download", folder.c_str(), files.size(), missing.size());
-  for (; !missing.empty(); Sleep(missing.empty() ? 0 : kRetryMs)) {
-    std::vector<WantedFile> later;
-    for (const WantedFile& w : missing)
-      if (Fetch(&s, settings, w) == Got::Later) later.push_back(w);
+  std::set<std::string> told;
+  int downloaded = 0, passes = 0;
+  for (unsigned waits = 0; !missing.empty(); Sleep(missing.empty() ? 0 : server ? kServerRetryMs : kRetryMs << waits)) {
+    Servers servers{settings.url, settings.backup};  // each pass asks the main one first
+    std::vector<WantedFile> later, ready;
+    std::vector<std::uint64_t> sizes;
+    const auto old = [&](const WantedFile& w) {
+      later.push_back(w);
+      if (told.insert(w.path).second)
+        Log(LogLevel::Warning, "[EVR.CDN] %s: the server has another file than the manifest lists: not downloaded, asked again later; "
+            "what is here stays in use", w.path.c_str());
+    };
+    for (const WantedFile& w : missing) {
+      const Source from = Pick(&servers, s.memory, w.path, w.sha256, AskAbout);
+      if (from.wrong) old(w);
+      else ready.push_back(w), sizes.push_back(from.remote.size);
+    }
+    if (servers.onBackup) Log(LogLevel::Warning, "[EVR.CDN] the main server does not answer: this pass uses the backup");
+    if (!ready.empty()) {
+      StartPass(sizes);  // matchmaking waits from here (cdn_progress.h)
+      const ULONGLONG start = GetTickCount64();
+      int got = 0, refused = 0;
+      for (std::size_t i = 0; i < ready.size(); ++i) {
+        StartFile(i);
+        const Got g = Fetch(&s, settings, &servers, ready[i]);
+        if (g == Got::Later) later.push_back(ready[i]);
+        if (g == Got::Old) old(ready[i]);
+        if (g == Got::Yes) ++got, ++downloaded;
+        if (g == Got::Never) ++refused;
+      }
+      const Progress end = CurrentProgress();
+      SetPhase(Phase::Idle);  // matchmaking goes again, also when something failed
+      Log(later.empty() && refused == 0 ? LogLevel::Info : LogLevel::Warning,
+          "[EVR.CDN] pass done in %llu s: %d of %zu files downloaded and checked, %d refused, %zu to try again (%llu of %llu bytes)",
+          static_cast<unsigned long long>((GetTickCount64() - start) / 1000), got, ready.size(), refused, later.size(),
+          static_cast<unsigned long long>(end.done), static_cast<unsigned long long>(end.total));
+    }
+    waits = ready.empty() ? (std::min)(waits + 1, 4u) : 0;  // only files the servers do not have yet: up to 16 minutes
     missing = std::move(later);
+    if (server && !missing.empty() && (ready.empty() || ++passes >= kServerTries)) {
+      Log(LogLevel::Warning, "[EVR.CDN] %zu files could not be had now: the server starts without them", missing.size());
+      break;
+    }
   }
+  return downloaded;
 }
 
 }  // namespace
@@ -514,7 +709,54 @@ void Prepare() {
     }
 }
 
+void PrepareServer() {
+  const Settings settings = ReadSettings();
+  if (!settings.on) return;
+  const bool restarted = GetEnvironmentVariableW(kRestarted, nullptr, 0) != 0;
+  SetEnvironmentVariableW(kRestarted, nullptr);
+  // Several servers of one install start together: one downloads, the others wait for it and find everything there.
+  const HANDLE turn = CreateMutexA(nullptr, FALSE, LockName("evr-cdn-server").c_str());
+  if (turn != nullptr) WaitForSingleObject(turn, INFINITE);
+  bool restart = false;
+  if (Own()) {
+    try {
+      State s = LoadState();
+      PutInUse(&s);
+      if (Work(settings, true) > 0) {
+        restart = !restarted;  // once: whatever a second start still downloads is put in use right here
+        if (restarted) s = LoadState(), PutInUse(&s);
+      }
+    } catch (const std::exception& e) {
+      Log(LogLevel::Warning, "[EVR.CDN] downloads stopped: %s", e.what());
+    }
+    CloseHandle(g_owner);  // free for the next server, and for a player's game on this machine
+    g_owner = nullptr;
+  } else {
+    Log(LogLevel::Warning, "[EVR.CDN] a running game has the folder: the server starts with what is here");
+  }
+  if (turn != nullptr) {
+    ReleaseMutex(turn);
+    CloseHandle(turn);
+  }
+  if (!restart) return;
+  Log(LogLevel::Info, "[EVR.CDN] downloads done: the server restarts with them");
+  SetEnvironmentVariableW(kRestarted, L"1");
+  if (evr::RestartGame()) return;
+  SetEnvironmentVariableW(kRestarted, nullptr);
+  if (Own()) {  // no restart: the game has not begun, so they can still be put in use
+    State s = LoadState();
+    PutInUse(&s);
+    CloseHandle(g_owner);
+    g_owner = nullptr;
+  }
+}
+
 const std::vector<std::string>& PackDirs() { return g_packDirs; }
+
+Progress CurrentProgress() {
+  std::lock_guard<std::mutex> lock(g_progressMutex);
+  return g_progress;
+}
 
 void StartDownloads() {
   const Settings settings = ReadSettings();
@@ -525,7 +767,7 @@ void StartDownloads() {
   std::thread([settings] {
     SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);  // disk and CPU after the game
     try {
-      Work(settings);
+      Work(settings, false);
     } catch (const std::exception& e) {
       Log(LogLevel::Warning, "[EVR.CDN] downloads stopped: %s", e.what());
     }

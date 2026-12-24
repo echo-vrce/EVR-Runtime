@@ -203,3 +203,13 @@ TEST(CosmeticsQuest, TintTableSavesOnceAndGivesBack) {
   for (std::uint32_t i = 0; i < 400; ++i) t.Save(0x30, i, a);
   EXPECT_EQ(t.size(), c::TintTable::kMax);
 }
+
+// The item card: only the grey default is replaced (0.855 three times); every rarity with a colour of its own keeps it.
+TEST(CosmeticsQuest, OnlyTheCardsGreyBecomesPink) {
+  const float grey[3] = {0.85490203f, 0.85490203f, 0.85490203f}, other[3] = {0.85490203f, 0.5f, 0.85490203f};
+  std::uint32_t w[3];
+  std::memcpy(w, grey, sizeof w);
+  EXPECT_TRUE(evr::quest::cosmetics::IsCardGrey(w));
+  std::memcpy(w, other, sizeof w);
+  EXPECT_FALSE(evr::quest::cosmetics::IsCardGrey(w));
+}

@@ -43,6 +43,36 @@ constexpr Pin kPins[kPartyPinCount] = {
     {"ClientSend", "_ZN10NRadEngine11SClientData4SendENS_8STcpPeerENS_9CSymbol64EPKvyS4_y", 0x024ff920, 784, 0xd10243ff},
 };
 
+// Which member an account in the lobby is: SNSUserID {platform, number} -> bool / index or -1. The staging area shows
+// only party members through the first (UpdatePersonalSpace -> IsPartyMember(u16) -> this, through the PLT). Hooked;
+// without them parties work and members stay hidden there. PC: one function, 0x14016BDB0.
+constexpr Pin kIsPartyMember = {"IsPartyMember", "_ZNK10NRadEngine8NRadGame11CR15NetGame13IsPartyMemberERKNS_9SNSUserIDE",
+                                0x01251778, 0x278, 0xd101c3ff};
+constexpr Pin kPartyMemberIndex = {"PartyMemberIndex", "_ZNK10NRadEngine8NRadGame11CR15NetGame16PartyMemberIndexERKNS_9SNSUserIDE",
+                                   0x0126de70, 0x268, 0xd101c3ff};
+
+// CR15NetGame::OpenFriendRequestUI(SNSUserID): x1 platform, x2 account number.
+// PartyMemberId(index) -> SNSUserID in x0 (platform), x1: always OUR platform beside MemberId's number. The tablet's stats
+// page, "is in another lobby" and "needs Combat" all start from it.
+constexpr Pin kPartyMemberId = {"PartyMemberId", "_ZNK10NRadEngine8NRadGame11CR15NetGame13PartyMemberIdEj", 0x01241fe4, 0x2b8,
+                                0xa9be53f5};
+// PartyMemberStatus(index) -> the member data's "status", which SyncRichPresence fills with the product name.
+constexpr Pin kPartyMemberStatus = {"PartyMemberStatus", "_ZNK10NRadEngine8NRadGame11CR15NetGame17PartyMemberStatusEj",
+                                    0x0129b0f4, 0x74, 0xf81e0ff4};
+// Called: RequestProfile(SNSUserID in x1, x2); does nothing without the users object.
+constexpr Pin kRequestProfile = {"RequestProfile", "_ZN10NRadEngine8NRadGame11CR15NetGame14RequestProfileENS_9SNSUserIDE",
+                                 0x01257fa4, 0x2e8, 0xf81c0ffc};
+// CR15NetClientLobby::GameType() (0x0124786c): +0x458, or +0x6a0 while that is -1. The lobby is net game +0x40.
+constexpr std::uint64_t kLobbyInNetGame = 0x40, kGameTypeInLobby = 0x458, kGameTypeInLobby2 = 0x6a0;
+
+constexpr Pin kOpenFriend = {"OpenFriendRequestUI", "_ZN10NRadEngine8NRadGame11CR15NetGame19OpenFriendRequestUIENS_9SNSUserIDE",
+                             0x0129bd50, 388, 0xa9be53f5};
+// CR15ArmComputerOpenDialogNode::Enter(data): the title at +0x28, the question at +0x68, 64 bytes each.
+constexpr Pin kOpenDialog = {"ArmDialog", "_ZN10NRadEngine8NRadGame29CR15ArmComputerOpenDialogNode5EnterERKNS0_33SR15ArmComputerOpenDialogNodeDataE",
+                             0x01fa0a38, 984, 0xf81b0ffc};
+constexpr std::size_t kDialogQuestion = 0x68;
+constexpr std::size_t kDialogText = 64;
+
 // SClientData's vtable symbol and the address point (+0x10). The broadcaster handed to Raise must carry this vptr and
 // vptr[kSendSlot] must be ClientSend, else nothing is sent (the PC's party_pc.cpp:870-876 check).
 constexpr const char* kClientDataVtable = "_ZTVN10NRadEngine11SClientDataE";

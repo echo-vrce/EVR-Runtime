@@ -38,17 +38,22 @@
 #include "cdn/cdn_index.h"
 #include "evr/symbol.h"
 #include "friends/friends_package.h"
+#include "updates/offer_art.h"
 
 namespace evr_cdn {
 
 inline constexpr std::uint64_t kRewardItemClass = 0x6183F3221C4905AEULL;  // CR15NetRewardItemCR
 inline constexpr std::uint64_t kRewardItemType = 0x32F30FE361939DEEULL;   // Make(class, "Win10")
 inline constexpr std::uint64_t kRewardItemName = 0x43934C379CF1E366ULL;
+// A Quest has the same list under a second name and a Quest 3 reads that one (seen 2026-12-23): change both.
+inline constexpr std::uint64_t kRewardItemNameLowspec = 0xBB75979F708E523BULL;
 inline constexpr std::uint64_t kCosmeticItemType = evr::Symbol64("evr_cdn_cosmetic");  // index entries holding a spec
 inline constexpr std::uint64_t kStockFixType = evr::Symbol64("evr_cdn_stock_fix");  // index entries holding a rename
 inline constexpr const char* kStockFixKind = "stock_fix";
 inline constexpr std::uint64_t kLobbyPoster = evr::Symbol64("evr_lobby_poster");
 static_assert(kRewardItemType == evr::Symbol64("Win10", kRewardItemClass), "the list's on-disk type");
+static_assert(kRewardItemName == evr::Symbol64("r14_glb_global_root") &&
+              kRewardItemNameLowspec == evr::Symbol64("r14_glb_global_root_lowspec"));
 static_assert(kLobbyPoster == 0x85C8A8EC5D6C774AULL, "Atlas names this texture");
 
 inline constexpr std::size_t kEntryBytes = 664;
@@ -62,6 +67,8 @@ inline constexpr std::size_t kInternalSym = 0, kInternalSym2 = 32, kInternalName
 // Model fields (NewCosmetics cosmeticdb): UnknownSymbol6 = the 3p body material, UnknownSymbol7 mirrors the 3p model,
 // AssetSymbol6 = the 1p model, AssetSymbol12 = the 3p model. AssetSymbol<k> sits at 544 + 8 (k - 1).
 inline constexpr std::size_t kMaterial3p = 144, kModel3pMirror = 152, kModel1p = 584, kModel3p = 632;
+// The light models: what a Quest loads (LoadAndApplyItem looks at the two above only when these are empty, ~0).
+inline constexpr std::size_t kLightModel1p = 576, kLightModel3p = 624;
 
 template <typename T>
 T Get(const std::string& b, std::size_t at) {
@@ -116,6 +123,9 @@ struct CosmeticItem {
   bool hasRarity = false, hasThumbnail = false, hasTexture = false;
   std::uint64_t model3p = 0, model1p = 0, material3p = 0;
   bool hasModel3p = false, hasModel1p = false, hasMaterial3p = false;
+  std::uint64_t lightModel3p = 0, lightModel1p = 0;  // Quest
+  bool hasLightModel3p = false, hasLightModel1p = false;
+  bool emptyMaterials = false;  // nothing (~0) in kMaterial3p and kModel3pMirror, as nearly all the Quest's own items have it
   bool mirrorModel3p = true;  // a chassis' UnknownSymbol7 mirrors its 3p model; a booster's does not
   std::vector<float> colors;  // 3 per colour
   bool hasColors = false;
@@ -236,7 +246,13 @@ inline bool AppendCosmeticItems(const std::string& list, const std::vector<Cosme
       if (it.mirrorModel3p) Put<std::uint64_t>(&e, kModel3pMirror, it.model3p);
     }
     if (it.hasModel1p) Put<std::uint64_t>(&e, kModel1p, it.model1p);
+    if (it.hasLightModel3p) Put<std::uint64_t>(&e, kLightModel3p, it.lightModel3p);
+    if (it.hasLightModel1p) Put<std::uint64_t>(&e, kLightModel1p, it.lightModel1p);
     if (it.hasMaterial3p) Put<std::uint64_t>(&e, kMaterial3p, it.material3p);
+    if (it.emptyMaterials) {
+      Put<std::uint64_t>(&e, kMaterial3p, ~0ULL);
+      Put<std::uint64_t>(&e, kModel3pMirror, ~0ULL);
+    }
     if (it.hasColors) {
       other.assign(it.colors.size() * 4, '\0');
       std::memcpy(&other[0], it.colors.data(), other.size());
@@ -306,14 +322,14 @@ inline constexpr std::uint64_t kNamesSetId = evr::Symbol64("evr_cdn_names");
 
 // The texture names the names set must list for `platform` ("pc" or "quest"): every name the index has BOTH a
 // descriptor and a payload entry for (one alone is a stock-size override of a stock texture: the stock entry must
-// stay the one the game finds), plus kLobbyPoster. Stock fixes are left out: they replace names the stock packages
-// list. Sorted, no repeats.
+// stay the one the game finds), plus kLobbyPoster and the update pop-up's poster (updates/offer_art.h). Stock fixes are
+// left out: they replace names the stock packages list, and so are "when" entries (they stand in for a name another entry or a stock package lists). Sorted, no repeats.
 inline std::vector<std::uint64_t> TextureNames(const Index& idx, const nevr_friends_package::Platform& platform,
                                                const std::string& platformName) {
-  std::vector<std::uint64_t> descriptors, payloads, out{kLobbyPoster};
+  std::vector<std::uint64_t> descriptors, payloads, out{kLobbyPoster, evr_offer_art::kOfferTexture};
   for (const Entry& e : idx.entries) {
     if (!e.platform.empty() && e.platform != platformName) continue;
-    if (e.kind == kStockFixKind) continue;
+    if (e.kind == kStockFixKind || !e.when.empty()) continue;  // a "when" entry stands in for a name listed elsewhere
     if (e.type == platform.descriptor_type) descriptors.push_back(e.name);
     if (e.type == platform.payload_type) payloads.push_back(e.name);
   }

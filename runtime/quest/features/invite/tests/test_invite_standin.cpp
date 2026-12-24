@@ -9,14 +9,40 @@
 
 #include <atomic>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "evr/actors.h"
+#include "evr/events.h"
+#include "evr/symbol.h"
+#include "features/actors/actors_quest.h"
 #include "features/invite/invite_quest.h"
+#include "features/uitext/uitext_quest.h"
+#include "menu/invite_texts.h"
 
 namespace iv = evr::quest::invite;
+
+namespace {
+bool SendToMenu(std::uint64_t space, const void* event);
+bool HomeLoaded();
+std::uint64_t HomeSpace() {
+    static std::uint64_t space[16];
+    space[0x58 / 8] = 77;  // its id
+    return reinterpret_cast<std::uint64_t>(space);
+}
+}  // namespace
+// features/actors, as this feature uses it.
+namespace evr {
+void OnComponentEvent(EventListener) {}
+int ActorIndex(std::uint64_t, std::uint64_t actor) { return actor == 0x05ce113632359ce3ULL ? 12 : -1; }
+bool SendComponentEvent(std::uint64_t space, const void* event) { return SendToMenu(space, event); }
+}  // namespace evr
+namespace evr::quest::actors {
+std::uint64_t FindSpace(std::uint64_t actor) { return HomeLoaded() && actor == 0x05ce113632359ce3ULL ? HomeSpace() : 0; }
+}  // namespace evr::quest::actors
 
 namespace {
 
@@ -117,6 +143,10 @@ extern "C" __attribute__((noinline)) void iv_standin_begin(void* game) {
     std::memset(g + iv::route::kLobbyId, 0, 16);  // 0x1202198: the id is cleared after the call
 }
 
+// The menu: whether the home page is loaded, and whether its PLAY makes the game begin multiplayer.
+bool g_home = false, g_playWorks = true;
+std::vector<std::uint64_t> g_event;
+
 evr::HttpReply RealHttp(const char* m, const std::string& u, const std::string& b, const std::string& p, std::size_t mx) {
     return evr::Http(m, u, b, p, mx);
 }
@@ -125,7 +155,11 @@ void Click(const std::string& line) { iv::OnMetricLog(reinterpret_cast<std::uint
 
 const std::string kCreate =
     R"({"panel_type":"deep_linking","panel_name":"create_game_review_settings","event_name":"create_invite",)"
-    R"("event_detail":{"Server_region":"US WEST","Expires_after":"3 HOURS"}})";
+    R"("event_detail":{"game_type":"Lobby","Password":"","Server_region":"US WEST","Expires_after":"3 HOURS"}})";
+std::string CreateLine(const std::string& gameType) {
+    std::string line = kCreate;
+    return line.replace(line.find("Lobby"), 5, gameType);
+}
 const std::string kJoin =
     R"({"panel_type":"deep_linking","panel_name":"join_via_code","event_name":"join","join_code":"Q7X2"})";
 
@@ -184,7 +218,77 @@ TEST(InviteStandIn, CreateSendsRegionsThenCreate) {
     EXPECT_EQ(r.code, "Q7X2");
 }
 
+// Every match type of the wizard: Atlas is asked for that match, and JOIN goes into the match Atlas made.
+TEST(InviteStandIn, EveryMatchTypeIsCreatedAsChosenAndJoined) {
+    const struct { const char *text, *experience, *map, *ai; } kAll[] = {
+        {"Lobby", "social", "", ""},
+        {"Arena / Standard", "arena", "", ""},
+        {"Arena / AI Teammates / BEGINNER", "arena", "", "beginner"},
+        {"Arena / AI Teammates / INTERMEDIATE", "arena", "", "intermediate"},
+        {"Arena / AI Teammates / ADVANCED", "arena", "", "advanced"},
+        {"Arena / AI Teammates / EXPERT", "arena", "", "expert"},
+        {"Arena / AI Teammates / MASTER", "arena", "", "master"},
+        {"Combat / Random", "combat", "", ""},
+        {"Combat / Capture Point / Dyson", "combat", "mpl_combat_dyson", ""},
+        {"Combat / Capture Point / Combustion", "combat", "mpl_combat_combustion", ""},
+        {"Combat / Payload / Fission", "combat", "mpl_combat_fission", ""},
+        {"Combat / Payload / Surge", "combat", "mpl_combat_gauss", ""},
+    };
+    for (const auto& c : kAll) {
+        Click(CreateLine(c.text));
+        iv::WaitIdleForTest();
+        const std::vector<Seen> s = Server().Take();
+        ASSERT_EQ(s.size(), 2u) << c.text;
+        const auto field = [&](const char* key, const std::string& value) {
+            const std::string want = "\"" + std::string(key) + "\":\"" + value + "\"";
+            if (value.empty()) EXPECT_EQ(s[1].body.find("\"" + std::string(key) + "\""), std::string::npos) << s[1].body;
+            else EXPECT_NE(s[1].body.find(want), std::string::npos) << c.text << " sent " << s[1].body;
+        };
+        field("experience", c.experience);
+        field("map", c.map);
+        field("ai", c.ai);
+        const int before = g_begins;
+        Click(R"({"panel_type":"deep_linking","panel_name":"create_game_summary","event_name":"join","event_detail":{}})");
+        iv::OnFrame(g_game.data());
+        EXPECT_EQ(g_begins, before + 1) << c.text;
+        const std::uint8_t id[4] = {0x64, 0x48, 0xfc, 0xe4};  // e4fc4864-..., the created match
+        EXPECT_EQ(std::memcmp(g_consumed, id, 4), 0) << c.text;
+    }
+}
+
+TEST(InviteStandIn, RegenerateMakesTheSameMatchAgain) {
+    Click(CreateLine("Combat / Payload / Surge"));
+    iv::WaitIdleForTest();
+    Server().Take();
+    Click(R"({"panel_type":"deep_linking","panel_name":"current_code","event_name":"regenerate_code"})");
+    iv::WaitIdleForTest();
+    const std::vector<Seen> s = Server().Take();
+    ASSERT_EQ(s.size(), 3u);  // revoke, regions, create
+    EXPECT_NE(s[2].body.find(R"("map":"mpl_combat_gauss")"), std::string::npos) << s[2].body;
+}
+
+TEST(InviteStandIn, AnUnreadableTypeMakesNoLobby) {
+    Click(CreateLine("Something new"));
+    iv::WaitIdleForTest();
+    EXPECT_EQ(Server().Take().size(), 0u);
+    EXPECT_EQ(evr_invite::Last().error, "unknown match type");
+    Click(kCreate);  // the tests below read the lobby's code
+    iv::WaitIdleForTest();
+    EXPECT_EQ(Server().Take().size(), 2u);
+}
+
+TEST(InviteStandIn, TheSummaryPageShowsTheCode) {  // after a create: "<notset>" in the code's item becomes the code
+    const auto last = evr_invite::Last();
+    ASSERT_TRUE(last.ok);
+    const char* t = iv::FilterText(evr_invite::kCodeItem, "<notset>");
+    ASSERT_NE(t, nullptr);
+    EXPECT_EQ(std::string(t), last.code);
+    EXPECT_EQ(iv::FilterText(evr_invite::kCodeItem, "WXYZ"), nullptr);
+    EXPECT_EQ(iv::FilterText(5, "<notset>"), nullptr);
+}
+
 TEST(InviteStandIn, JoinCodeResolvesStagesAndBegins) {
+    const int begun = g_begins;
     Click(kJoin);
     iv::WaitIdleForTest();
     const std::vector<Seen> s = Server().Take();
@@ -192,31 +296,155 @@ TEST(InviteStandIn, JoinCodeResolvesStagesAndBegins) {
     EXPECT_EQ(s[0].path, "/v2/rpc/invite/resolve?unwrap");
     EXPECT_EQ(s[0].body, R"({"code":"Q7X2"})");
     iv::OnFrame(g_game.data());
-    EXPECT_EQ(g_begins.load(), 1);
+    EXPECT_EQ(g_begins.load(), begun + 1);
     const std::uint8_t want[16] = {0x44, 0x33, 0x22, 0x11, 0x66, 0x55, 0x88, 0x77,
                                    0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00};
     EXPECT_EQ(std::memcmp(g_consumed, want, 16), 0);
     EXPECT_EQ(g_game[iv::route::kTeam], 0xFF);
     iv::OnFrame(g_game.data());  // nothing queued: no second begin
-    EXPECT_EQ(g_begins.load(), 1);
+    EXPECT_EQ(g_begins.load(), begun + 1);
 }
 
 TEST(InviteStandIn, JoinRefusedWhileAnotherRouteIsPending) {
+    const int begun = g_begins;
     g_game[iv::route::kGroupId] = 1;
     Click(kJoin);
     iv::WaitIdleForTest();
     EXPECT_EQ(Server().Take().size(), 1u);  // resolved, so a join is queued
     iv::OnFrame(g_game.data());
-    EXPECT_EQ(g_begins.load(), 1);  // refused: the lobby-group route is pending
+    EXPECT_EQ(g_begins.load(), begun);  // refused: the lobby-group route is pending
     EXPECT_EQ(g_game[iv::route::kLobbyId], 0);
     g_game[iv::route::kGroupId] = 0;
 }
 
 TEST(InviteStandIn, JoinWithoutTheGameFunctionStartsNothing) {
+    const int begun = g_begins;
     iv::InstallAt(iv::Targets{}, true, Server().Base(), RealHttp);
     Click(kJoin);
     iv::WaitIdleForTest();
     Server().Take();
     iv::OnFrame(g_game.data());
-    EXPECT_EQ(g_begins.load(), 1);
+    EXPECT_EQ(g_begins.load(), begun);
+}
+
+#include <fstream>
+
+// Lane B14: one address for every feature. Without evr-invite-service the base is features/social's; with it, the file.
+TEST(InviteStandIn, BaseFromSocialUnlessOwnFileExists) {
+    const std::string root = "tmp/evrq-b14-invite-root";
+    std::system(("rm -rf " + root + " && mkdir -p " + root).c_str());
+    const char* from = "";
+    iv::SetBaseSource(nullptr);
+    EXPECT_EQ(iv::StageBAddress(root, &from), "");
+    iv::SetBaseSource([] { return std::string("http://127.0.0.1:7"); });
+    EXPECT_EQ(iv::StageBAddress(root, &from), "http://127.0.0.1:7");
+    EXPECT_STREQ(from, "social");
+    std::ofstream(root + "/evr-invite-service") << "http://127.0.0.1:9/\n";
+    EXPECT_EQ(iv::StageBAddress(root, &from), "http://127.0.0.1:9");
+    EXPECT_STREQ(from, "evr-invite-service");
+    iv::SetBaseSource(nullptr);
+}
+
+// 0.10.6 (invite_pc.cpp Create -> evr_regions::NoteCreated): the sink is told once per answered create, made or refused.
+TEST(InviteStandIn, CreatedSinkToldForMadeAndRefusedCreates) {
+    std::atomic<int> told{0};
+    iv::SetCreatedSink([&told] { ++told; });
+    iv::SetTokenSource([] { return std::string("test-token-1"); });
+    iv::InstallAt(Join(), true, Server().Base(), RealHttp);
+    Click(kCreate);
+    iv::WaitIdleForTest();
+    EXPECT_EQ(Server().Take().size(), 2u);
+    EXPECT_EQ(told.load(), 1);  // made
+    iv::SetTokenSource(nullptr);
+    Click(kCreate);
+    iv::WaitIdleForTest();
+    EXPECT_EQ(Server().Take().size(), 0u);
+    EXPECT_FALSE(evr_invite::Last().ok);
+    EXPECT_EQ(told.load(), 2);  // refused (nothing sent): the game opens the share page for it too
+    iv::InstallAt(Join(), false, Server().Base(), RealHttp);
+    Click(kCreate);
+    iv::WaitIdleForTest();
+    EXPECT_EQ(told.load(), 2);  // stage A runs no create
+    iv::SetCreatedSink(nullptr);
+}
+
+namespace {
+bool HomeLoaded() { return g_home; }
+bool SendToMenu(std::uint64_t space, const void* event) {
+    EXPECT_EQ(space, HomeSpace());
+    const auto* w = static_cast<const std::uint64_t*>(event);
+    g_event.assign(w, w + 5);
+    if (g_playWorks) iv_standin_begin(g_game.data());  // the connecting page asks the game to begin, which takes the stage
+    return true;
+}
+void QueueJoinByCode() {
+    Click(kJoin);
+    iv::WaitIdleForTest();
+    ASSERT_EQ(Server().Take().size(), 1u);
+}
+}  // namespace
+
+// The menu's own PLAY, so the player sees the stock connecting screen; the direct begin only when the menu did not take it.
+TEST(InviteStandIn, JoinGoesThroughTheMenusPlay) {
+    iv::SetTokenSource([] { return std::string("test-token-1"); });
+    iv::InstallAt(Join(), true, Server().Base(), RealHttp);
+    g_home = true;
+    int before = g_begins;
+    QueueJoinByCode();
+    iv::OnFrame(g_game.data());
+    const std::vector<std::uint64_t> want = {evr::Symbol64("evt_card_clicked"), 77, 0x0000FFFFFFFF000CULL,
+                                             0x35ec861316abbb34ULL, ~0ull};
+    EXPECT_EQ(g_event, want);
+    EXPECT_EQ(g_begins, before + 1);
+    EXPECT_EQ(g_consumed[0], 0x44);
+    for (int i = 0; i < 100; ++i) iv::OnFrame(g_game.data());
+    EXPECT_EQ(g_begins, before + 1);  // taken: no second begin
+
+    g_playWorks = false;
+    before = g_begins;
+    QueueJoinByCode();
+    for (int i = 0; i < 90; ++i) iv::OnFrame(g_game.data());
+    EXPECT_EQ(g_begins, before);
+    iv::OnFrame(g_game.data());
+    EXPECT_EQ(g_begins, before + 1);
+    for (int i = 0; i < 100; ++i) iv::OnFrame(g_game.data());
+    EXPECT_EQ(g_begins, before + 1);
+    g_home = false;
+    g_playWorks = true;
+}
+
+// CREATE to the pages: the code, its expiry and the SHARE CODE page are written, and again when the page comes back.
+TEST(InviteStandIn, ThePagesShowTheCodeAndKeepIt) {
+    static std::map<std::uint64_t, std::string> shown;
+    static int writes = 0;
+    std::vector<std::uint8_t> game(0x2000, 0);
+    const std::uint64_t spaces = 1;
+    std::memcpy(&game[0x1f78], &spaces, 8);
+    evr::quest::uitext::InstallAt({[](const void* g, std::uint64_t) { return const_cast<void*>(g); },
+                                   [](void* handle, void* space, std::uint64_t, std::uint64_t) {
+                                       std::memcpy(handle, &space, 8);
+                                       std::memcpy(static_cast<std::uint8_t*>(handle) + 0x40, &space, 8);
+                                   },
+                                   [](void*, std::uint64_t, std::uint64_t item, const char* text) -> std::uint32_t {
+                                       ++writes;
+                                       shown[item] = text;
+                                       return 1;
+                                   }});
+    iv::InstallAt(Join(), true, Server().Base(), RealHttp);
+    const auto frames = [&](int n) {
+        for (int i = 0; i < n; ++i) iv::OnFrame(g_game.data()), evr::quest::uitext::OnFrame(game.data());
+    };
+    Click(kCreate);
+    iv::WaitIdleForTest();
+    EXPECT_EQ(Server().Take().size(), 2u);
+    frames(1);
+    EXPECT_EQ(shown[evr_invite::kCodeItem], "Q7X2");
+    EXPECT_EQ(shown[evr_invite::kButtonText], "SHARE CODE");
+    EXPECT_EQ(shown[evr_invite::kExpiresItem].rfind("EXPIRES: ", 0), 0u);
+    shown[evr_invite::kCodeItem] = "<notset>";  // the page is shown and resets its text
+    frames(30);
+    EXPECT_EQ(shown[evr_invite::kCodeItem], "Q7X2");
+    const int settled = writes;
+    frames(100);
+    EXPECT_EQ(writes, settled);  // not for ever
 }

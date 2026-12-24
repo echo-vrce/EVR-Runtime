@@ -133,6 +133,11 @@ inline std::uint64_t SelectedRarity(Reader rd, std::uint64_t obj, std::uint32_t 
   return rarity;
 }
 
+/// The item card's default text colour, 0.855 three times.
+inline bool IsCardGrey(const std::uint32_t (&rgb)[3]) {
+  return rgb[0] == 0x3f5adadc && rgb[1] == rgb[0] && rgb[2] == rgb[0];
+}
+
 // Tint bookkeeping: a tinted element's own colour is saved once and handed back when it next shows another rarity.
 class TintTable {
  public:

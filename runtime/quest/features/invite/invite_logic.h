@@ -18,7 +18,7 @@ constexpr std::size_t kMaxLine = 4096;  // invite_pc.cpp kMaxLine
 /// What a click metric asks for (invite_pc.cpp OnMetric). Only lines with "panel_type":"deep_linking" count.
 struct Click {
     enum Kind { kNone, kCreate, kJoinCreated, kRegenerate, kJoinCode, kJoinNoCode } kind = kNone;
-    std::string region, expires, code;  // create: region + expires; join code: code
+    std::string gameType, region, expires, code;  // create: the first three; join code: code
 };
 Click ParseClick(const std::string& line);
 const char* ClickName(Click::Kind k);  // for logs: the kind only, never the line
@@ -34,10 +34,9 @@ bool ParseGuid(const std::string& id, std::uint8_t out[16]);
 std::string RegionCode(const std::string& label, bool regionsOk, const std::string& regionsBody);
 bool RegionNeedsLookup(const std::string& label);  // false for "", "default", "auto", "<notset>"
 
-/// invite_pc.cpp 0.10.4 request bodies: invite/regions {"experience":"social"} and invite/create {"experience",
-/// "region","expires_s"}, each with "group_id" only when a guild is picked ("" = the main /set-lobby guild).
-std::string RegionsBody(const std::string& guild);
-std::string CreateBody(const std::string& code, long long seconds, const std::string& guild);
+/// invite/regions' body: "group_id" only when a guild is picked ("" = the main /set-lobby guild). invite/create's body is
+/// evr_invite::CreateBody (menu/match_type.h), shared with PC.
+std::string RegionsBody(const std::string& guild, const std::string& experience = "social");
 
 /// Atlas's answers (invite_pc.cpp Create / Resolve), from the reply.
 evr_invite::Result ReadCreate(bool ok, const std::string& body, const std::string& error);
