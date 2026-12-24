@@ -10,11 +10,23 @@
 #include <mutex>
 
 #include "evr/core.h"
+#include "evr/log_writer.h"
 
 namespace evr {
 namespace {
 
-std::mutex g_logMutex;
+LogWriter g_logWriter;  // static, never freed: other threads log until the process is gone
+char g_logPath[MAX_PATH] = {};
+
+void WriteLog(const char* bytes, std::size_t size, void*) {
+  // Opened anew for every batch: the player may delete or move the file while the game runs.
+  HANDLE f = CreateFileA(g_logPath, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS,
+                         FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (f == INVALID_HANDLE_VALUE) return;
+  DWORD wrote = 0;
+  WriteFile(f, bytes, static_cast<DWORD>(size), &wrote, nullptr);
+  CloseHandle(f);
+}
 
 std::wstring Wide(const std::string& s) {
   if (s.empty()) return {};
@@ -75,12 +87,23 @@ void Log(LogLevel level, const char* format, ...) {
   SYSTEMTIME t;
   GetLocalTime(&t);
   const char* tag = level == LogLevel::Info ? "I" : level == LogLevel::Warning ? "W" : "E";
-  std::lock_guard<std::mutex> lock(g_logMutex);
-  if (FILE* f = std::fopen((PluginsDir() + "\\evr-runtime.log").c_str(), "ab")) {
-    std::fprintf(f, "%02d:%02d:%02d.%03d %s %s\r\n", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, tag, line);
-    std::fclose(f);
+  char whole[sizeof(line) + 32];
+  const int n = std::snprintf(whole, sizeof(whole), "%02d:%02d:%02d.%03d %s %s\r\n", t.wHour, t.wMinute, t.wSecond,
+                              t.wMilliseconds, tag, line);
+  if (n <= 0) return;
+  static const bool threaded = [] {
+    std::snprintf(g_logPath, sizeof(g_logPath), "%s\\evr-runtime.log", PluginsDir().c_str());
+    return g_logWriter.Start(&WriteLog, nullptr);
+  }();
+  if (threaded) {
+    g_logWriter.Push(whole, static_cast<std::size_t>(n));
+  } else {
+    WriteLog(whole, static_cast<std::size_t>(n), nullptr);
   }
 }
+
+void FlushLog(unsigned ms) { g_logWriter.Flush(ms); }
+void FinishLog() { g_logWriter.Finish(); }
 
 // Ends this run as the updater's relaunch does: a normal exit from here would run DLL detaches under the game's threads.
 bool RestartGame() {
@@ -102,6 +125,7 @@ bool RestartGame() {
   }
   CloseHandle(pi.hThread);
   CloseHandle(pi.hProcess);
+  FlushLog(2000);
   TerminateProcess(GetCurrentProcess(), 0);
   return true;
 }

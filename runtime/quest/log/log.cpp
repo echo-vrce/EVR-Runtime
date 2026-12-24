@@ -23,9 +23,14 @@
 namespace evr {
 enum class LogLevel { Info, Warning, Error };
 void Log(LogLevel level, const char* format, ...) __attribute__((weak));
+void FlushLog(unsigned ms) __attribute__((weak));
 }  // namespace evr
 
 namespace evr::quest::log {
+
+void Flush(unsigned ms) {
+    if (&evr::FlushLog != nullptr) evr::FlushLog(ms);
+}
 
 void Log(const char* fmt, ...) {
     char msg[1024];

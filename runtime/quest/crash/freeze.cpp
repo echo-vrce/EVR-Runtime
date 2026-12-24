@@ -139,6 +139,7 @@ u64 NowMs() {  // stands still while the headset sleeps
 }
 
 std::string LogEnd(const std::string& path) {
+    log::Flush(500);  // takes no lock and gives up by itself
     const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return {};
     const off_t size = lseek(fd, 0, SEEK_END), from = size > static_cast<off_t>(kLogBytes) ? size - static_cast<off_t>(kLogBytes) : 0;

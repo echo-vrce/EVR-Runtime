@@ -59,3 +59,4 @@ puts a PC pack right that has either wrong.
 
 The Christmas lobby is not the add-on's as it is: `xmas_fix.py` (with `xmas_hub_tris.txt`) corrects it and `xmas_check.py` checks it, see
 `runtime/quest/features/maps/README.md`. `python -I xmas_check.py --work <work>` shows the faults in the add-on's own data.
+Its "make it snow" storm is made thicker and kept inside its room by `xmas_storm.py`, which the PC map uses too.

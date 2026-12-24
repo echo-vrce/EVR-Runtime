@@ -82,7 +82,7 @@ bool Install(void* libr15, std::uint64_t bias, const std::string& root) {
     void* const app = Resolve(libr15, bias, kApp);
     if (show == nullptr || app == nullptr) return log::Log("quit: off: not the known game library"), false;
     InstallAt({reinterpret_cast<void* (*)()>(app), [](void* a) { ANativeActivity_finish(static_cast<ANativeActivity*>(a)); },
-               [] { _exit(0); }, kWaitMs});
+               [] { log::Flush(1000), _exit(0); }, kWaitMs});
     const hook::Result r = hook::Install(show, reinterpret_cast<void*>(&OnQuit), &g_stock);
     log::Log("quit: %s", r ? "ready" : r.reason.c_str());
     return r.ok;

@@ -137,6 +137,7 @@ extern "C" __attribute__((visibility("default"))) int EvrRuntimeStart(const char
     // Crash safety (lane CS1, crash/): the [EVR.CRASH] handler and the hook-read guard, one line
     // "crash log on, guard on"; with evr-off-crashlog AND evr-off-guard nothing is installed and no line is logged.
     const std::string dataDir = DataDirBesideSelf();
+    log::Flush(5000);  // a full log has been moved aside before the crash handler opens the file for itself
     crash::StartSafety(root, dataDir.empty() ? "" : dataDir + "/evr-runtime.log");
     freeze::Start(root, dataDir.empty() ? "" : dataDir + "/evr-runtime.log");
     std::string why;

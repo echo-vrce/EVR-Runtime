@@ -205,6 +205,7 @@ void WriteLine(int sig, siginfo_t* si, void* ucv) {
     WhereTo(m, lr);
     m.s(" tid ");
     m.dec(Tid());
+    log::Flush(500);  // what led up to it comes first, and is not lost when the process ends here
     if (g_fd >= 0) {  // the log file's own format: "HH:MM:SS.mmm E <line>"
         timespec ts{};
         clock_gettime(CLOCK_REALTIME, &ts);

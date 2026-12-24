@@ -10,6 +10,10 @@ namespace evr {
 // ---- log: <game>\plugins\evr-runtime.log ----
 enum class LogLevel { Info, Warning, Error };
 void Log(LogLevel level, const char* format, ...);
+/// A thread of the log's own writes the file. Waits until it has written what was logged so far, `ms` at most: before the
+/// process is ended. Safe in a crash handler.
+void FlushLog(unsigned ms);
+void FinishLog();  // PC: from DllMain when the process ends
 
 // ---- memory ----
 bool IsReadable(const void* at, std::size_t length);

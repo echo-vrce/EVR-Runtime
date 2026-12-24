@@ -6,4 +6,7 @@ namespace evr::quest::log {
 
 void Log(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 
+// Waits until the log file has what was logged so far, `ms` at most. Safe in a signal handler.
+void Flush(unsigned ms);
+
 }  // namespace evr::quest::log

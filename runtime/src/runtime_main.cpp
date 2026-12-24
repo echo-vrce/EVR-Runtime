@@ -245,7 +245,8 @@ extern "C" __declspec(dllexport) int EvrRuntimeStart(const char* version) {
   return 0;
 }
 
-BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID) {
+BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID ending) {
   if (reason == DLL_PROCESS_ATTACH) DisableThreadLibraryCalls(h);
+  if (reason == DLL_PROCESS_DETACH && ending != nullptr) evr::FinishLog();
   return TRUE;
 }

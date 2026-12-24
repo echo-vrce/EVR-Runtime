@@ -16,7 +16,10 @@ The add-on's Quest lobby is PC's from before PC's own corrections (the "evr-post
 * six models (80 pieces: lamps, garlands' bulbs, posters' light bars) are not drawn from further than 12 m, the end of their
   only level of detail. FAR, FAR_SMALL;
 * combat opens the wall to its own part of the lobby, and the Christmas lobby was made on top of that. Without combat the
-  wall must be closed, or it is a hole into nothing: hub_mesh(closed=True), as quest_sets.py does for the collision.
+  wall must be closed, or it is a hole into nothing: hub_mesh(closed=True), as quest_sets.py does for the collision;
+* two stock grab poles came through the Christmas wood behind the nutcrackers ("hide" too), and the snowstorm of the
+  "make it snow" button was thin and outside its room (xmas_storm.py);
+* one triangle of the ceiling vent by the fireplace was empty, a hole into nothing ("show").
 
 An actor or a placed piece is hidden the way the add-on hides them: scale 1e-4, in both tables that hold it.
 """
@@ -27,6 +30,7 @@ from pathlib import Path
 
 import numpy as np
 
+import xmas_storm
 from radstore import symbol
 
 HUB = symbol("mpl_lobby_b2_lowspec")
@@ -35,6 +39,7 @@ MESH_GPU = (symbol("CGMeshListResourceAndroidGPU"), HUB)
 ACTORS = (symbol("CActorDataResourceAndroid"), HUB)
 TRANSFORMS = (symbol("CTransformCRAndroid"), HUB)
 PLACED = (symbol("CStaticInstanceModelCRAndroid"), HUB)
+STORM = (symbol("CGParticleEffectResourceAndroid"), xmas_storm.EFFECT)
 MODEL = symbol("CGInstancedModelResourceAndroid")
 MODEL_GPU = symbol("CGInstancedModelResourceAndroidGPU")
 HIDDEN = 1e-4
@@ -338,6 +343,8 @@ def fixed(stock, combat, christmas):
     """({row: new bytes}, the lobby's triangles for use with combat). Arguments: read((type, name)) -> bytes of the stock
     game, of combat over it, and of the Christmas add-on over both."""
     out = dict(zip((ACTORS, TRANSFORMS), places(stock(ACTORS), christmas(ACTORS), christmas(TRANSFORMS))))
+    out[ACTORS], out[TRANSFORMS] = xmas_storm.moved(out[ACTORS], out[TRANSFORMS])
+    out[STORM] = xmas_storm.effect(christmas(STORM), "quest")
     lists = [(r(MESH), r(MESH_GPU)) for r in (stock, combat, christmas)]
     out[MESH_GPU] = hub_mesh(*lists, closed=True)
     lobby = Lobby(lambda k: out.get(k) or christmas(k))

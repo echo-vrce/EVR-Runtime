@@ -30,5 +30,8 @@ hide 7 209-255,512-609,1653,4184  # 147: dfd17c75729932ba mpl_lobby_b_cstm_colum
 hide 37 24-25  # 2: dfd17c75729932ba mpl_lobby_b_cstm_column_a
 hide 63 0-123  # 124: f933ad058bd20673 prp_itt_screen_projector_medium
 hide 63 1416-1535,1792-1795  # 124: f9997a0170d7f9c9 prp_itt_screen_projector_medium
+hide 46 924-1023,1280-1303  # 124: 2957fc0453362e00 mpl_lobby_b_grips_straight_med_b
+hide 46 256-379  # 124: d8ddc543f7f5f35a mpl_lobby_b_grips_straight_med_b
+show 8 3720  # 1: the vent corner by the fireplace (17.5, 5.4, 8.7): the add-on emptied it and nothing of its own stands there
 show 63 440-511,768-927  # 232: a7425b156476593f prp_itt_screen_projector_medium_curved
 show 63 256-439,1744-1791  # 232: e05060f55a936a97 prp_itt_screen_projector_medium_curved

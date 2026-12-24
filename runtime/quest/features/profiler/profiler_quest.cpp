@@ -997,6 +997,7 @@ void Install(void* libr15, std::uint64_t bias, const std::string& root) {
         if (!r.ok) log::Log("profiler: the game's log not timed: %s", r.reason.c_str());
     }
     // The end of the private log first: this start's lines so far and the last run's, a crash line included.
+    log::Flush(500);
     std::string before = evr::ReadFile(evr::DataDir() + "/evr-runtime.log");
     if (before.size() > 192 * 1024) before.erase(0, before.find('\n', before.size() - 192 * 1024) + 1);
     if (!before.empty()) g_runtimeLog.Write(RedactLines(before) + "---- lines from here on belong to this run ----\n");

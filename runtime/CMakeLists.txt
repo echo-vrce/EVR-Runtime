@@ -87,6 +87,7 @@ add_executable(evr_tests
   tests/core/test_gpu_memory.cpp
   tests/core/test_listener_threads.cpp src/cdn/cdn_terminal_pc.cpp src/updates/updates_pc.cpp
   tests/core/test_launch_args.cpp
+  tests/core/test_log_writer.cpp
   tests/core/test_seh.cpp src/core/seh_pc.cpp)
 target_link_libraries(evr_tests PRIVATE evr_friends_logic GTest::gtest_main nlohmann_json::nlohmann_json zlibstatic)
 target_include_directories(evr_tests PRIVATE ${zlib_SOURCE_DIR} ${zlib_BINARY_DIR})

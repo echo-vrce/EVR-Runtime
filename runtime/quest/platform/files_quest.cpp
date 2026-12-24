@@ -1,5 +1,6 @@
 // Files, folders and the log for Android: CONTRACT.md § Files, § Paths, § Log.
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstdarg>
 #include <cstdio>
@@ -17,16 +18,25 @@
 #include <android/log.h>
 #endif
 
+#include "evr/log_writer.h"
 #include "log/tap.h"
 #include "platform/platform.h"
 
 namespace evr {
 namespace {
-std::mutex g_dirMutex;
-std::string g_dataDir;  // under g_dirMutex
-std::mutex g_logMutex;
-std::mutex g_tmpMutex;
-unsigned g_tmpCounter = 0;  // under g_tmpMutex
+// Never destroyed: at exit() other threads still log, and Android ends a process that locks a destroyed mutex.
+struct Kept {
+  std::mutex dirMutex, tmpMutex;
+  std::string dataDir;  // under dirMutex
+  std::string logPath;  // the log's own thread only
+};
+Kept& K() {
+  static Kept* const kept = new Kept;
+  return *kept;
+}
+LogWriter g_logWriter;
+std::atomic<bool> g_ending{false};  // exit() has begun: the process may be gone any moment
+unsigned g_tmpCounter = 0;  // under tmpMutex
 
 bool WriteAll(int fd, const char* p, std::size_t n) {
   while (n > 0) {
@@ -41,17 +51,16 @@ bool WriteAll(int fd, const char* p, std::size_t n) {
   return true;
 }
 
-// The open log file. It stays open (opening it for every line cost the game thread two file-system calls a line) and is
+// The open log file. It stays open (opening it for every line cost two file-system calls a line) and is
 // opened again when the folder changed or the file was deleted. Past kLogMax the old file moves to evr-runtime.1.log,
 // but only at the first line of a process: the crash handler keeps its own descriptor on the file afterwards.
 constexpr off_t kLogMax = 8 * 1024 * 1024;
-int g_logFd = -1;        // under g_logMutex, as are the next two
-std::string g_logPath;
+int g_logFd = -1;        // the log's own thread only, as are the next two
 bool g_logFull = false;
 
 int LogFile(const std::string& path) {
   struct stat st {};
-  if (g_logFd >= 0 && path == g_logPath && ::fstat(g_logFd, &st) == 0 && st.st_nlink > 0) {
+  if (g_logFd >= 0 && path == K().logPath && ::fstat(g_logFd, &st) == 0 && st.st_nlink > 0) {
     if (st.st_size < 4 * kLogMax) return g_logFd;
     if (!g_logFull) {
       static const char kFull[] = "(this log is full: later lines go to the Android log only)\n";
@@ -61,25 +70,31 @@ int LogFile(const std::string& path) {
     return -1;
   }
   if (g_logFd >= 0) ::close(g_logFd);
-  if (path != g_logPath && ::stat(path.c_str(), &st) == 0 && st.st_size > kLogMax)
+  if (path != K().logPath && ::stat(path.c_str(), &st) == 0 && st.st_size > kLogMax)
     ::rename(path.c_str(), (path.substr(0, path.size() - 4) + ".1.log").c_str());
   g_logFd = ::open(path.c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
-  g_logPath = path;
+  K().logPath = path;
   g_logFull = false;
   return g_logFd;
+}
+
+void WriteLog(const char* bytes, std::size_t size, void*) {
+  const std::string dir = DataDir();
+  const int fd = dir.empty() ? -1 : LogFile(dir + "/evr-runtime.log");
+  if (fd >= 0) WriteAll(fd, bytes, size);
 }
 }  // namespace
 
 void SetDataDir(const std::string& dir) {
   std::string d = dir;
   while (d.size() > 1 && d.back() == '/') d.pop_back();
-  std::lock_guard<std::mutex> lock(g_dirMutex);
-  g_dataDir = d;
+  std::lock_guard<std::mutex> lock(K().dirMutex);
+  K().dataDir = d;
 }
 
 std::string DataDir() {
-  std::lock_guard<std::mutex> lock(g_dirMutex);
-  return g_dataDir;
+  std::lock_guard<std::mutex> lock(K().dirMutex);
+  return K().dataDir;
 }
 
 // core.h's paths. On PC they hang off the folder of echovr.exe; on Quest everything the runtime writes lives under the
@@ -106,7 +121,7 @@ std::string ReadFile(const std::string& path) {
 bool WriteFileAtomic(const std::string& path, const std::string& bytes) {
   unsigned n;
   {
-    std::lock_guard<std::mutex> lock(g_tmpMutex);
+    std::lock_guard<std::mutex> lock(K().tmpMutex);
     n = ++g_tmpCounter;
   }
   // Unique per process and call, so two writers of one path never share a temporary file.
@@ -153,8 +168,7 @@ void Log(LogLevel level, const char* format, ...) {
   std::fprintf(stderr, "EVR %s %s\n", tag, line);
 #endif
   if (const auto tap = quest::log::g_tap.load(std::memory_order_acquire)) tap(tag, line);
-  const std::string dir = DataDir();
-  if (dir.empty()) return;
+  if (DataDir().empty()) return;
   timeval tv {};
   ::gettimeofday(&tv, nullptr);
   tm t {};
@@ -162,9 +176,24 @@ void Log(LogLevel level, const char* format, ...) {
   char out[2200];
   const int n = std::snprintf(out, sizeof(out), "%02d:%02d:%02d.%03d %s %s\n", t.tm_hour, t.tm_min, t.tm_sec,
                               static_cast<int>(tv.tv_usec / 1000), tag, line);
-  std::lock_guard<std::mutex> lock(g_logMutex);
-  const int fd = LogFile(dir + "/evr-runtime.log");
-  if (fd >= 0 && n > 0) WriteAll(fd, out, std::min(static_cast<std::size_t>(n), sizeof(out) - 1));
+  if (n <= 0) return;
+  const std::size_t size = std::min(static_cast<std::size_t>(n), sizeof(out) - 1);
+  // The file is written by a thread of its own: a slow write here would hold the game's frame (evr/log_writer.h).
+  static const bool threaded = [] {
+    const bool ok = g_logWriter.Start(&WriteLog, nullptr);
+    if (ok) std::atexit([] { g_ending.store(true), FlushLog(500); });
+    return ok;
+  }();
+  if (threaded) {
+    g_logWriter.Push(out, size);
+    if (g_ending.load(std::memory_order_relaxed)) FlushLog(200);
+  } else {
+    static std::mutex one;
+    std::lock_guard<std::mutex> lock(one);
+    WriteLog(out, size, nullptr);
+  }
 }
+
+void FlushLog(unsigned ms) { g_logWriter.Flush(ms); }
 
 }  // namespace evr
