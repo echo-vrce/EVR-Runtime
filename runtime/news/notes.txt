@@ -1,3 +1,2 @@
-1.0.0
-- A busy drive cannot freeze the game
-- The menu shows the build number
+1.0.1
+- Your microphone works again on PC
