@@ -8,6 +8,7 @@
 // address or an account id (only lengths and counts).
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -74,6 +75,7 @@ enum class TokenEvent {
     kNone,          // nothing new to say
     kCached,        // a valid cached token was returned
     kRetryWait,     // inside the retry window after a failure: ""
+    kNotLoggedIn,   // the server has no login with our key (yet): "", asked again soon
     kNoCredentials, // no base or no credentials: "" (retry window starts)
     kIssued,        // a new token was issued
     kRequestFailed, // non-200 or unreachable
@@ -88,13 +90,20 @@ public:
     /// Blocking (HTTP). `nowMs` a monotonic clock. Returns "" when there is no token; `*event` what happened.
     std::string Get(std::uint64_t nowMs, const std::string& base, const std::string& discordId,
                     const std::string& password, const HttpFn& http, TokenEvent* event, long* httpStatus);
+    /// The same with the key of the game's login (social/login_key.h) instead of a password.
+    std::string GetByLogin(std::uint64_t nowMs, const std::string& base, const HttpFn& http, TokenEvent* event, long* httpStatus);
+    /// The player's Discord id as the reply to a login key has it, else 0. Never waits.
+    std::uint64_t Account() const { return account_.load(); }
     /// The token if there is a valid one, "" otherwise and while a request runs. Never waits: for the game's thread.
     std::string Ready(std::uint64_t nowMs);
     std::uint64_t ExpiresAtMs() const { return expiresAtMs_; }
     void Clear();
 
 private:
+    std::string Exchange(std::uint64_t now, const std::string& base, const std::string& body, const HttpFn& http, bool byLogin,
+                         TokenEvent* event, long* httpStatus);
     std::mutex mutex_;
+    std::atomic<std::uint64_t> account_{0};
     std::string access_;
     std::uint64_t expiresAtMs_ = 0;
     std::uint64_t retryAtMs_ = 0;

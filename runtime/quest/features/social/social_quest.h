@@ -14,7 +14,8 @@
 //   3. the game's config.json (`<media>/<pkg>/config.json`): apiservice_host + the discordid/password of
 //                            loginservice_host, the same exchange (social_pc.cpp:72-96, :313-342);
 //   4. the web session of features/login (SetSessionSource): a fresh install's source, no password anywhere;
-//   5. `evr-social-gametoken` (an empty file) -> the token the GAME holds after its own login (the environment global
+//   5. the game's own login (social/login_key.h): a player linked with the server's code, no password and no web session;
+//   6. `evr-social-gametoken` (an empty file) -> the token the GAME holds after its own login (the environment global
 //                            CNSLoggedInUserAccessToken, F1's candidate); not known to be accepted by the service.
 // The service base for every feature: `evr-social-service`, else the game config's apiservice_host.
 // No function here logs a token, a password, an address or an account id.

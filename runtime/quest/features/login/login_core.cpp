@@ -65,6 +65,19 @@ int Backoff(int failures) { return std::min(300, 5 << std::min(failures, 6)); }
 }  // namespace
 
 std::string DefaultGameConfig() {
+    return R"({
+  "apiservice_host": "http://global.echovrce.com:80/api",
+  "configservice_host": "ws://global.echovrce.com:80/config",
+  "loginservice_host": "ws://global.echovrce.com:80/login",
+  "matchingservice_host": "ws://global.echovrce.com:80/matching",
+  "serverdb_host": "ws://global.echovrce.com:80/serverdb",
+  "transactionservice_host": "ws://global.echovrce.com:80/transaction",
+  "publisher_lock": "echovrce"
+}
+)";
+}
+
+std::string OldDefaultGameConfig() {
     json c;
     c["apiservice_host"] = "https://g.echovrce.com";
     c["configservice_host"] = "ws://g.echovrce.com:80/config";
@@ -100,7 +113,8 @@ std::string RedirectApi(const std::string& gameUrl, const std::string& apiHost) 
     static const std::string kOld = "readyatdawn.com";
     const bool dead = host.size() >= kOld.size() && host.compare(host.size() - kOld.size(), kOld.size(), kOld) == 0;
     const bool lan = host.compare(0, 8, "192.168.") == 0 || host.compare(0, 3, "10.") == 0;
-    if (!dead && !lan) return "";
+    const bool builtIn = host == "g.echovrce.com";  // what the kit writes into libr15 (quest/kit/make_table.py)
+    if (!dead && !lan && !builtIn) return "";
     if (HostOf(apiHost) == host) return "";
     return apiHost + "/api";
 }

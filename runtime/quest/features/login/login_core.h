@@ -27,8 +27,12 @@ namespace evr::quest::login {
 // ---- the server address of a fresh install ----
 
 /// What the runtime writes to <media>/<package>/config.json when the file does not exist: EchoVRCE's public addresses
-/// for every service the game and the runtime read, and nothing about a player.
+/// for every service the game and the runtime read, and nothing about a player. The same text as the official file,
+/// https://github.com/EchoVRCE/echovrce src/config.json: keep it so.
 std::string DefaultGameConfig();
+/// What the runtime wrote up to 0.11.13. A config.json that still is exactly this becomes DefaultGameConfig(); it is the
+/// same server under its other name, so the stored session goes with it.
+std::string OldDefaultGameConfig();
 
 /// The HTTP key and whether the file already signs the player in by password (then this feature adds nothing).
 struct ConfigView {
@@ -40,7 +44,7 @@ struct ConfigView {
 ConfigView ReadConfig(const std::string& fileContents);
 
 /// The game's own API address (hard-coded in libr15, no config key): the replacement, or "" to leave it. Only a dead
-/// readyatdawn.com address, or a private LAN one a test build left behind, is replaced.
+/// readyatdawn.com address, the kit's own g.echovrce.com, or a private LAN one a test build left behind, is replaced.
 std::string RedirectApi(const std::string& gameUrl, const std::string& apiHost);
 
 // ---- the session ----

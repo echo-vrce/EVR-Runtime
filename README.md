@@ -88,8 +88,9 @@ it: the game itself refuses the switch.
 | `queue_estimate_scale` | `1` | Test aid: multiplies the queue estimate before the bar reads it. |
 | `log_events` | `0` | Dev aid: log the first N distinct component events. |
 
-Social features read the Atlas address (`apiservice_host`) and login credentials from the game's own
-`_local\config.json`.
+Social features read the Atlas address (`apiservice_host`) from the game's own `_local\config.json`. They sign in by
+the game's own login, so a player who linked with the code needs no password in that file; login credentials in it are
+used when they are there. This needs an Atlas that knows login keys (`runtime/src/social/login_key.h`).
 
 ## Building
 

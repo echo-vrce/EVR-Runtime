@@ -82,11 +82,15 @@ TEST(LoginConfig, DefaultHasServersAndNobody) {
     const ConfigView v = ReadConfig(text);
     EXPECT_TRUE(v.parsed);
     EXPECT_FALSE(v.passwordLogin);
-    EXPECT_EQ(v.apiHost, "https://g.echovrce.com");
+    EXPECT_EQ(v.apiHost, "http://global.echovrce.com:80");
     EXPECT_EQ(text.find('?'), std::string::npos);  // no query: no account, no password
     const json j = json::parse(text);
     for (const char* k : {"loginservice_host", "configservice_host", "matchingservice_host", "transactionservice_host"})
-        EXPECT_EQ(j[k].get<std::string>().rfind("ws://g.echovrce.com:80/", 0), 0u) << k;
+        EXPECT_EQ(j[k].get<std::string>().rfind("ws://global.echovrce.com:80/", 0), 0u) << k;
+    EXPECT_EQ(j["apiservice_host"], "http://global.echovrce.com:80/api");  // the official file's
+    // A headset that still has the config of an earlier version is told from one that somebody edited.
+    EXPECT_NE(OldDefaultGameConfig(), text);
+    EXPECT_EQ(ReadConfig(OldDefaultGameConfig()).apiHost, "https://g.echovrce.com");
 }
 
 TEST(LoginConfig, PasswordAndKeyAreSeen) {
@@ -104,6 +108,7 @@ TEST(LoginConfig, ApiAddress) {
     EXPECT_EQ(RedirectApi("http://192.168.1.2:80/api", "http://192.168.1.2:7350"), "");
     EXPECT_EQ(RedirectApi("https://127.0.0.1:9", h), "");
     EXPECT_EQ(RedirectApi("http://g.echovrce.com:80/api", h), "");
+    EXPECT_EQ(RedirectApi("http://g.echovrce.com:80/api", ReadConfig(DefaultGameConfig()).apiHost), "http://global.echovrce.com:80/api");
     EXPECT_EQ(RedirectApi("https://notreadyatdawn.com.example.org/", h), "");
     EXPECT_EQ(RedirectApi("https://api.readyatdawn.com", ""), "");
 }

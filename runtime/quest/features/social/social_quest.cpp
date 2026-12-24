@@ -15,6 +15,7 @@
 #include "log/log.h"
 #include "game/switches.h"
 #include "platform/platform.h"
+#include "social/login_key.h"
 
 namespace evr::quest::social {
 namespace {
@@ -42,6 +43,8 @@ struct State {
     void* getGlobal = nullptr;
     void* getString = nullptr;
     TokenCache cache;
+    TokenCache byLogin;  // the token of the game's own login
+    TokenEvent lastLoginEvent = TokenEvent::kNone;
     TokenEvent lastEvent = TokenEvent::kNone;
     bool saidNoSource = false;
     int lastSource = -1;
@@ -159,6 +162,8 @@ InstallResult Install(const std::string& root, std::uint64_t libr15Bias, const s
     s.bias = 0;
     s.getGlobal = s.getString = nullptr;
     s.cache.Clear();
+    s.byLogin.Clear();
+    s.lastLoginEvent = TokenEvent::kNone;
     s.lastEvent = TokenEvent::kNone;
     s.saidNoSource = false;
     s.lastSource = -1;
@@ -242,9 +247,8 @@ std::string TokenFrom(bool mayWait) {
     if (exchange != nullptr) {
         TokenEvent ev;
         long status = 0;
-        if (!mayWait) return s.cache.Ready(NowMs());
-        const std::string t = s.cache.Get(NowMs(), base, id, pw, PostJson, &ev, &status);
-        {
+        const std::string t = !mayWait ? s.cache.Ready(NowMs()) : s.cache.Get(NowMs(), base, id, pw, PostJson, &ev, &status);
+        if (mayWait) {
             std::lock_guard<std::mutex> lock(s.mutex);
             if (ev != TokenEvent::kCached && ev != TokenEvent::kRetryWait && ev != s.lastEvent)
                 log::Log("social token exchange (%s) %s status=%ld", exchange, TokenEventName(ev), status);
@@ -259,6 +263,21 @@ std::string TokenFrom(bool mayWait) {
         const std::string t = g_sessionToken();
         if (!t.empty()) {
             said(4, "the player's web session", t.size());
+            return t;
+        }
+    }
+    // A player who linked with the server's own code has no password and no web session, only the game's login.
+    if (!base.empty() && evr_social::login_key::Declared()) {
+        TokenEvent ev = TokenEvent::kCached;
+        long status = 0;
+        const std::string t = mayWait ? s.byLogin.GetByLogin(NowMs(), base, PostJson, &ev, &status) : s.byLogin.Ready(NowMs());
+        if (ev != TokenEvent::kCached && ev != TokenEvent::kRetryWait) {
+            std::lock_guard<std::mutex> lock(s.mutex);
+            if (ev != s.lastLoginEvent) log::Log("social token by the game's login: %s status=%ld", TokenEventName(ev), status);
+            s.lastLoginEvent = ev;
+        }
+        if (!t.empty()) {
+            said(5, "the game's login", t.size());
             return t;
         }
     }
@@ -297,7 +316,8 @@ std::uint64_t AccountId() {
         if (!S().stageB) return 0;
         if (S().account != 0) return S().account;
     }
-    return g_sessionAccount != nullptr ? g_sessionAccount() : 0;
+    const std::uint64_t session = g_sessionAccount != nullptr ? g_sessionAccount() : 0;
+    return session != 0 ? session : S().byLogin.Account();
 }
 
 }  // namespace evr::quest::social

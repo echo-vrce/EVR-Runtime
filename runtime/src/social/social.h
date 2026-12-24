@@ -1,8 +1,9 @@
 // social/social.h: the player's friends and party, from Atlas (Nakama REST with the player's own Bearer token).
 //
-// The token comes from Atlas's POST /evr/runtime/token with the discordid and password the game's own login already
-// sends (the loginservice_host of the game's _local\config.json). The REST base is that file's apiservice_host. The
-// password is read, sent to that endpoint and nothing else; it is never logged.
+// The token comes from Atlas's POST /evr/runtime/token: with the key of the game's own login (social/login_key.h), so a
+// player who linked with the code needs nothing else, or with the discordid and password of the loginservice_host in the
+// game's _local\config.json when it has them. The REST base is that file's apiservice_host. The password is read, sent to
+// that endpoint and nothing else; it is never logged.
 //
 // The roster is fetched by a worker (GET /v2/friend, mutual friends only) and put in use on the game-loop thread
 // (roster_cell.h). Clicks and the party calls read it from other threads too, so Friends() hands out a list to hold.
@@ -69,8 +70,8 @@ void RefreshSoon();
 std::string ServiceBase();
 std::string Token();
 
-/// Any thread: the player's account id (the discordid of the game's login config), 0 when there is none. Never
-/// logged.
+/// Any thread, never waits: the player's account id (the discordid of the game's login config, or as Atlas told us with
+/// the token), 0 while there is none. Never logged.
 std::uint64_t AccountId();
 
 /// Worker threads only: POST /v2/rpc/<id>?unwrap with `json` and the player's token. Not ok when there is no base or
@@ -79,7 +80,8 @@ struct RpcReply {
   bool ok = false;     // 200
   long status = 0;
   std::string body;    // the RPC's answer on 200, else Atlas's error object
-  std::string error;   // the error's message, when there is one
+  std::string error;   // the error's message, when there is one. Without a request: no_address, not_logged_in (the game
+                       // is not yet), login_refused (the config's password), server_old, unreachable, no_token
 };
 RpcReply CallRpc(const std::string& id, const std::string& json);
 

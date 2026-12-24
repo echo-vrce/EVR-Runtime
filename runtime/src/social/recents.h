@@ -89,4 +89,13 @@ inline Recent::State AfterRequest(const RpcReply& r) {
   return r.error == "rate_limited" ? Recent::State::kWait : Recent::State::kFailed;
 }
 
+/// The page's line when the list could not be read: what the player can do about it, in at most 32 characters.
+inline const char* WhyNoRecents(const RpcReply& r) {
+  if (r.error == "not_logged_in") return "NOT LOGGED IN YET";
+  if (r.error == "login_refused") return "PASSWORD IN CONFIG.JSON REFUSED";
+  if (r.error == "unreachable") return "SERVER NOT REACHED";
+  if (r.error == "server_old" || r.status == 404) return "THIS SERVER NEEDS AN UPDATE";
+  return "NOT AVAILABLE RIGHT NOW";
+}
+
 }  // namespace evr_social

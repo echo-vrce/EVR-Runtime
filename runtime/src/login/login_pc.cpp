@@ -16,10 +16,12 @@
 #include <string>
 
 #include <windows.h>
+#include <bcrypt.h>
 
 #include <nlohmann/json.hpp>
 
 #include "evr/core.h"
+#include "social/login_key.h"
 
 #ifndef EVR_BUILD
 #define EVR_BUILD "dev"
@@ -77,6 +79,21 @@ std::string ChannelSetting() {
   return "stable";
 }
 
+std::string Sha256Hex(const std::string& s) {
+  BCRYPT_ALG_HANDLE alg = nullptr;
+  if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0) return "";
+  std::uint8_t digest[32] = {};
+  BCRYPT_HASH_HANDLE h = nullptr;
+  bool ok = BCryptCreateHash(alg, &h, nullptr, 0, nullptr, 0, 0) == 0;
+  ok = ok && BCryptHashData(h, reinterpret_cast<PUCHAR>(const_cast<char*>(s.data())), static_cast<ULONG>(s.size()), 0) == 0;
+  ok = ok && BCryptFinishHash(h, digest, sizeof(digest), 0) == 0;
+  if (h) BCryptDestroyHash(h);
+  BCryptCloseAlgorithmProvider(alg, 0);
+  std::string out;
+  for (std::uint8_t b : digest) (out += "0123456789abcdef"[b >> 4]) += "0123456789abcdef"[b & 15];
+  return ok ? out : "";
+}
+
 void Declare(void* json, SetStringFn setString, SetIntFn setInt, const char* where) {
   setString(json, "evr_runtime|version", g_version.c_str());
   setString(json, "evr_runtime|build", EVR_BUILD);
@@ -86,6 +103,11 @@ void Declare(void* json, SetStringFn setString, SetIntFn setInt, const char* whe
   if (channel.empty()) channel = g_channel;
   setString(json, "evr_runtime|channel", channel.c_str());
   setInt(json, "evr_runtime|social", kSocialLevel);
+  static const std::string key = Sha256Hex(evr_social::login_key::Secret());
+  if (!key.empty()) {
+    setString(json, "evr_runtime|login_key", key.c_str());
+    evr_social::login_key::DeclaredFlag() = true;
+  }
   evr::Log(evr::LogLevel::Info, "[EVR.LOGIN] declared evr_runtime to %s version=%s build=%s channel=%s platform=pc social=%d",
            where, g_version.c_str(), EVR_BUILD, channel.c_str(), kSocialLevel);
 }

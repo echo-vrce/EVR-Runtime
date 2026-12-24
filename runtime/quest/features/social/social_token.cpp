@@ -7,6 +7,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "social/login_key.h"
+
 namespace evr::quest::social {
 namespace {
 
@@ -167,6 +169,7 @@ const char* TokenEventName(TokenEvent e) {
         case TokenEvent::kNone: return "none";
         case TokenEvent::kCached: return "cached";
         case TokenEvent::kRetryWait: return "retry-wait";
+        case TokenEvent::kNotLoggedIn: return "not-logged-in-yet";
         case TokenEvent::kNoCredentials: return "no-credentials";
         case TokenEvent::kIssued: return "issued";
         case TokenEvent::kRequestFailed: return "request-failed";
@@ -187,6 +190,7 @@ void TokenCache::Clear() {
     access_.clear();
     expiresAtMs_ = 0;
     retryAtMs_ = 0;
+    account_ = 0;
 }
 
 std::string TokenCache::Ready(std::uint64_t now) {
@@ -196,6 +200,18 @@ std::string TokenCache::Ready(std::uint64_t now) {
 
 std::string TokenCache::Get(std::uint64_t now, const std::string& base, const std::string& discordId,
                             const std::string& password, const HttpFn& http, TokenEvent* event, long* httpStatus) {
+    nlohmann::json body = nlohmann::json::object();
+    body["discord_id"] = discordId;
+    body["password"] = password;
+    return Exchange(now, base, discordId.empty() || password.empty() ? "" : body.dump(), http, false, event, httpStatus);
+}
+
+std::string TokenCache::GetByLogin(std::uint64_t now, const std::string& base, const HttpFn& http, TokenEvent* event, long* httpStatus) {
+    return Exchange(now, base, "{\"login_key\":\"" + evr_social::login_key::Secret() + "\"}", http, true, event, httpStatus);
+}
+
+std::string TokenCache::Exchange(std::uint64_t now, const std::string& base, const std::string& body, const HttpFn& http, bool byLogin,
+                                 TokenEvent* event, long* httpStatus) {
     std::lock_guard<std::mutex> lock(mutex_);
     *event = TokenEvent::kNone;
     *httpStatus = 0;
@@ -207,18 +223,21 @@ std::string TokenCache::Get(std::uint64_t now, const std::string& base, const st
         *event = TokenEvent::kRetryWait;
         return "";
     }
-    if (base.empty() || discordId.empty() || password.empty() || !http) {
+    if (base.empty() || body.empty() || !http) {
         retryAtMs_ = now + kTokenRetryMs;
         *event = TokenEvent::kNoCredentials;
         return "";
     }
-    nlohmann::json body = nlohmann::json::object();
-    body["discord_id"] = discordId;
-    body["password"] = password;
-    const HttpReply reply = http(base + "/evr/runtime/token", body.dump(), kTokenReplyMax);
+    const HttpReply reply = http(base + "/evr/runtime/token", body, kTokenReplyMax);
     *httpStatus = reply.status;
     if (!reply.ok || reply.status != 200) {
-        const bool noRoute = NoTokenRoute(reply);
+        const auto refusal = evr_social::login_key::WhyRefused(reply.ok, reply.status, reply.body);
+        if (byLogin && refusal == evr_social::login_key::Refusal::kPending) {
+            retryAtMs_ = now + evr_social::login_key::kPendingRetryMs;
+            *event = TokenEvent::kNotLoggedIn;
+            return "";
+        }
+        const bool noRoute = byLogin ? refusal == evr_social::login_key::Refusal::kOldServer : NoTokenRoute(reply);
         retryAtMs_ = now + (noRoute ? kTokenNoRouteRetryMs : kTokenRetryMs);
         *event = noRoute ? TokenEvent::kNotOnServer : TokenEvent::kRequestFailed;
         return "";
@@ -231,6 +250,8 @@ std::string TokenCache::Get(std::uint64_t now, const std::string& base, const st
         if (at != j.end() && at->is_string()) access_ = ParseTokenFile(at->get<std::string>());
         const auto ex = j.find("expires_in");
         if (ex != j.end() && ex->is_number_integer()) expires = ex->get<long long>();
+        const auto id = j.find("discord_id");
+        if (id != j.end() && id->is_string()) account_ = ParseAccountId(id->get<std::string>());
     }
     if (access_.empty()) {
         retryAtMs_ = now + kTokenRetryMs;
