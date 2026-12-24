@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/evr-manifest", "crates/evr-updater", "crates/evr-sign", "crates/evr-loader", "crates/evr-loader-quest", "crates/evr-http-quest"]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 license-file = "LICENSE"
 

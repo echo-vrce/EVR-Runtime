@@ -14,8 +14,12 @@ This DLL exports the same Oculus Platform C functions `pnsovr` uses (every symbo
 them locally: platform init succeeds, the entitlement check comes back entitled, and the logged-in user / org id /
 username / proof are present. `pnsovr` then runs its **normal** flow and Echo signs in to the community server with its
 own config. **No patching of `pnsovr` is needed.** Friends, rooms, invites and purchases return empty or a
-non-transient "not available" error that the game logs and ignores; the microphone/VoIP calls are present but produce
-no audio (voice is not carried yet).
+non-transient "not available" error that the game logs and ignores; the VoIP calls are present but produce nothing
+(the game encodes and decodes voice itself, with `pnsrad`'s Opus).
+
+The microphone is real (`microphone_pc.h`): `pnsovr` is the game's source of microphone samples, so
+`ovr_Microphone_GetPCM` returns 48 kHz mono sound captured with WASAPI from the microphone chosen in the VR runtime, or
+from the Windows default recording device. `ovrplatform_standin.log` says which one was opened and how loud it is.
 
 The design follows EchoQuestXR (EchoFrame)'s Steam Frame Platform SDK stand-in, ported to Win32.
 
