@@ -1,2 +1,4 @@
-1.0.1
-- Your microphone works again on PC
+1.0.2
+- Quest: boost in Arena
+- Stray effects gone
+- Combat effects can be off
