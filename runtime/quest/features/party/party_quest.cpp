@@ -293,6 +293,46 @@ int DPartyMemberIndex(const void* netGame, const void* userId) {
 void* volatile g_openFriend = nullptr;
 void DOpenFriend(void*, std::uint64_t /*platform*/, std::uint64_t account) { AddFriend(account); }
 
+// A party member's id with their own platform (kPartyMemberId), and where they are (kPartyMemberStatus).
+struct UserId {
+    std::uint64_t platform, account;
+};
+void* volatile g_memberId = nullptr;
+UserId DPartyMemberId(const void* netGame, std::uint32_t index) {
+    UserId id = reinterpret_cast<UserId (*)(const void*, std::uint32_t)>(g_memberId)(netGame, index);
+    if (const std::uint64_t platform = MemberPlatform(index)) id.platform = platform;
+    return id;
+}
+void* volatile g_memberStatus = nullptr;
+const char* DPartyMemberStatus(const void* netGame, std::uint32_t index) {
+    const char* const place = MemberPlace(index);
+    return place != nullptr ? place : reinterpret_cast<const char* (*)(const void*, std::uint32_t)>(g_memberStatus)(netGame, index);
+}
+
+std::uint64_t NetGame() {
+    static guard::Site site("PartyNetGame");
+    const std::uint64_t game = g_r15game.load(std::memory_order_acquire);
+    std::uint64_t net = 0;
+    return game != 0 && guard::Read(site, game + evr::quest::veilnet::pins::kNetGameInGame, &net, 8) ? net : 0;
+}
+std::uint64_t OwnMatchType() {
+    static guard::Site site("PartyMatchType");
+    const std::uint64_t net = NetGame();
+    std::uint64_t lobby = 0, type = 0;
+    if (net == 0 || !guard::Read(site, net + P::kLobbyInNetGame, &lobby, 8) || lobby == 0 ||
+        !guard::Read(site, lobby + P::kGameTypeInLobby, &type, 8))
+        return 0;
+    if (type == ~0ULL && !guard::Read(site, lobby + P::kGameTypeInLobby2, &type, 8)) return 0;
+    return type;
+}
+void (*g_requestProfile)(void*, std::uint64_t, std::uint64_t) = nullptr;
+bool RequestProfile(std::uint64_t platform, std::uint64_t account) {
+    const std::uint64_t net = NetGame();
+    if (net == 0) return false;
+    if (g_requestProfile != nullptr && platform != 0) g_requestProfile(reinterpret_cast<void*>(net), platform, account);
+    return true;
+}
+
 // The tablet's YES / NO dialog (kOpenDialog): its question skips SetText. The script built the data on its own stack.
 void* volatile g_openDialog = nullptr;
 void DOpenDialog(void* node, char* data) {
@@ -304,15 +344,20 @@ void DOpenDialog(void* node, char* data) {
     reinterpret_cast<void (*)(void*, char*)>(g_openDialog)(node, data);
 }
 
-bool HookPin(const evr::quest::game::Pin& pin, void* detour, void* volatile* original) {
+void* FindPin(const evr::quest::game::Pin& pin) {
     void* h = dlopen("libr15.so", RTLD_NOW | RTLD_NOLOAD);
     void* at = h ? dlsym(h, pin.mangled) : nullptr;
     std::uint32_t w = 0;
     if (at == nullptr || reinterpret_cast<std::uint64_t>(at) != g_bias + pin.vaddr || !SafeRead(g_bias + pin.vaddr, &w, 4) ||
         w != pin.first) {
         log::Log("party pin %s differs: not used", pin.label);
-        return false;
+        return nullptr;
     }
+    return at;
+}
+bool HookPin(const evr::quest::game::Pin& pin, void* detour, void* volatile* original) {
+    void* const at = FindPin(pin);
+    if (at == nullptr) return false;
     const hook::Result r = hook::Install(at, detour, const_cast<void**>(original));
     if (!r.ok) log::Log("party: hook %s refused: %s", pin.label, r.reason.c_str());
     return r.ok;
@@ -395,14 +440,17 @@ InstallResult Install(const std::string& root, std::uint64_t libr15Bias, std::ui
     ops.gameState = [] {
         static guard::Site site("PartyGameState");
         std::int32_t state = 0;
-        const std::uint64_t game = g_r15game.load(std::memory_order_acquire);
-        std::uint64_t net = 0;
-        return game != 0 && guard::Read(site, game + evr::quest::veilnet::pins::kNetGameInGame, &net, 8) && net != 0 &&
-                       guard::Read(site, net, &state, 4)
-                   ? state
-                   : evr_party::PopupPlace::kUnknown;
+        const std::uint64_t net = NetGame();
+        return net != 0 && guard::Read(site, net, &state, 4) ? state : evr_party::PopupPlace::kUnknown;
     };
+    ops.matchType = OwnMatchType;
+    g_requestProfile = reinterpret_cast<void (*)(void*, std::uint64_t, std::uint64_t)>(FindPin(P::kRequestProfile));
+    ops.requestProfile = RequestProfile;
     Build(ops);
+    const bool ids = HookPin(P::kPartyMemberId, reinterpret_cast<void*>(&DPartyMemberId), &g_memberId);
+    const bool places = HookPin(P::kPartyMemberStatus, reinterpret_cast<void*>(&DPartyMemberStatus), &g_memberStatus);
+    log::Log("party: member platforms %s, places %s, profiles %s", ids ? "on" : "off", places ? "on" : "off",
+             g_requestProfile != nullptr ? "on" : "off");
     const bool marks = HookPin(P::kIsPartyMember, reinterpret_cast<void*>(&DIsPartyMember), &g_isPartyMember);
     const bool index = HookPin(P::kPartyMemberIndex, reinterpret_cast<void*>(&DPartyMemberIndex), &g_partyMemberIndex);
     log::Log("party: members in a lobby are %s", marks && index ? "recognised by game account" : "NOT all recognised (staging area)");

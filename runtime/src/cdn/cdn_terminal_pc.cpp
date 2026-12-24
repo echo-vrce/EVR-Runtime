@@ -81,7 +81,7 @@ bool Send(std::uint64_t space, std::uint64_t symbol) {
   return evr::SendComponentEvent(space, ev);
 }
 
-/// Someone left our party: a reason that names the party goes, and the scripts write it again if it still holds.
+/// Someone left our party, or a member's profile came: a reason that names the party goes, and the scripts write it again if it still holds.
 void ClearPartyReasons() {
   const int cleared = evr::BlankFollowedUiText();
   if (cleared == 0) return;
@@ -91,7 +91,7 @@ void ClearPartyReasons() {
     for (const Target& t : g_headers) spaces.insert(t.first);
   }
   for (std::uint64_t space : spaces) Send(space, kRedraw);
-  Log(LogLevel::Info, "[EVR.CDN] terminals: %d party reason(s) taken off, someone left the party", cleared);
+  Log(LogLevel::Info, "[EVR.CDN] terminals: %d party reason(s) taken off, the party changed", cleared);
 }
 
 void OnFrame() {

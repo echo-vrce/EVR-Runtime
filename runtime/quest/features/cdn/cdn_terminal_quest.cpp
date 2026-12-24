@@ -142,7 +142,7 @@ void ClearPartyReasons() {
             if (Same(h)) spaces.insert(h.space);
     }
     for (std::uint64_t space : spaces) Send(space, evr_cdn::kRedraw);
-    Log(LogLevel::Info, "[EVR.CDN] terminals: %d party reason(s) taken off, someone left the party", cleared);
+    Log(LogLevel::Info, "[EVR.CDN] terminals: %d party reason(s) taken off, the party changed", cleared);
 }
 
 }  // namespace

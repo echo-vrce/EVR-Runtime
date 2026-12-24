@@ -62,7 +62,7 @@ $Q -o /b/test_party_object $F/tests/test_party_object.cpp $F/party_object.cpp $L
 /b/test_party_object 2>&1 | show; echo "test_party_object exit=${PIPESTATUS[0]}"
 
 echo "=== planted bug (Host returns 0, a copy in /b/plant): exactly one test must fail"
-mkdir -p /b/plant; sed 's/    return g_party.Owner();/    return 0;/' $F/party_object.cpp > /b/plant/party_object.cpp
+mkdir -p /b/plant; sed 's/    return GameId(g_party.Owner());/    return 0;/' $F/party_object.cpp > /b/plant/party_object.cpp
 cmp -s $F/party_object.cpp /b/plant/party_object.cpp && { echo "PLANT DID NOT APPLY"; exit 1; }
 $Q -o /b/test_plant $F/tests/test_party_object.cpp /b/plant/party_object.cpp $LOGC $GT || echo "BUILD FAILED"
 /b/test_plant 2>&1 | grep -E "FAILED  \]|PASSED"; echo "test_plant exit=${PIPESTATUS[0]} (expected non-zero)"

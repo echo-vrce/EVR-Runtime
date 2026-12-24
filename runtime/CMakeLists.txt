@@ -72,6 +72,7 @@ add_executable(evr_tests
   tests/party/test_party_invite.cpp
   tests/party/test_friend_requests.cpp
   tests/party/test_party_share.cpp
+  tests/party/test_party_members.cpp
   tests/content/test_content_sets.cpp
   tests/combat/test_manifest_merge.cpp
   tests/combat/test_data_open.cpp

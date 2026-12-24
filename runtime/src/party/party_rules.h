@@ -241,7 +241,7 @@ enum class EventKind {
 struct Event {
   EventKind kind = EventKind::kUpdated;
   std::uint32_t value = 0;  // kJoinFailed: the game's code; kMember*: the member's index
-  std::uint64_t id = 0;     // kMemberLeft: who
+  std::uint64_t id = 0;     // kMember*: who
 };
 
 /// One player's party. Every method runs under the caller's lock; actions return the requests to send.
@@ -504,7 +504,7 @@ class Party {
       case sym::kJoinNotify:
         if (!two) return false;
         if (a == partyId_ && partyId_ != 0 && !HasMember(b) && AddMember(b, nullptr))
-          Push(EventKind::kMemberJoined, static_cast<std::uint32_t>(MemberCount() - 1));
+          Push(EventKind::kMemberJoined, static_cast<std::uint32_t>(MemberCount() - 1), b);
         return true;
       case sym::kLeaveSuccess:
       case sym::kLeaveFailure:
@@ -586,7 +586,7 @@ class Party {
           members_[static_cast<std::size_t>(at)].data = json;
           Push(EventKind::kMemberUpdated, static_cast<std::uint32_t>(at + 1));
         } else if (AddMember(b, json)) {  // data ahead of the join notice
-          Push(EventKind::kMemberJoined, static_cast<std::uint32_t>(MemberCount() - 1));
+          Push(EventKind::kMemberJoined, static_cast<std::uint32_t>(MemberCount() - 1), b);
         }
         return true;
       }

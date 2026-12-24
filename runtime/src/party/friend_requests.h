@@ -178,6 +178,14 @@ class FriendRequests {
     return false;
   }
 
+  /// Someone asks (again): a request that was skipped or given up on gets a popup, and one that is open and may never have
+  /// been noticed is raised once more.
+  void AskedAgain(std::uint64_t nowMs) {
+    for (auto it = seen_.begin(); it != seen_.end();)
+      it = it->first[0] == 'f' && it->second.popups >= kTries ? seen_.erase(it) : std::next(it);
+    if (phase_ == Phase::kFriend && shown_.kind == Ask::kFriend) Enter(Phase::kParty, nowMs);
+  }
+
   /// The popup went away without an answer (a level loaded): it is raised again.
   void PopupLost(std::uint64_t nowMs) {
     if (phase_ == Phase::kArming || phase_ == Phase::kFriend) Enter(Phase::kParty, nowMs);
