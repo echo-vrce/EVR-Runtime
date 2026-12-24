@@ -23,6 +23,7 @@
 #include "evr/resources.h"
 #include "evr/symbol.h"
 #include "evr/ui_text.h"
+#include "updates/offer_art.h"
 #include "updates/updates.h"
 
 namespace {
@@ -36,6 +37,7 @@ std::mutex g_mutex;
 std::map<std::uint64_t, std::string> g_posted;  // item -> text
 
 constexpr std::uint64_t kCard = 0x27dfdb284b22a843ULL, kPopup = 0x777CF8CEEC9BFD21ULL, kOpenPanel = 0xFB75D76107E450D8ULL;
+constexpr std::uint64_t kPicture = evr_offer_art::kPopupPicture;
 constexpr std::uint64_t kButtonPress = 0x4ECA5FB430C28F17ULL;
 
 /// A game space: only its id at +0x58 is read.
@@ -95,6 +97,7 @@ void* ResolveVA(std::uint64_t) { return nullptr; }
 bool CheckBytes(const void*, const std::uint8_t*, std::size_t) { return false; }
 bool Hook(void*, void*, void**, const char*) { return false; }
 std::string GameDir() { return FAKE_LOADER_DIR; }
+HttpReply Http(const char*, const std::string&, const std::string&, const std::string&, std::size_t) { return {}; }
 void OnFrame(FrameFn fn) { g_frames.push_back(fn); }
 void OnComponentEvent(EventListener fn) { g_events.push_back(fn); }
 void GateComponentEvents(EventGate fn) { g_gates.push_back(fn); }
@@ -204,10 +207,13 @@ TEST(ListenerThreads, UpdatesPanelClicks) {
   EXPECT_EQ(Set(header, "SELF-GOALING PATCH").rfind("UPDATE 9.", 0), 0u);
   EXPECT_EQ(Set(header, "SOMETHING ELSE"), "SOMETHING ELSE");
   EXPECT_EQ(Set(left, "LEARN MORE"), "LEARN MORE");  // the panel is not open
+  EXPECT_EQ(evr_updates::PictureFor(kPicture, 7), 7u);
   Send(Space(1), 1, kCard);                          // the menu shows
   for (int i = 0; i < 200; ++i) Frame();
   EXPECT_EQ(g_opened, 1);  // opened by itself, once
   EXPECT_EQ(Set(left, "LEARN MORE"), "SKIP");
+  EXPECT_EQ(evr_updates::PictureFor(kPicture, 7), evr_offer_art::kStockTexture);  // the stand-in offer has no poster
+  EXPECT_EQ(evr_updates::PictureFor(8, 7), 7u);
   const int s0 = skips(), r0 = starts();
   EXPECT_NE(Send(Space(1), evr::Symbol64("evt_right_btn_clicked"), kPopup).symbol, evr::Symbol64("evt_right_btn_clicked"));
   Sent click{};

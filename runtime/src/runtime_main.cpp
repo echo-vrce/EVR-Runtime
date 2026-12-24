@@ -100,6 +100,15 @@ bool MapsSetting() {
   }
 }
 
+// plugins\config.json "update_art": "<address>" looks for the offered release's poster there (dev aid, updates/offer_art.h).
+std::string UpdateArtSetting() {
+  try {
+    return ReadConfig().value("update_art", std::string());
+  } catch (const nlohmann::json::exception&) {
+    return {};
+  }
+}
+
 bool QueueGateSetting() {
   try {
     return ReadConfig().value("queue_gate", false);
@@ -209,7 +218,7 @@ extern "C" __declspec(dllexport) int EvrRuntimeStart(const char* version) {
   evr_create_join::Install();
   evr_multiplayer::Install();  // the menu cannot begin multiplayer twice
   const int logEvents = LogEventsSetting();
-  evr_updates::Install();  // after the friends panel: its level edits run first
+  evr_updates::Install(UpdateArtSetting());  // after the friends panel: its level edits run first
   evr::LogDistinctEvents(logEvents);
   evr::ProbeUiText(logEvents > 0 ? 3000 : 0);
   evr::InstallEventHook();

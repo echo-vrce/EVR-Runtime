@@ -60,6 +60,7 @@ using Fn = Ret (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, u
 
 void* volatile g_orig[P::kFriendsPinCount] = {};
 bool (*g_havePoster)() = nullptr;
+uint64_t (*g_pictureFor)(uint64_t, uint64_t) = nullptr;
 std::atomic<uint64_t> g_calls[P::kFriendsPinCount];
 
 inline Ret Orig(int id, EVR_F_ARGS) {
@@ -92,6 +93,13 @@ Ret DDynLoadApply(EVR_F_ARGS) {
     if (a1 == P::kNewsTexture && prim != ~0ULL && P::TextureFor(Word(prim), a1, g_havePoster != nullptr && g_havePoster()) != a1) {
         a1 = P::kLobbyPoster;
         log::Log("friends: the lobby's news board shows evr_lobby_poster");
+    }
+    if (const uint64_t element = prim != ~0ULL ? Word(prim) : ~0ULL; g_pictureFor != nullptr && element != ~0ULL) {
+        const uint64_t instead = g_pictureFor(element, a1);
+        if (instead != a1)
+            log::Log("updates: picture 0x%016llx: 0x%016llx instead of 0x%016llx", static_cast<ull>(element),
+                     static_cast<ull>(instead), static_cast<ull>(a1));
+        a1 = instead;
     }
     if (n <= 64 || n % 500 == 0) {
         log::Log("friends DynLoadApply #%llu behaviour=0x%llx texture=0x%016llx prim.word0=0x%016llx custom=0x%llx",
@@ -196,6 +204,7 @@ void Worker() {
 }  // namespace
 
 void SetPosterSource(bool (*has)()) { g_havePoster = has; }
+void SetPictureSource(uint64_t (*pictureFor)(uint64_t, uint64_t)) { g_pictureFor = pictureFor; }
 
 InstallResult Install(const std::string& root, uint64_t libr15Bias) {
     InstallResult out;

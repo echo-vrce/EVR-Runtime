@@ -24,6 +24,7 @@
 #include "features/updates/updates_quest.h"
 #include "features/updates/updates_status.h"
 #include "updates/news_texture.h"
+#include "updates/offer_art.h"
 #include "updates/updates_level.h"
 
 namespace uq = evr::quest::updates;
@@ -61,8 +62,10 @@ static Bytes Serve(std::uint64_t type, std::uint64_t name, const Bytes& in, bool
 }
 
 static evr::ResourceTransform g_picture;
+static std::map<std::uint32_t, std::pair<evr::ResourceTransform, void*>> g_offered;  // by buffer
 bool evr::quest::resources::RegisterQuestTransform(std::uint64_t, std::uint64_t name, std::uint32_t index, ResourceTransform fn,
-                                                   void*, const char*) {
+                                                   void* user, const char*) {
+  if (name == evr_offer_art::kOfferTexture) return g_offered[index] = {fn, user}, true;
   EXPECT_EQ(name, evr::Symbol64("ui_mnu_news_latest"));
   EXPECT_EQ(index, 1u);
   g_picture = fn;
@@ -444,6 +447,36 @@ TEST_F(Updates, TheReleasesPicture) {
   EXPECT_TRUE(g_picture(nullptr, evr_news::kQuestBytes, &out, &n, nullptr));
   EXPECT_EQ(n, evr_news::kQuestBytes);
   unlink(g_file.c_str());
+}
+
+std::vector<std::string> g_urls;
+std::string g_body;
+TEST_F(UpdatesMenu, ThePopupShowsTheOfferedReleasesPoster) {
+  const std::uint64_t popup = evr_offer_art::kPopupPicture;
+  for (const std::size_t size : {std::size_t{0}, evr_news::kQuestBytes}) {
+    uq::ResetForTests();
+    g_urls.clear();
+    g_offered.clear();
+    g_body.assign(size, 'p');
+    uq::UseDownloader([](const std::string& url, std::size_t) { return g_urls.push_back(url), g_body; });
+    ASSERT_EQ(Install(), 2);
+    g_json = R"({"state":"offer","version":"0.11.16","title":"EVR-Runtime v0.11.16-beta"})";
+    Frames(100);  // before the panel opens by itself
+    EXPECT_EQ(g_urls, (Log{std::string(evr_offer_art::kReleases) + "/v0.11.16-beta/quest__news__ui_mnu_news_latest.astc"}));
+    EXPECT_EQ(uq::PictureFor(popup, 7), 7u);  // not open
+    From(3, "evt_news_info_clicked");
+    EXPECT_EQ(uq::PictureFor(popup, 7), size ? evr_offer_art::kOfferTexture : evr_offer_art::kStockTexture);
+    EXPECT_EQ(uq::PictureFor(8, 7), 7u);
+    ASSERT_EQ(g_offered.size(), 2u);
+    const void* out = nullptr;
+    std::uint64_t n = 0;
+    for (const auto& [buffer, t] : g_offered) {
+      EXPECT_EQ(t.first(nullptr, 1, &out, &n, t.second), size != 0);
+      if (size) EXPECT_EQ(n, buffer == 0 ? 248u : evr_news::kQuestBytes);
+    }
+    From(2, "evt_left_btn_clicked");
+    EXPECT_EQ(uq::PictureFor(popup, 7), 7u);
+  }
 }
 
 TEST_F(Updates, MissingLoaderKeepsStockTexts) {

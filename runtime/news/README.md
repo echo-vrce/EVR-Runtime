@@ -12,8 +12,10 @@ before anything is built (`runtime/tools/release_notes.py`).
 
 Keep text and logos in the top 70 %: the card shows the whole picture, the pop-up only about its top 74 %.
 
-The game reads the picture from the version a player has installed, not from the one offered. The pop-up does not use it
-yet: signed out it shows `ui_mnu_news_default` (the stock picture again), signed in the texture the server names.
+The update pop-up downloads the picture of the release it offers (`runtime/src/updates/offer_art.h`), so players see it
+before they install that release. The version they have must be 0.11.16 or later. The tag comes from the release's title,
+"EVR-Runtime v<version>[-beta]": keep that form in `release.yml`. The card itself shows it too, unless the server names
+another picture for the card or the download comes in after the menu.
 
-A release whose `update.png` did not change since the channel's last release carries no art, and the card shows the
+A release whose `update.png` did not change since the channel's last release carries no art, and the pop-up shows the
 game's stock UPDATE NEWS picture. The lobby poster is separate: it is `evr_lobby_poster`, served from the CDN.

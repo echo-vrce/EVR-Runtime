@@ -38,6 +38,15 @@ const char* FilterText(std::uint64_t item, const char* text);     // non-null: h
 using PostText = bool (*)(std::uint64_t actor, std::uint64_t item, const std::string& text);
 void UseTextWriter(PostText post);
 
+// Fetches a small file over HTTPS: its bytes, "" when there is none (features/cdn's client). Called on a worker. Set before
+// Install; without it the update pop-up shows the stock picture.
+using GetFile = std::string (*)(const std::string& url, std::size_t maxBytes);
+void UseDownloader(GetFile get);
+
+// The texture a picture element is to load instead of `texture`: the offered release's poster in our open panel
+// (runtime/src/updates/offer_art.h). features/friends owns the hook on LoadAndApplyTexture and asks here. Any thread.
+std::uint64_t PictureFor(std::uint64_t element, std::uint64_t texture);
+
 // Tests only: forget everything Install did.
 void ResetForTests();
 // Tests only: loader calls run here synchronously instead of on a detached thread.

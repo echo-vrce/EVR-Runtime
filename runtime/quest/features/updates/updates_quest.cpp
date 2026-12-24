@@ -6,9 +6,11 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -24,6 +26,7 @@
 #include "log/log.h"
 #include "game/switches.h"
 #include "updates/news_texture.h"
+#include "updates/offer_art.h"
 #include "updates/updates_level.h"
 #include "updates/updates_panel.h"
 
@@ -109,6 +112,56 @@ bool ReadStatus(up::Status* out) {
     return false;
   }
   return true;
+}
+
+// ---- the offered release's poster (updates/offer_art.h; PC: updates_pc.cpp) ----
+std::optional<evr_offer_art::OfferArt> g_art(std::in_place, true);
+std::string g_artBase;  // set by Install
+GetFile g_get = nullptr;
+
+std::uint64_t NowMs() {
+  return static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+bool ServeArt(const void*, std::uint64_t, const void** out, std::uint64_t* outSize, void* user) {
+  return g_art->Serve(user != nullptr, out, outSize);
+}
+
+void FetchArt(const up::Status& s) {
+  if (g_get == nullptr) return;
+  const std::string url = g_art->Claim(s.title, s.version, g_artBase, NowMs());
+  if (url.empty()) return;
+  auto call = [url] {
+    std::string bytes = g_get(url, evr_offer_art::kMaxBytes);
+    const std::size_t n = bytes.size();
+    const bool ok = g_art->Finish(std::move(bytes));
+    Log("updates: the offered release's poster: %s (%llu bytes)", ok ? "ready" : "none, the stock picture shows", (ull)n);
+  };
+  if (g_sync) call();
+  else std::thread(call).detach();
+}
+
+// The setting for test builds: `evr-update-art`, one line (offer_art.h Base).
+std::string ArtSetting(const std::string& root) {
+  char line[512] = {};
+  if (FILE* f = std::fopen((root + "/evr-update-art").c_str(), "rb")) {
+    if (std::fgets(line, sizeof line, f) == nullptr) line[0] = 0;
+    std::fclose(f);
+  }
+  return line;
+}
+
+void InstallOfferArt(const std::string& root) {
+  g_artBase = evr_offer_art::Base(ArtSetting(root));
+  static bool payload = true;  // its address: ServeArt's `user` for the payload
+  constexpr std::uint64_t kDescriptor = 0xE2EFE7289D5985B8ULL, kPayload = 0x489BB35D53CA50E9ULL;  // CGTextureResource Android, AndroidGPU
+  const bool ok = resources::RegisterQuestTransform(kDescriptor, evr_offer_art::kOfferTexture, 0, &ServeArt, nullptr, "offered update art") &&
+                  resources::RegisterQuestTransform(kPayload, evr_offer_art::kOfferTexture, 1, &ServeArt, &payload, "offered update art");
+  if (!ok) {
+    g_get = nullptr;  // nothing could be served
+    Log("updates: the offered release's poster was refused by the registry");
+  }
 }
 
 // ---- the menu (PC: updates_pc.cpp:130-176) ----
@@ -234,7 +287,7 @@ void ShowOrHideCard(const up::Status& s) {
 // A new update opens the panel, once per start. A try nobody answered is repeated: the player may still be signing in.
 void OpenByItself(const up::Status& s) {
   if (g_space == 0 || g_openTries >= kOpenTries || g_panelSeen.load()) return;
-  if (g_menuFrames < kAutoOpenFrames || s.state == up::State::kChecking) return;
+  if (g_menuFrames < kAutoOpenFrames || s.state == up::State::kChecking || g_art->Waiting(NowMs())) return;
   if (!up::OpensByItself(s)) {
     g_openTries = kOpenTries;
     return;
@@ -277,6 +330,14 @@ void InstallNewsTexture() {
 }  // namespace
 
 void UseTextWriter(PostText post) { g_post = post; }
+void UseDownloader(GetFile get) { g_get = get; }
+
+std::uint64_t PictureFor(std::uint64_t element, std::uint64_t texture) {
+  if (element != evr_offer_art::kPopupPicture && element != evr_offer_art::kCardPicture) return texture;
+  if (g_stage.load(std::memory_order_relaxed) < 2) return texture;
+  std::lock_guard<std::mutex> lk(g_mu);
+  return g_art->TextureFor(element, texture, g_haveStatus && up::CardVisible(g_status), g_panelOpen.load());
+}
 
 int Install(const std::string& root, const Loader* loader) {
   if (access((root + "/evr-off-updates").c_str(), F_OK) == 0) {
@@ -293,6 +354,7 @@ int Install(const std::string& root, const Loader* loader) {
   if (stageB) {
     evr::OnActorEnabled(&OnActor);
     InstallNewsTexture();
+    InstallOfferArt(root);
   }
   g_stage.store(stageB ? 2 : 1);
   if (haveLoader) {
@@ -334,6 +396,7 @@ void OnFrame() {
     s = g_status;
     t = g_texts;
   }
+  if (up::CardVisible(s)) FetchArt(s);
   // Not under the lock: these call the game, which may write texts (FilterText) or send events before they return.
   FollowMenu();
   ShowOrHideCard(s);
@@ -424,6 +487,8 @@ void ResetForTests() {
   g_cardShown = -1;
   g_cardWoken = g_panelSeen = false;
   g_news.clear();
+  g_art.emplace(true);
+  g_get = nullptr;
   for (std::string& s : g_shown) s.clear();
   for (auto& s : g_seen) s = 0;
   for (Table& t : g_tables) t.logged = 0, t.served.clear();

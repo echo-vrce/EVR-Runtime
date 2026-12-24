@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -209,7 +210,9 @@ TEST(CdnCatalog, NamesSetListsWholeTexturesAndTheLobbyPoster) {
   add(fp::kTexturePayloadType, 0x70, "pc");
   idx.entries[idx.entries.size() - 1].when = idx.entries[idx.entries.size() - 2].when = evr_cdn::kWhenChristmasLobby;
   const auto names = evr_cdn::TextureNames(idx, fp::kWin10, "pc");
-  EXPECT_EQ(names, (std::vector<std::uint64_t>{0x10, 0x40, evr_cdn::kLobbyPoster}));
+  std::vector<std::uint64_t> want{0x10, 0x40, evr_cdn::kLobbyPoster, evr_offer_art::kOfferTexture};
+  std::sort(want.begin(), want.end());
+  EXPECT_EQ(names, want);
   fp::PackageSet set;
   ASSERT_TRUE(evr_cdn::BuildNamesSet(names, fp::kWin10, &set));
   EXPECT_FALSE(set.manifest.empty());

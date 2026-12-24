@@ -15,6 +15,7 @@
 #include <thread>
 
 #include "features/actors/actors_quest.h"
+#include "features/cdn/cdn_net.h"
 #include "features/cdn/cdn_quest.h"
 #include "features/cdn/cdn_redirect.h"
 #include "features/configswitch/configswitch_quest.h"
@@ -627,11 +628,22 @@ void SetUp(const std::string& root) {
     evr::quest::regions::SetBaseSource(&evr::quest::social::ServiceBase);
     evr::quest::friends::InstallPanel(root, h, m.bias, &evr::quest::cdn::FriendsPicturesMounted);  // before both below
     evr::quest::friends::SetPosterSource(&evr::quest::cdn::HasLobbyPoster);
+    evr::quest::friends::SetPictureSource(&evr::quest::updates::PictureFor);
     evr::quest::friends::Install(root, m.bias);  // stage A observers; stage B needs evr-on-friends (never on in tests)
     evr::quest::cdn::Install(root, h, m.bias);    // the observer on Attach; downloads and terminals need evr-on-cdn
     evr::quest::invite::Install(h, m.bias, root);  // stage A: metric lengths; stage B on by default
     evr::quest::resources::packages::Init(h, m.bias, root);
     evr::quest::resources::Install(h, m.bias, root, id.md5);  // level by file: 0 checks, 1 observe, 2 serve
+    evr::quest::updates::UseDownloader([](const std::string& url, std::size_t most) {
+        std::string body;
+        const auto done = evr::quest::cdn::Stream(
+            url, 0, [](long status, std::int64_t) { return status == 200; },
+            [&](const std::uint8_t* p, std::size_t n) {
+                body.append(reinterpret_cast<const char*>(p), n);
+                return body.size() <= most;
+            });
+        return done == evr::quest::cdn::Transfer::Done ? body : std::string();
+    });
     evr::quest::updates::Install(root);     // menu-level edits (dry run in stage A); needs the registry above
     evr::quest::createjoin::Install(root);  // the CREATE / JOIN cards (dry run in stage A)
     // SERVER REGION (lane U2): after resources (its transform registry) and invite; the same token source as invite,

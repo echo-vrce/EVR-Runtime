@@ -33,7 +33,9 @@
 #include "evr/resources.h"
 #include "evr/symbol.h"
 #include "evr/ui_text.h"
+#include "friends/friends_package.h"
 #include "menu/multiplayer.h"
+#include "updates/offer_art.h"
 #include "updates/updates_level.h"
 #include "updates/updates_panel.h"
 
@@ -127,6 +129,27 @@ bool ReadStatus(up::Status* out) {
     evr::Log(evr::LogLevel::Warning, "[EVR.UPDATES] loader status unreadable: %s", e.what());
     return false;
   }
+}
+
+// ---- the offered release's poster (offer_art.h) ----
+
+evr_offer_art::OfferArt g_art{false};
+std::string g_artBase;  // set by Install
+
+bool ServeArt(const void*, std::uint64_t, const void** out, std::uint64_t* outSize, void* user) {
+  return g_art.Serve(user != nullptr, out, outSize);
+}
+
+void FetchArt(const up::Status& s) {
+  const std::string url = g_art.Claim(s.title, s.version, g_artBase, GetTickCount64());
+  if (url.empty()) return;
+  std::thread([url] {
+    evr::HttpReply r = evr::Http("GET", url, "", "", evr_offer_art::kMaxBytes);
+    const std::size_t n = r.body.size();
+    const bool ok = g_art.Finish(r.ok && r.status == 200 ? std::move(r.body) : std::string());
+    evr::Log(evr::LogLevel::Info, "[EVR.UPDATES] the offered release's poster: %s (HTTP %ld, %zu bytes)",
+             ok ? "ready" : "none, the stock picture shows", r.status, n);
+  }).detach();
 }
 
 // ---- the menu ----
@@ -247,6 +270,7 @@ void Frame() {
     if (space != 0 && g_menuFrames >= 0 && g_menuFrames < kAutoOpenFrames) ++g_menuFrames;
     menuSettled = g_menuFrames >= kAutoOpenFrames;
   }
+  if (up::CardVisible(status) && !g_nobodyThere) FetchArt(status);
   for (std::size_t i = 0; i < kItemCount; ++i) {
     const std::string& text = t.*(kItems[i].field);
     if (!force && g_shown[i] == text) continue;
@@ -261,7 +285,7 @@ void Frame() {
     }
     evr::Log(evr::LogLevel::Info, "[EVR.UPDATES] card %s", visible ? "shown" : "hidden");
   }
-  if (!g_autoOpened && menuSettled && status.state != up::State::kChecking) {
+  if (!g_autoOpened && menuSettled && status.state != up::State::kChecking && !g_art.Waiting(GetTickCount64())) {
     g_autoOpened = true;
     // With -spectatorstream or -mp the game is already on its way to a match, with nobody to answer the panel.
     if (up::OpensByItself(status) && g_nobodyThere)
@@ -346,7 +370,13 @@ void Event(std::uint64_t space, std::uint64_t event) {
 
 }  // namespace
 
-void Install() {
+std::uint64_t PictureFor(std::uint64_t element, std::uint64_t texture) {
+  if (element != evr_offer_art::kPopupPicture && element != evr_offer_art::kCardPicture) return texture;
+  std::lock_guard<std::mutex> lock(g_mutex);
+  return g_art.TextureFor(element, texture, g_haveStatus && up::CardVisible(g_status), g_panelOpen);
+}
+
+void Install(const std::string& artBase) {
   for (Table& t : g_tables)
     if (!evr::RegisterResourceTransform(t.type, ul::kLevel, &Transform, &t, t.label))
       evr::Log(evr::LogLevel::Warning, "[EVR.UPDATES] %s: transform not registered", t.label);
@@ -354,6 +384,11 @@ void Install() {
     evr::Log(evr::LogLevel::Warning, "[EVR.UPDATES] the loader has no update exports: the card stays the stock one");
     return;
   }
+  g_artBase = evr_offer_art::Base(artBase);
+  namespace fp = nevr_friends_package;
+  static bool payload = true;  // its address: ServeArt's `user` for the payload
+  evr::RegisterResourceTransform(fp::kTextureDescriptorType, evr_offer_art::kOfferTexture, &ServeArt, nullptr, "offered update art");
+  evr::RegisterResourceTransform(fp::kTexturePayloadType, evr_offer_art::kOfferTexture, &ServeArt, &payload, "offered update art");
   g_nobodyThere = evr::HasArg(L"-headless") || evr::AutoUpdates();
   evr::OnFrame(&Frame);
   evr::OnComponentEvent(&Event);

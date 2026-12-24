@@ -34,6 +34,9 @@ void SetBaseSource(std::function<std::string()> source);
 /// Whether evr_lobby_poster has a picture (features/cdn): then the lobby's news board shows it. Set before Install.
 void SetPosterSource(bool (*has)());
 
+/// What a picture element loads instead of a texture (features/updates PictureFor). Set before Install.
+void SetPictureSource(uint64_t (*pictureFor)(uint64_t element, uint64_t texture));
+
 /// Game-loop thread, once per frame (the integrator calls it from the frame-tick detour, x1 == 0 pass): adopts the
 /// newest fetched roster into evr_social::Friends().
 void OnFrame();
