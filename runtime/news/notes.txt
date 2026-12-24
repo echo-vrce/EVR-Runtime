@@ -1,2 +1,3 @@
-0.11.16
-- Update messages show the poster of the new version
+1.0.0
+- A busy drive cannot freeze the game
+- The menu shows the build number
