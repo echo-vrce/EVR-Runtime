@@ -37,6 +37,7 @@ std::atomic<bool> g_settingUp{false};  // ExpectSetup .. SetupDone
 std::atomic<unsigned long long> g_served{0};
 std::atomic<bool> g_manifest{false};
 std::atomic<const char*> g_empty{nullptr};  // ServeEmpty
+std::atomic<bool> g_noEffects{false};  // HideEffects
 std::string g_boost;               // ServeSpeed: the file served as cpulvl.on; written before g_speed
 std::atomic<bool> g_speed{false};
 
@@ -45,6 +46,14 @@ std::string Speed(const std::string& key) {
     if (!g_speed.load(std::memory_order_acquire)) return {};
     if (key == "cpulvl.on") return g_boost;
     return key == "cpulvllobby.on" || key == "gpulvl.on" || key == "gpulvllobby.on" ? "/dev/null" : "";
+}
+
+/// What EchoCombat's library needs to draw particles and the pictures it draws in their place. Without them it leaves the
+/// game's empty CreateEffect alone.
+bool TurnsEffectsOn(const std::string& key) {
+    for (const char* name : {"pfx.on", "fxvfx.on", "fxsprite.on", "volpfx.on"})
+        if (key == name) return true;
+    return false;
 }
 
 /// The table, or null when it did not come in time. Only a path that may be in it waits.
@@ -193,6 +202,7 @@ std::string Resolve(const char* path) {
         return it->second;
     }
     if (const std::string key = SideKey(p); !key.empty()) {
+        if (g_noEffects.load() && TurnsEffectsOn(key)) return "/dev/null/none";  // never there
         if (const char* empty = g_empty.load(); empty != nullptr && key == empty) return ::access(p.c_str(), F_OK) == 0 ? "" : "/dev/null";
         const InUse* t = Table();
         const auto it = t == nullptr ? std::map<std::string, std::string>::const_iterator{} : t->side.find(key);
@@ -213,6 +223,8 @@ std::string SideBytes(const std::string& name) {
 }
 
 void ServeEmpty(const char* name) { g_empty.store(name); }
+
+void HideEffects() { g_noEffects.store(true); }
 
 bool ServeSpeed(const std::string& folder) {
     if (g_speed.load()) return true;
@@ -277,6 +289,7 @@ void ResetRedirectForTests() {
     g_waitMs = 8000;
     g_settingUp = false;
     g_empty = nullptr;
+    g_noEffects = false;
     g_speed = false;
     g_boost.clear();
 }

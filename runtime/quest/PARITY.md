@@ -30,8 +30,10 @@ seen on a headset. The switches are empty files in the EVR folder (`README.md`).
 | Frame profiler | Quest only: names the cause of every slow frame, files in `EVR/profiler` | `evr-on-profiler` | its test program on the headset (no game): 8 us a frame, 0.07 % of a refresh, own thread 0.35 % of a core; the game with it: not tested |
 | Kept shader pipelines | Quest only: writes the cache file Echo reads at each start | on; `evr-off-pipelines` | file format tests; in the game: not tested |
 | Sharper menu picture | Quest only: asks the headset's compositor to sharpen, menu only | on; `evr-off-sharpmenu` | tests; in the game: not tested |
-| Settings page EVR-Runtime | Quest only so far: resolution, refresh rate, flip hands, remove combat; its logic is shared (`menu/evr_settings.h`) | on; `evr-off-settingspage` | tests; hooks install in the real game on an emulator; on a headset: not tested |
+| Settings page EVR-Runtime | Quest only so far: resolution, refresh rate, flip hands, remove lobby combat, remove combat's particle effects; its logic is shared (`menu/evr_settings.h`) | on; `evr-off-settingspage` | tests; hooks install in the real game on an emulator; on a headset: not tested |
 | QUIT in the menus | Quest only: Echo asked for a headset window that is gone; now it closes the game, in a match after "are you sure" | on; `evr-off-quit` | tests with stand-ins; on a headset: not tested |
+| Particle effects without their actor | removed instead of playing on at 0,0,0 (`features/effects`, one rule with PC) | on; `evr-off-effects` | tests with stand-ins; hooks in on the emulator; on a headset: open |
+| Echo Arena | Quest only: the lobby's CPU and GPU boost, and no particle effect (the Quest game makes none itself; all are EchoCombat's) (`features/arena`, `features/effects`) | on; `evr-off-speed`, `evr-off-effects` | tests with stand-ins; on a headset: open |
 | FRIENDS button in the menus | taken away, as on PC | on; `evr-off-scriptpatches` | tests on the store APK's scripts |
 | Hand tracking and OpenXR | through `libvrapi.so` | on | stage on the emulator |
 

@@ -103,7 +103,7 @@ The runtime logs it once at start: `features stage B: <name> (default|on-file), 
 | scriptpatches | B | `evr-off-scriptpatches` (off entirely) | `evr-on-scriptpatches` (no change) | texts and rules inside scripts |
 | queue | B | `evr-off-queue` (off entirely) | `evr-on-queue` (no change) | the FIND MATCH bar's times |
 | gameheap | B | `evr-off-gameheap` (off entirely) | `evr-on-gameheap` (no change) | room in the game's own memory pool |
-| speed | B | `evr-off-speed` (off entirely) | `evr-on-speed` (no change) | EchoCombat's CPU and GPU boost, lobby and combat maps; needs cdn; files in `files/afk` win |
+| speed | B | `evr-off-speed` (off entirely) | `evr-on-speed` (no change) | EchoCombat's CPU and GPU boost, lobby and combat maps, and ours in Echo Arena (`features/arena`); needs cdn but for Echo Arena; files in `files/afk` win |
 | station | A | - | `evr-on-station` | `evr-observe-station` = look only |
 | packages | A | - | `evr-on-packages` | the AddPackage hook: kills the Christmas lobby |
 | veilnet | A | - | `evr-observe-veilnet` | look only; `evr-on-veilnet` decides nothing today |
@@ -115,6 +115,7 @@ The runtime logs it once at start: `features stage B: <name> (default|on-file), 
 | sharpmenu | B | `evr-off-sharpmenu` (off entirely) | `evr-on-sharpmenu` (no change) | the headset sharpens the menu's image |
 | settingspage | B | `evr-off-settingspage` (off entirely) | `evr-on-settingspage` (no change) | the page EVR-Runtime in the settings menu |
 | quit | B | `evr-off-quit` (off entirely) | `evr-on-quit` (no change) | the menu's QUIT closes the game (`features/quit`) |
+| effects | B | `evr-off-effects` (off entirely) | `evr-on-effects` (no change) | no particle effect plays on at 0,0,0 when its actor is gone (`features/effects`) |
 
 Test switches (`evr-test-*`, `evr-nohook-<label>`, `evr-selftest-http`, `evr-off-crashlog`, `evr-off-guard`) are not in the table and keep their meaning. Tools: `tools/season_check.sh` clears every switch file before its launch, so with no argument it now measures the DEFAULT (the nine at stage B); `stageA` as its second argument lays the nine `evr-look-` files (every feature at stage A, the old no-file folder). `tools/worn_check.sh` reads the recorder only and touches no switch file.
 

@@ -9,6 +9,7 @@ page's JSON are in `runtime/src/menu/evr_settings.h`, which knows no platform: t
 | Refresh Rate | Automatic and what the headset reports | live | no `XR_FB_display_refresh_rate`, or one rate only: no row |
 | Flip Hands | Off, Turn Palms Over, Swap Left And Right | live | - |
 | Remove Lobby Combat (Requires Restart) | Off, On | from the next start | cdn off: no row |
+| Remove Combat Particle Effects (Requires Restart) | Off, On | from the next start | cdn off: no row |
 
 ## How
 - **Page.** The game reads its settings pages from JSON. For the menu's component (a GAMEPLAY page and AUDIO) one page is appended; the
@@ -27,6 +28,9 @@ page's JSON are in `runtime/src/menu/evr_settings.h`, which knows no platform: t
 - **Remove lobby Combat.** Only the lobby's Combat section goes, for frames; the terminals still queue for Combat. `cdn.json` "in_use" says so
   at once, for the next start (`features/cdn`, point 6). The pack stays on disk and in use. The start counts as good, so quitting is no
   failed start. Until 0.11.13 this row removed all of EchoCombat; the pick is kept under the same key.
+
+- **Remove Combat particle effects.** Kept as `"combat_effects": false`. EchoCombat's library does not find its switch files for them
+  (`features/effects`), also when the player put those there. Bullet marks, sounds and damage stay as the library has them without effects.
 
 Cost: one atomic read per frame, and a compare per controller call. All functions are pinned to their first bytes; one that differs costs
 only its own row.
@@ -48,7 +52,7 @@ OpenXR; combat off and on in `features/cdn/tests`. In the real game on an emulat
 menu, and has no size table or OpenXR. **Not tested on a headset.**
 
 ## In the headset
-1. Settings: is EVR-Runtime the last page, with four rows? Leave and open the menu again: same values?
+1. Settings: is EVR-Runtime the last page, with five rows? Leave and open the menu again: same values?
 2. Texture Resolution High: sharper about a second later, no black eye, no crash? Then Low, then one while in a lobby.
 3. Each Refresh Rate, with the headset's own frame counter; keep one, restart, look again.
 4. Flip Hands: each value; hands, buttons, sticks, vibration. Without EchoCombat too: our library turns no palms.

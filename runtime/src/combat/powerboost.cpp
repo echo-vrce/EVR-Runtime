@@ -84,6 +84,7 @@
 #include "detours.h"
 #include "nevr_plugin.h"
 #include "content_gate.h"
+#include "evr/core.h"
 #include "links.h"
 #include "nevr/plugin_logger.h"
 
@@ -2279,7 +2280,8 @@ void ReadIni() {
 }
 
 bool Check(uint8_t *at, const uint8_t *bytes, size_t n, const char *name) {
-    if (memcmp(at, bytes, n) == 0) return true;
+    // Hooked by the runtime, which checked the same bytes: the hook here chains in behind (detours_shim_pc.cpp).
+    if (memcmp(at, bytes, n) == 0 || evr::HookOriginalSlot(at)) return true;
     LogError("prologue mismatch at %s -- wrong echovr build, not hooking", name);
     return false;
 }

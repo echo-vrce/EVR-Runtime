@@ -502,6 +502,26 @@ void EmptySwitch() {
     ResetRedirectForTests();
 }
 
+/// "Remove Combat Particle Effects": the library finds none of these, wherever they come from.
+void HiddenEffects() {
+    ResetRedirectForTests();
+    const std::string dir = g_dir + "/media/files/afk", own = dir + "/fxvfx.on";
+    MakeFolders(dir);
+    InUse u;
+    u.side["pfx.on"] = u.side["fxdecal.on"] = "/of/a/pack";
+    EXPECT(SetInUse(std::move(u)));
+    std::fclose(std::fopen(own.c_str(), "w"));
+    EXPECT(Resolve((dir + "/pfx.on").c_str()) == "/of/a/pack" && Resolve(own.c_str()).empty());
+    HideEffects();
+    for (const char* n : {"/pfx.on", "/fxvfx.on", "/fxsprite.on", "/volpfx.on"}) {
+        const std::string to = Resolve((dir + n).c_str());
+        EXPECT(!to.empty() && ::access(to.c_str(), F_OK) != 0);
+    }
+    EXPECT(Resolve((dir + "/fxdecal.on").c_str()) == "/of/a/pack" && Resolve((dir + "/pfxlowq.off").c_str()).empty());
+    std::remove(own.c_str());
+    ResetRedirectForTests();
+}
+
 /// EchoCombat's CPU and GPU boost: there without files, and a file of the player's or of a pack wins.
 void SpeedSwitches() {
     ResetRedirectForTests();
@@ -959,6 +979,7 @@ int main(int argc, char** argv) {
     RemoveCombat();
     RemoveLobbyCombat();
     EmptySwitch();
+    HiddenEffects();
     SpeedSwitches();
     Content(libs);
     Textures(real);

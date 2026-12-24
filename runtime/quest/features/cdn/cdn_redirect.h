@@ -24,6 +24,10 @@ std::string SideBytes(const std::string& name);
 /// EchoCombat's, set without writing into its folder. One name; `name` must stay.
 void ServeEmpty(const char* name);
 
+/// From now on VrApi's library finds none of its files that turn particle effects on, not the player's own either.
+/// Before HookRuntimeOpens: it reads them once, at its start.
+void HideEffects();
+
 /// The same for EchoCombat's CPU and GPU boost (its afk_perflvl_tail.h: combat maps, the lobby and its combat wing, never
 /// an Echo Arena level). A file of the player's own or of a pack in use wins. `folder`: where the one that is not empty
 /// is written, private to the app. Call it before HookRuntimeOpens. False, one line logged: it cannot be written.

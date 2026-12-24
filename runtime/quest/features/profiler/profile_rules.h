@@ -225,6 +225,13 @@ inline Place PlaceOf(const std::uint64_t* levels, std::size_t n) {
     }
     return lobby ? kPlaceLobby : menu ? kPlaceMenu : n == 0 ? kPlaceNone : kPlaceOther;
 }
+/// In Echo Arena, and no lobby is being left or already loading beside it.
+inline bool OnlyArena(const std::uint64_t* levels, std::size_t n) {
+    if (PlaceOf(levels, n) != kPlaceArena) return false;
+    for (std::size_t i = 0; i < n; ++i)
+        if (PlaceOf(levels + i, 1) == kPlaceLobby) return false;
+    return true;
+}
 
 // ---- the report ----
 struct Stall {

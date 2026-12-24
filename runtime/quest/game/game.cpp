@@ -22,6 +22,8 @@
 #include "features/cosmetics/cosmetics_quest.h"
 #include "features/createjoin/createjoin_quest.h"
 #include "features/earlyquit/earlyquit_quest.h"
+#include "features/arena/arena_quest.h"
+#include "features/effects/effects_quest.h"
 #include "features/friends/friends.h"
 #include "features/friends/panel_quest.h"
 #include "features/invite/invite_quest.h"
@@ -182,6 +184,7 @@ Ret DR15GameUpdate(EVR_ARGS) {  // (this, u64)
         if (pass == 1) evr::quest::social::GameThread();
         if (pass == kGoodStartPasses) StartIsGood();
         evr::quest::actors::OnFrame(reinterpret_cast<const void*>(a0)); prof::Lap(prof::kActors);  // where the loaded spaces are listed
+        evr::quest::effects::InArena(evr::quest::arena::OnFrame(reinterpret_cast<const void*>(a0)));  // looks twice a second
         evr::quest::friends::OnFrame(); prof::Lap(prof::kFriends);   // the friends roster adopt
         evr::quest::party::OnFrame(reinterpret_cast<void*>(a0)); prof::Lap(prof::kParty);     // party (after friends, party README)
         evr::quest::updates::OnFrame(); prof::Lap(prof::kUpdates);   // the loader poll, card show/hide
@@ -603,6 +606,7 @@ void SetUp(const std::string& root) {
     evr::quest::drawset::Install(h, m.bias, root);
     evr::quest::settingspage::Install(h, m.bias);     // before VR starts and the menu loads (evr-on-settingspage)
     evr::quest::quit::Install(h, m.bias, root);       // the menu's QUIT closes the game
+    evr::quest::effects::Install(h, m.bias, root);    // no particle effect plays on at 0,0,0 without its actor
     evr::quest::profiler::SetViewSource(&evr::quest::fullview::View);
     evr::quest::profiler::SetPoolSource(&evr::quest::gameheap::Free);
     evr::quest::profiler::Install(h, m.bias, root);   // evr-on-profiler

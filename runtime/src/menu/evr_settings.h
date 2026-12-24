@@ -140,8 +140,10 @@ struct Picks {
     int refreshRate = 0;        // Hz; 0: automatic
     int hands = -1;             // Hands; -1: never picked
     bool removeCombat = false;  // the lobby's Combat section only; Combat can still be played
+    bool removeEffects = false; // every particle effect EchoCombat adds, everywhere
     bool operator==(const Picks& o) const {
-        return resolution == o.resolution && refreshRate == o.refreshRate && hands == o.hands && removeCombat == o.removeCombat;
+        return resolution == o.resolution && refreshRate == o.refreshRate && hands == o.hands && removeCombat == o.removeCombat &&
+               removeEffects == o.removeEffects;
     }
 };
 
@@ -163,6 +165,7 @@ inline Picks ParsePicks(const std::string& text) {
         if (hz >= 30 && hz <= 240) p.refreshRate = static_cast<int>(hz);
     }
     if (const auto it = j.find("combat"); it != j.end() && it->is_boolean()) p.removeCombat = !it->get<bool>();
+    if (const auto it = j.find("combat_effects"); it != j.end() && it->is_boolean()) p.removeEffects = !it->get<bool>();
     return p;
 }
 
@@ -170,17 +173,18 @@ inline Picks ParsePicks(const std::string& text) {
 inline std::string WritePicks(const Picks& p, const std::string& before) {
     nlohmann::json j = nlohmann::json::parse(before, nullptr, false);
     if (!j.is_object()) j = nlohmann::json::object();
-    for (const char* key : {"resolution", "refresh_rate", "hands", "combat"}) j.erase(key);
+    for (const char* key : {"resolution", "refresh_rate", "hands", "combat", "combat_effects"}) j.erase(key);
     if (p.resolution >= 0 && p.resolution < static_cast<int>(kLevels.size())) j["resolution"] = kLevels[static_cast<std::size_t>(p.resolution)];
     if (p.refreshRate > 0) j["refresh_rate"] = p.refreshRate;
     if (p.hands >= 0 && p.hands < static_cast<int>(kHandsKept.size())) j["hands"] = kHandsKept[static_cast<std::size_t>(p.hands)];
     if (p.removeCombat) j["combat"] = false;
+    if (p.removeEffects) j["combat_effects"] = false;
     return j.dump(1, ' ', false, nlohmann::json::error_handler_t::replace) + "\n";
 }
 
 // ---- the page ----
 
-enum class Option { kResolution, kRefreshRate, kHands, kRemoveCombat };
+enum class Option { kResolution, kRefreshRate, kHands, kRemoveCombat, kRemoveEffects };
 
 struct Row {
     Option option;
@@ -217,6 +221,8 @@ inline std::vector<Row> Rows(const Picks& p, const Can& can) {
         rows.push_back({Option::kHands, "evr|hands", "Flip Hands", {kHandsShown.begin(), kHandsShown.end()}, static_cast<int>(can.handsNow)});
     if (can.combat)
         rows.push_back({Option::kRemoveCombat, "evr|removecombat", "Remove Lobby Combat (Requires Restart)", {"Off", "On"}, p.removeCombat ? 1 : 0});
+    if (can.combat)
+        rows.push_back({Option::kRemoveEffects, "evr|removeeffects", "Remove Combat Particle Effects (Requires Restart)", {"Off", "On"}, p.removeEffects ? 1 : 0});
     return rows;
 }
 
@@ -229,6 +235,7 @@ inline bool Pick(const Row& row, std::uint64_t index, Picks* p) {
         case Option::kRefreshRate: p->refreshRate = i == 0 ? 0 : std::atoi(row.values[index].c_str()); break;
         case Option::kHands: p->hands = i; break;
         case Option::kRemoveCombat: p->removeCombat = i == 1; break;
+        case Option::kRemoveEffects: p->removeEffects = i == 1; break;
     }
     return true;
 }

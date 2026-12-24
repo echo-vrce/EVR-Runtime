@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "crash/guard.h"
+#include "features/arena/arena_quest.h"
 #include "features/cdn/cdn_quest.h"
 #include "features/cdn/cdn_redirect.h"
 #include "features/combat/content_switch.h"
@@ -280,6 +281,8 @@ std::int32_t DProc(u64 instance, const char* name, void** out) {
         *out = reinterpret_cast<void*>(&DRequest);
     } else if (std::strcmp(name, "xrEnumerateDisplayRefreshRatesFB") == 0) {
         g_rates.store(reinterpret_cast<RatesFn>(*out));
+    } else {
+        arena::SeeFunction(name, out);
     }
     return r;
 }
@@ -287,12 +290,16 @@ std::int32_t DNewSession(u64 instance, const void* info, u64* session) {
     const std::int32_t r = g_newSession.load()(instance, info, session);
     if (r >= 0 && session != nullptr) {
         g_session.store(*session);
+        arena::SetSession(*session);
         ApplyRate(false);
     }
     return r;
 }
 std::int32_t DEndSession(u64 session) {
-    if (g_session.load() == session) g_session.store(0);
+    if (g_session.load() == session) {
+        g_session.store(0);
+        arena::SetSession(0);
+    }
     return g_endSession.load()(session);
 }
 
@@ -451,6 +458,7 @@ void Apply(S::Option option, const S::Picks& p) {
         case S::Option::kRefreshRate: ApplyRate(true); break;
         case S::Option::kHands: g_hands.store(p.hands); break;
         case S::Option::kRemoveCombat: cdn::UseContent(cdn::kCombatLobby, !p.removeCombat); break;
+        case S::Option::kRemoveEffects: break;  // read at the next start, by Prepare
     }
 }
 
@@ -533,13 +541,14 @@ void Prepare(const std::string& root) {
     }
     const S::Picks p = Picked();
     if (p.resolution >= 0) cdn::ServeEmpty("eyecap.off");  // EchoCombat would draw smaller again what is larger than stock
-    log::Log("settingspage: on; %s, resolution %s, refresh rate %s, lobby combat %s", g_device.c_str(), p.resolution < 0 ? "not picked" : S::kLevels[static_cast<std::size_t>(p.resolution)],
-             p.refreshRate == 0 ? "automatic" : std::to_string(p.refreshRate).c_str(), p.removeCombat ? "removed" : "kept");
+    if (p.removeEffects) cdn::HideEffects();
+    log::Log("settingspage: on; %s, resolution %s, refresh rate %s, lobby combat %s, combat's particle effects %s", g_device.c_str(), p.resolution < 0 ? "not picked" : S::kLevels[static_cast<std::size_t>(p.resolution)],
+             p.refreshRate == 0 ? "automatic" : std::to_string(p.refreshRate).c_str(), p.removeCombat ? "removed" : "kept", p.removeEffects ? "removed" : "kept");
     g_on.store(true);
 }
 
 void HookVrapi() {
-    if (!g_on.load()) return;
+    if (!g_on.load() && !arena::WantsOpenXr()) return;
     void* xr = dlopen("libopenxr_loader.so", RTLD_NOW | RTLD_NOLOAD);
     if (xr == nullptr) return log::Log("settingspage: no refresh rates: no OpenXR loader in this process");
     HookVrapiWith(dlsym(xr, "xrGetInstanceProcAddr"), dlsym(xr, "xrCreateSession"), dlsym(xr, "xrDestroySession"), hook::VrapiLibraries());

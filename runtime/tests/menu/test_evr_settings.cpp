@@ -26,11 +26,11 @@ const Row& Of(const std::vector<Row>& rows, Option o) {
 
 TEST(EvrSettings, NothingPickedShowsTheGameAsItIs) {
   const auto rows = Rows(Picks{}, Everything());
-  ASSERT_EQ(rows.size(), 4u);
+  ASSERT_EQ(rows.size(), 5u);
   EXPECT_EQ(rows[0].values[1], "Low");
   EXPECT_EQ(rows[0].shown, 1);
   EXPECT_EQ(rows[1].values, (std::vector<std::string>{"Automatic", "72 Hz", "80 Hz", "90 Hz", "120 Hz"}));
-  for (std::size_t i = 1; i < 4; ++i) EXPECT_EQ(rows[i].shown, 0);
+  for (std::size_t i = 1; i < 5; ++i) EXPECT_EQ(rows[i].shown, 0);
   for (const Row& r : rows) {
     EXPECT_LE(std::string(r.path).size(), kMaxText);
     EXPECT_LE(std::string(r.name).size(), kMaxText);
@@ -50,7 +50,7 @@ TEST(EvrSettings, WhatCannotWorkHasNoRow) {
 }
 
 TEST(EvrSettings, EveryPickSurvivesARestart) {
-  for (std::size_t row = 0; row < 4; ++row)
+  for (std::size_t row = 0; row < 5; ++row)
     for (std::size_t v = 0; v < Rows(Picks{}, Everything())[row].values.size(); ++v) {
       Picks p;
       ASSERT_TRUE(Pick(Rows(p, Everything())[row], v, &p));
@@ -74,6 +74,7 @@ TEST(EvrSettings, ADamagedFileIsNoPick) {
   EXPECT_EQ(ParsePicks(R"({"refresh_rate":99999999999,"resolution":"Huge"})"), Picks{});
   EXPECT_TRUE(ParsePicks(R"({"combat":false})").removeCombat);
   EXPECT_FALSE(ParsePicks(R"({"combat":true})").removeCombat);
+  EXPECT_TRUE(ParsePicks(R"({"combat_effects":false})") == [] { Picks p; p.removeEffects = true; return p; }());
 }
 
 TEST(EvrSettings, KeepsWhatItDoesNotKnow) {
@@ -143,7 +144,7 @@ TEST(EvrSettings, ThePageLooksLikeTheGamesOwn) {
   const auto j = nlohmann::json::parse(PageJson(Rows(Picks{}, Everything())));
   ASSERT_EQ(j["pages"].size(), 1u);
   EXPECT_EQ(j["pages"][0]["name"], "EVR-Runtime");
-  ASSERT_EQ(j["pages"][0]["rows"].size(), 4u);
+  ASSERT_EQ(j["pages"][0]["rows"].size(), 5u);
   for (const auto& r : j["pages"][0]["rows"]) {
     EXPECT_EQ(r["type"], "STRING ARRAY");
     EXPECT_LT(r["idx"].get<std::size_t>(), r["values"].size());

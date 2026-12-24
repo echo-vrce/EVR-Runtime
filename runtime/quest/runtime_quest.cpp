@@ -14,6 +14,7 @@
 
 #include "crash/crash.h"
 #include "crash/freeze.h"
+#include "features/arena/arena_quest.h"
 #include "features/cdn/cdn_quest.h"
 #include "features/gameheap/gameheap_quest.h"
 #include "features/login/login_quest.h"
@@ -147,6 +148,7 @@ extern "C" __attribute__((visibility("default"))) int EvrRuntimeStart(const char
     if (!ok) return 1;
     MaybeHttpSelftest(root);
     login::Prepare(root, pkg, v.c_str());  // before libr15 loads: the default config.json, the stored session
+    arena::Prepare(root);
     settingspage::Prepare(root);  // before game::Start reads which content packs are wanted
     sharpmenu::Prepare(root);  // before the VrApi library starts OpenXR
     gameheap::Prepare(root);

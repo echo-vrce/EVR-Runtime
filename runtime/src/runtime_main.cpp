@@ -22,6 +22,7 @@
 #include "content/content.h"
 #include "cosmetics/cosmetics.h"
 #include "earlyquit/lockout.h"
+#include "effects/effects.h"
 #include "menu/wording.h"
 #include "friends/friends_install.h"
 #include "login/login.h"
@@ -223,6 +224,7 @@ extern "C" __declspec(dllexport) int EvrRuntimeStart(const char* version) {
   evr::ProbeUiText(logEvents > 0 ? 3000 : 0);
   evr::InstallEventHook();
   evr::InstallActorHooks(logEvents);
+  evr_effects::Install();  // no particle effect plays on at 0,0,0 without its actor
   evr_invite::Install(logEvents > 0);
   evr_regions::Install();  // SERVER REGION shows Atlas's live regions
   evr_config_switch::Install();  // CHANGE LOBBY becomes CHANGE CONFIG
