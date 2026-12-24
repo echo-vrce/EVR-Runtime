@@ -248,17 +248,21 @@ impl Updater {
         Ok(dest)
     }
 
+    /// A dedicated server's `boot`: promotes a pending version and counts nothing. A server never reaches the menu, and
+    /// several of one install start at once, so counting would roll a good version back at the third start.
+    pub fn boot_server(&self) -> Result<State, Error> {
+        let mut s = self.state();
+        if promote(&mut s) {
+            self.save(&s)?;
+        }
+        Ok(s)
+    }
+
     /// Called by the loader at process start, before anything from the loose folder loads.
     /// Promotes a pending version, counts the boot, and reverts after repeated failures.
     pub fn boot(&self) -> Result<State, Error> {
         let mut s = self.state();
-        if let Some(p) = s.pending.take() {
-            if s.installed.is_some_and(|v| s.ok.contains(&v)) {
-                s.last_good = s.installed;
-            }
-            s.installed = Some(p);
-            s.boot_fails = 0;
-        }
+        promote(&mut s);
         if s.installed.is_some() {
             s.boot_fails += 1;
             if s.boot_fails > MAX_BOOT_FAILS {
@@ -284,6 +288,17 @@ impl Updater {
         }
         self.save(&s)
     }
+}
+
+/// Makes the pending version the installed one; false when there is none.
+fn promote(s: &mut State) -> bool {
+    let Some(p) = s.pending.take() else { return false };
+    if s.installed.is_some_and(|v| s.ok.contains(&v)) {
+        s.last_good = s.installed;
+    }
+    s.installed = Some(p);
+    s.boot_fails = 0;
+    true
 }
 
 pub fn dir_size(p: &Path) -> u64 {

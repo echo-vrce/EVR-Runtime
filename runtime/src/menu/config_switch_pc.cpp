@@ -66,30 +66,7 @@ bool Read(std::uint64_t address, void* out, std::size_t length) {
 
 bool SetText(void* canvas, std::uint32_t id, const char* text) { return evr_regions::SetCanvasText(canvas, id, text); }
 
-// Ends this run as the updater's relaunch does: a normal exit from here would run DLL detaches under the game's threads.
-bool RestartGame() {
-  wchar_t exe[MAX_PATH];
-  const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
-  if (n == 0 || n >= MAX_PATH) {
-    evr::Log(evr::LogLevel::Warning, "[EVR.CONFIG] restart: own path unknown");
-    return false;
-  }
-  std::wstring dir(exe);
-  dir.resize(dir.find_last_of(L"\\/"));
-  std::wstring cmd = GetCommandLineW();
-  STARTUPINFOW si{};
-  si.cb = sizeof(si);
-  PROCESS_INFORMATION pi{};
-  if (!CreateProcessW(exe, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, dir.c_str(), &si, &pi)) {
-    evr::Log(evr::LogLevel::Warning, "[EVR.CONFIG] restart: Echo not started (error %lu); config.json is written",
-             GetLastError());
-    return false;
-  }
-  CloseHandle(pi.hThread);
-  CloseHandle(pi.hProcess);
-  TerminateProcess(GetCurrentProcess(), 0);
-  return true;
-}
+bool RestartGame() { return evr::RestartGame(); }
 
 }  // namespace platform
 

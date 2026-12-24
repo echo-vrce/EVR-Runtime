@@ -29,6 +29,7 @@
 #include "evr/core.h"
 #include "evr/events.h"
 #include "evr/frame.h"
+#include "evr/launch_args.h"
 #include "evr/resources.h"
 #include "evr/symbol.h"
 #include "evr/ui_text.h"
@@ -165,6 +166,7 @@ constexpr std::size_t kItemCount = sizeof(kItems) / sizeof(kItems[0]);
 // Game-loop thread only.
 std::string g_shown[kItemCount];
 bool g_autoOpened = false;
+bool g_nobodyThere = false;  // -headless or -autoupdate: the panel never opens by itself
 
 // Shared with the event listener and the text filter, which the game calls from its worker threads too. Under g_mutex;
 // never held while the game or the loader is called: the events we send come back to the listener on the same thread.
@@ -262,7 +264,9 @@ void Frame() {
   if (!g_autoOpened && menuSettled && status.state != up::State::kChecking) {
     g_autoOpened = true;
     // With -spectatorstream or -mp the game is already on its way to a match, with nobody to answer the panel.
-    if (up::OpensByItself(status) && evr_multiplayer::RunningInSpace(space))
+    if (up::OpensByItself(status) && g_nobodyThere)
+      evr::Log(evr::LogLevel::Info, "[EVR.UPDATES] -headless or -autoupdate: the panel stays closed");
+    else if (up::OpensByItself(status) && evr_multiplayer::RunningInSpace(space))
       evr::Log(evr::LogLevel::Info, "[EVR.UPDATES] multiplayer runs: the panel stays closed, the card has the update");
     else if (up::OpensByItself(status))
       evr::Log(OpenPanel(space) ? evr::LogLevel::Info : evr::LogLevel::Warning, "[EVR.UPDATES] panel opened by itself");
@@ -350,6 +354,7 @@ void Install() {
     evr::Log(evr::LogLevel::Warning, "[EVR.UPDATES] the loader has no update exports: the card stays the stock one");
     return;
   }
+  g_nobodyThere = evr::HasArg(L"-headless") || evr::AutoUpdates();
   evr::OnFrame(&Frame);
   evr::OnComponentEvent(&Event);
   evr::OnUiTextSet(&Filter);

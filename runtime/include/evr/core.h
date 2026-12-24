@@ -51,6 +51,11 @@ struct HttpReply {
 HttpReply Http(const char* method, const std::string& url, const std::string& bearer, const std::string& payload,
                std::size_t maxBytes = 4u << 20);
 
+// ---- the process ----
+/// Starts the game again with the same command line and environment, and ends this process. Returns only when
+/// that failed (false, logged).
+bool RestartGame();
+
 // ---- paths ----
 std::string GameDir();     // ...\bin\win10
 std::string PluginsDir();  // ...\bin\win10\plugins

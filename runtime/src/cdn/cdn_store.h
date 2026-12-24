@@ -21,6 +21,11 @@ namespace evr_cdn {
 /// Puts what the last run downloaded in use. Before the map loader and every package set.
 void Prepare();
 
+/// A dedicated server's start, in place of Prepare and StartDownloads: downloads what is missing before the game itself
+/// runs, so before anyone can join, and restarts once to begin with it. A CDN that cannot be reached holds a server up
+/// for a few tries only; it then starts with what is here. Before the map loader; blocks.
+void PrepareServer();
+
 /// The unpacked folders of the packs in use, in path order. Valid after Prepare.
 const std::vector<std::string>& PackDirs();
 

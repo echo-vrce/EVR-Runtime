@@ -63,6 +63,20 @@ Before the game's entry point runs, the loader:
 A worker thread then checks the update feed; the runtime's UPDATES panel drives the update through the loader's
 `EvrUpdate*` exports.
 
+## Game servers (PC)
+
+`echovr.exe -server -headless -noovr -timestep 120 -autoupdate` (`-server` and `-timestep` come from the server's own patch, not from EVR-Runtime).
+
+| Switch | What EVR-Runtime does with it |
+| --- | --- |
+| `-server` | Downloads everything missing from the CDN before the game itself starts, so before anyone can join, then restarts once with the same switches. If the CDN can't be reached it starts after a few tries with what it has. |
+| `-autoupdate` | Installs a newer release before the game starts, without the menu's update panel. Without it a server stays on its version. |
+| `-headless` | The update panel never opens by itself. |
+
+Several servers of one install may start together: one downloads, the others wait. The restart is a new process, so a
+script that starts a server again whenever it ends would start a second one. `-autoupdate` needs a `hid.dll` that knows
+it: the game itself refuses the switch.
+
 ## Configuration
 
 `plugins\config.json`:

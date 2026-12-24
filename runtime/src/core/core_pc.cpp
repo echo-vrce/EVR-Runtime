@@ -82,6 +82,30 @@ void Log(LogLevel level, const char* format, ...) {
   }
 }
 
+// Ends this run as the updater's relaunch does: a normal exit from here would run DLL detaches under the game's threads.
+bool RestartGame() {
+  wchar_t exe[MAX_PATH];
+  const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+  if (n == 0 || n >= MAX_PATH) {
+    Log(LogLevel::Warning, "[EVR] restart: own path unknown");
+    return false;
+  }
+  std::wstring dir(exe);
+  dir.resize(dir.find_last_of(L"\\/"));
+  std::wstring cmd = GetCommandLineW();
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  if (!CreateProcessW(exe, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, dir.c_str(), &si, &pi)) {
+    Log(LogLevel::Warning, "[EVR] restart: Echo not started (error %lu)", GetLastError());
+    return false;
+  }
+  CloseHandle(pi.hThread);
+  CloseHandle(pi.hProcess);
+  TerminateProcess(GetCurrentProcess(), 0);
+  return true;
+}
+
 bool IsReadable(const void* at, std::size_t length) {
   return Region(at, length, PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ |
                                 PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY);

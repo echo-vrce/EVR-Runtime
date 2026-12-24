@@ -1,7 +1,6 @@
 // evr-runtime.dll entry. Loaded by the loader (hid.dll) from the active loose folder before echovr.exe's own entry point
 // runs, so engine hooks are in place before CEngine::Init.
 #include <windows.h>
-#include <shellapi.h>
 
 #include <cstdint>
 #include <cstdio>
@@ -14,6 +13,7 @@
 #include "evr/core.h"
 #include "evr/events.h"
 #include "evr/frame.h"
+#include "evr/launch_args.h"
 #include "evr/resources.h"
 #include "evr/symbol.h"
 #include "evr/ui_text.h"
@@ -160,17 +160,6 @@ evr_content::Options ContentSettings() {
   return o;
 }
 
-// Whether the game was started as a dedicated server: `-server` among its command-line arguments (any case).
-bool IsServerLaunch() {
-  int argc = 0;
-  LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-  if (!argv) return false;
-  bool server = false;
-  for (int i = 1; i < argc && !server; ++i) server = _wcsicmp(argv[i], L"-server") == 0;
-  LocalFree(argv);
-  return server;
-}
-
 }  // namespace
 
 extern "C" __declspec(dllexport) int EvrRuntimeStart(const char* version) {
@@ -180,14 +169,16 @@ extern "C" __declspec(dllexport) int EvrRuntimeStart(const char* version) {
   evr::InstallCrashLog();  // first: names any later crash in evr-runtime.log
   evr::InstallFaultGuard();  // after the crash log: a fault a guard catches is not logged as a crash
   // Custom and seasonal levels: first of every patch, since the map loader refuses functions another hook changed.
-  const bool server = IsServerLaunch();
+  const bool server = evr::HasArg(L"-server");  // a dedicated server
   if (!server) {
     // Before the game makes its graphics device: a lost one (a GPU hang) is reported and the Christmas lobby guarded.
     const nlohmann::json config = ReadConfig();
     const auto flag = [&](const char* name) { return config.contains(name) && config[name].is_boolean() && config[name].get<bool>(); };
     evr_gpu::InstallGpuLost(flag("dev"), flag("gpu_breadcrumbs"));
   }
-  if (!server) evr_cdn::Prepare();  // what the last run downloaded: its maps must be there when the map loader looks
+  // Its maps must be there when the map loader looks: what the last run downloaded; a server downloads now.
+  if (server) evr_cdn::PrepareServer();
+  else evr_cdn::Prepare();
   if (MapsSetting()) evr_maps::Start(server);
   else evr::Log(evr::LogLevel::Info, "[EVR.MAPS] off (config.json \"maps\": false)");
   // EchoCombat, on clients and servers alike (a combat server runs its scripts): its content before the game reads
@@ -196,8 +187,8 @@ extern "C" __declspec(dllexport) int EvrRuntimeStart(const char* version) {
   if (combat) evr_combat::InstallContent(server);
   else evr::Log(evr::LogLevel::Info, "[EVR.COMBAT] off (config.json \"combat\": false)");
   if (server) {
-    // A dedicated server (`-server`): login only (the runtime declaration). Every client
-    // change (menus, item list, content sets, CDN, friends, queue, updates) is skipped: with them the server failed
+    // A dedicated server (`-server`): the CDN's maps, and login (the runtime declaration). Every client
+    // change (menus, item list, content sets, friends, queue, updates) is skipped: with them the server failed
     // to load the lobby level ("[NETGAME] Failed to load level", mpl_lobby_b2, 2026-11-18).
     evr::Log(evr::LogLevel::Info, "[EVR] server launch (-server): client changes skipped");
     evr_login::Install(version);

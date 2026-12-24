@@ -70,6 +70,22 @@ fn skip_then_menu_button_still_sees_it() {
 }
 
 #[test]
+fn a_server_takes_the_update_and_is_never_rolled_back() {
+    let d = tempfile::tempdir().unwrap();
+    let u = up(d.path());
+    let ok = |_: &FileEntry| Ok(BODY.to_vec());
+    u.stage_with(&offer(&u, Version(1, 0, 0)), &mut |_, _| {}, ok).unwrap();
+    u.boot().unwrap();
+    u.boot_ok().unwrap();
+    u.stage_with(&offer(&u, Version(2, 0, 0)), &mut |_, _| {}, ok).unwrap();
+    for _ in 0..MAX_BOOT_FAILS + 3 {
+        let s = u.boot_server().unwrap(); // a server never reaches the menu
+        assert_eq!((s.installed, s.last_good, s.boot_fails), (Some(Version(2, 0, 0)), Some(Version(1, 0, 0)), 0));
+        assert!(s.pending.is_none() && s.bad.is_empty());
+    }
+}
+
+#[test]
 fn stage_boot_and_rollback() {
     let d = tempfile::tempdir().unwrap();
     let u = up(d.path());
