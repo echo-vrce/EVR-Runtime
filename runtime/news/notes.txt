@@ -1,2 +1,2 @@
-0.11.13
-- Party: stats, Combat and lobby of members work; see where they are
+0.11.14
+- Friends and recents work without a password in the config
