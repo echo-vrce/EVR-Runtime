@@ -1,3 +1,4 @@
+#include "features/arena/in_arena.h"
 #include "features/drawset/drawset_quest.h"
 
 #include <gtest/gtest.h>
@@ -102,6 +103,27 @@ protected:
         return v;
     }
 };
+
+TEST_F(DrawSet, EchoArenaIsStock) {
+    Input in[8] = {};
+    in[0] = {1, 256, 512, 8, 0, 9, 0};
+    Ours(in);
+    const Counts before = CountsForTest();
+    evr::quest::arena::g_inArena = true;
+    const int had = asked;
+    const auto stock = Stock(in);
+    EXPECT_EQ(Ours(in), stock);
+    EXPECT_EQ(Ours(in), stock);
+    EXPECT_EQ(asked, had + 3);  // the game itself is asked for every draw
+    EXPECT_EQ(CountsForTest().draws, before.draws);
+    Ref r;  // a draw under way when the arena is left
+    Make(&r);
+    evr::quest::arena::g_inArena = false;
+    Get(nullptr, nullptr, in, 8, &r);
+    EXPECT_EQ(Bound(r), stock);
+    Drop(&r);
+    EXPECT_EQ(CountsForTest().draws, before.draws);
+}
 
 TEST_F(DrawSet, TheSameInputsAreAskedForOnce) {
     Input in[8] = {};

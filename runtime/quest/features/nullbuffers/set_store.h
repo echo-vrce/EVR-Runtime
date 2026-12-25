@@ -23,6 +23,11 @@ public:
         }
     }
 
+    /// The driver frees them, ours or not: none is kept.
+    void Forget(const std::uint64_t* sets, std::size_t n) {
+        for (std::size_t i = 0; i < n; ++i) ours_.erase(sets[i]);
+    }
+
     /// `n` kept sets, the ones given back last first; none unless there are enough.
     bool Take(std::uint64_t* sets, std::size_t n) {
         if (n == 0 || kept_.size() < n) return false;

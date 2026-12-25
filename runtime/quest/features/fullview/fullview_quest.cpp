@@ -12,6 +12,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "features/arena/in_arena.h"
 #include "features/fullview/blocks.h"
 #include "features/fullview/movers.h"
 #include "features/fullview/sight.h"
@@ -249,6 +250,7 @@ u64 KnownMesh(void* mesh) {
 }
 
 void DMeshCopies(void* mesh, void* context, u32 mask, u32 mask2, void* at) {
+    if (arena::Here()) return reinterpret_cast<void (*)(void*, void*, u32, u32, void*)>(g_meshCopies)(mesh, context, mask, mask2, at);
     const u64 before = t_mesh;
     t_mesh = KnownMesh(mesh);
     reinterpret_cast<void (*)(void*, void*, u32, u32, void*)>(g_meshCopies)(mesh, context, mask, mask2, at);
@@ -257,6 +259,7 @@ void DMeshCopies(void* mesh, void* context, u32 mask, u32 mask2, void* at) {
 
 void DDraw(void* data, void* context, u32 a, u32 b) {
     const auto draw = reinterpret_cast<void (*)(void*, void*, u32, u32)>(g_draw);
+    if (arena::Here()) return draw(data, context, a, b);
     const u64 mesh = MeshOf(data);
     if (mesh == 0) return draw(data, context, a, b);
     bool hidden = false;
@@ -266,11 +269,12 @@ void DDraw(void* data, void* context, u32 a, u32 b) {
 }
 
 void DCollect(void* set, void* collector, u32 mask, u32 mask2, int sort, u32 a, u32 b) {
-    if (t_mesh != 0 && !Collect(t_mesh, set)) return;
+    if (t_mesh != 0 && !arena::Here() && !Collect(t_mesh, set)) return;
     reinterpret_cast<void (*)(void*, void*, u32, u32, int, u32, u32)>(g_collect)(set, collector, mask, mask2, sort, a, b);
 }
 
 void DMeshRender(void* mesh, void* context, u32 mask) {
+    if (arena::Here()) return reinterpret_cast<void (*)(void*, void*, u32)>(g_meshRender)(mesh, context, mask);
     if (t_hidden != nullptr)
         for (u64 m : *t_hidden)
             if (m == reinterpret_cast<u64>(mesh)) return;
@@ -281,6 +285,7 @@ void DMeshRender(void* mesh, void* context, u32 mask) {
 }
 
 void DActorMeshes(void* scene, void* context) {
+    if (arena::Here()) return reinterpret_cast<void (*)(void*, void*)>(g_actorMeshes)(scene, context);
     static thread_local std::vector<u64> hidden;
     const Unseen u = UnseenMeshes(scene, &hidden);
     if (u == Unseen::kAll) return;
@@ -409,7 +414,7 @@ void Measure() {
 
 void DCameras(u8* canvas, void* nodes) {
     reinterpret_cast<void (*)(u8*, void*)>(g_cameras)(canvas, nodes);
-    if (g_vr() == 0) return;
+    if (arena::Here() || g_vr() == 0) return;
     if (g_frame++ % 90 == 0) Measure();
     for (int lobby = 0; lobby < kLobbies; ++lobby) LoadMovers(lobby), LoadBlocks(lobby);
     if (g_frame % 900 == 0 && LobbyNow(Now()) == kPlain) LogParts();
@@ -431,6 +436,7 @@ void DCameras(u8* canvas, void* nodes) {
 }
 
 void DOcclusion(void* self) {
+    if (arena::Here()) return reinterpret_cast<void (*)(void*)>(g_occlusion)(self);
     // Off (as in the lobby), Echo hides by the stock lobby's own sight data, with tasks that write the masks later. In the
     // table's level the table takes its place: the original does not run, or its tasks would write over ours.
     const bool on = g_occlusionOn() != 0;

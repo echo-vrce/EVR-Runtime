@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "features/arena/arena_quest.h"
+#include "features/arena/in_arena.h"
 #include "features/profiler/profile_rules.h"
 
 using namespace evr::quest;
@@ -58,6 +59,13 @@ TEST(Arena, BoostWhileThereAndWhatTheLibraryWantsAfter) {
     arena::SetSession(0);  // the session has ended
     arena::Tick(true, 200000);
     EXPECT_TRUE(Taken().empty());
+}
+
+TEST(Arena, TheDrawingHooksAreTold) {
+    arena::Tick(true, 300000);
+    EXPECT_TRUE(arena::Here());
+    arena::Tick(false, 300500);
+    EXPECT_FALSE(arena::Here());
 }
 
 TEST(Arena, OnlyWithoutALobbyBesideIt) {

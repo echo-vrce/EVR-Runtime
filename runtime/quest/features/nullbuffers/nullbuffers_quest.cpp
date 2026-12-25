@@ -11,6 +11,7 @@
 #include <thread>
 #include <vector>
 
+#include "features/arena/in_arena.h"
 #include "features/nullbuffers/set_store.h"
 #include "game/switches.h"
 #include "log/log.h"
@@ -76,12 +77,13 @@ VkResult FreeAll(VkDevice dev, const std::vector<u64>& sets) {
 VkResult VKAPI_CALL Allocate(VkDevice dev, const VkDescriptorSetAllocateInfo* info, VkDescriptorSet* sets) {
     if (info == nullptr || info->pSetLayouts == nullptr || info->descriptorPool != g_pool) return g_allocate(dev, info, sets);
     const u32 n = info->descriptorSetCount;
+    const bool stock = arena::Here();
     bool draw = info->pNext == nullptr;
     for (u32 i = 0; i < n; ++i) draw = draw && info->pSetLayouts[i] == g_layout;
     VkResult r = VK_SUCCESS;
     {
         std::lock_guard<std::mutex> hold(g_lock);
-        if (draw && g_store.Take(reinterpret_cast<u64*>(sets), n)) {
+        if (!stock && draw && g_store.Take(reinterpret_cast<u64*>(sets), n)) {
             g_reused.fetch_add(n, std::memory_order_relaxed);
         } else {
             r = g_allocate(dev, info, sets);
@@ -94,7 +96,7 @@ VkResult VKAPI_CALL Allocate(VkDevice dev, const VkDescriptorSetAllocateInfo* in
                     if (info->pSetLayouts[i] == g_layout) g_store.Made(reinterpret_cast<u64>(sets[i]));
         }
     }
-    if (r != VK_SUCCESS) return r;
+    if (r != VK_SUCCESS || stock) return r;
     for (u32 i = 0; i < n; ++i)
         if (info->pSetLayouts[i] == g_layout) ZeroSlots(dev, sets[i]);
     return r;
@@ -105,6 +107,10 @@ VkResult VKAPI_CALL Free(VkDevice dev, VkDescriptorPool pool, u32 n, const VkDes
     if (pool != g_pool || sets == nullptr) return g_free(dev, pool, n, sets);
     static std::vector<u64> rest;  // under the lock
     std::lock_guard<std::mutex> hold(g_lock);
+    if (arena::Here()) {
+        g_store.Forget(reinterpret_cast<const u64*>(sets), n);
+        return g_free(dev, pool, n, sets);
+    }
     rest.clear();
     g_store.Give(reinterpret_cast<const u64*>(sets), n, &rest);
     return FreeAll(dev, rest);

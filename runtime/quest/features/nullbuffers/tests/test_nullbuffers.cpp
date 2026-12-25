@@ -58,6 +58,12 @@ TEST(SetStore, KeepsOnlyItsOwnAndHandsThemOutOnce) {
     EXPECT_EQ(s.Kept(), 0u);
     s.Give(out, 1, &rest);  // dropped: the driver's from now on
     EXPECT_EQ(rest, (std::vector<u64>{2}));
+    const u64 arena[] = {3, 8};  // freed in Echo Arena, by the driver
+    s.Forget(arena, 2);
+    rest.clear();
+    s.Give(arena, 1, &rest);
+    EXPECT_EQ(rest, (std::vector<u64>{3}));
+    EXPECT_EQ(s.Kept(), 0u);
 }
 
 TEST(NullBuffers, NothingWithoutADevice) {

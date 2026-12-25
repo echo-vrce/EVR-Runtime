@@ -6,6 +6,7 @@
 #include <cstring>
 #include <iterator>
 
+#include "features/arena/in_arena.h"
 #include "game/switches.h"
 #include "hook/import_hook.h"
 #include "log/log.h"
@@ -129,6 +130,7 @@ u32 Offsets(const Input* in, std::size_t n, u32* first, u32* second) {
 }
 
 void Make(void* ref) {
+    if (arena::Here()) return g_call.make(ref, nullptr);  // not marked as ours, so the other two calls are the game's as well
     At<void*>(ref, 0) = nullptr;
     At<void*>(ref, kFirst) = &At<u32>(ref, kFirst + kRoom), At<u64>(ref, kFirst + kSize) = 0;
     At<void*>(ref, kSecond) = &At<u32>(ref, kSecond + kRoom), At<u64>(ref, kSecond + kSize) = 0;

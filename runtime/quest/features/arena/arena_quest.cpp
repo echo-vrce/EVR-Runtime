@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstring>
 
+#include "features/arena/in_arena.h"
 #include "features/profiler/place.h"
 #include "game/switches.h"
 #include "log/log.h"
@@ -20,7 +21,7 @@ constexpr int kCpu = 1, kGpu = 2, kSustainedHigh = 50, kBoost = 75;
 constexpr u64 kLookMs = 500;
 constexpr u64 kAgainMs = 15000;  // the headset ends a CPU boost by itself; EchoCombat's library asks again this often
 
-std::atomic<bool> g_on{false}, g_arena{false};
+std::atomic<bool> g_on{false};
 std::atomic<LevelFn> g_level{nullptr};
 std::atomic<u64> g_session{0};
 std::atomic<int> g_asked[3] = {kSustainedHigh, kSustainedHigh, kSustainedHigh};  // by domain: what the library wants
@@ -28,7 +29,7 @@ std::atomic<int> g_asked[3] = {kSustainedHigh, kSustainedHigh, kSustainedHigh}; 
 std::int32_t DLevel(u64 session, int domain, int level) {
     if (domain == kCpu || domain == kGpu) {
         g_asked[domain].store(level);
-        if (g_arena.load()) level = std::max(level, kBoost);
+        if (Here()) level = std::max(level, kBoost);
     }
     return g_level.load()(session, domain, level);
 }
@@ -58,7 +59,8 @@ void SetSession(u64 session) { g_session.store(session); }
 
 void Tick(bool arena, u64 nowMs) {
     static u64 last = 0;  // the game thread's
-    const bool was = g_arena.exchange(arena);
+    const bool was = g_inArena.exchange(arena);
+    if (arena != was) log::Log("arena: %s", arena ? "in: drawn as stock Echo does" : "left");
     if (!g_on.load()) return;
     if (arena && !was) {
         const int cpu = Ask(kCpu, kBoost), gpu = Ask(kGpu, kBoost);
@@ -70,7 +72,6 @@ void Tick(bool arena, u64 nowMs) {
     } else if (!arena && was) {
         Ask(kCpu, g_asked[kCpu].load());
         Ask(kGpu, g_asked[kGpu].load());
-        log::Log("arena: left");
     }
 }
 
