@@ -28,6 +28,7 @@
 #include "features/friends/panel_quest.h"
 #include "features/invite/invite_quest.h"
 #include "features/login/login_quest.h"
+#include "features/login/sign_in_quest.h"
 #include "features/party/party_quest.h"
 #include "features/regions/guild_row_quest.h"
 #include "features/regions/regions_quest.h"
@@ -239,12 +240,14 @@ Ret EventCommon(int id, EVR_ARGS) {
     if (id == kSendComponentEvent && evp && !evr::quest::cdn::AllowEvent(a0, evp)) return Ret{0, 0};  // terminal presses
     const evr::quest::actors::EventScope scope;  // sends inside this one (Orig) are the same event
     if (evp) {
-        // A listener may turn the event into another one's: its symbol (word 0) and its component (word 3).
+        // A listener may turn the event into another one's: its symbol (word 0), its actor (word 2)
+        // and its component (word 3).
         const auto* e = reinterpret_cast<const uint64_t*>(evp);
-        const uint64_t symbol = e[0], component = e[3];
+        const uint64_t symbol = e[0], actor = e[2], component = e[3];
         if (!scope.Dispatch(a0, evp)) return Ret{0, 0};
         // Not writable: never the stock action.
-        if (evp != a1 && !(WriteEventWord(a1, symbol, e[0]) && WriteEventWord(a1 + 0x18, component, e[3])))
+        if (evp != a1 && !(WriteEventWord(a1, symbol, e[0]) && WriteEventWord(a1 + 0x10, actor, e[2]) &&
+                           WriteEventWord(a1 + 0x18, component, e[3])))
             return Ret{0, 0};
     }
     timed.Stop();
@@ -649,6 +652,7 @@ void SetUp(const std::string& root) {
         return done == evr::quest::cdn::Transfer::Done ? body : std::string();
     });
     evr::quest::updates::Install(root);     // menu-level edits (dry run in stage A); needs the registry above
+    evr::quest::login::InstallSignIn(h, m.bias);  // after the friends panel's and the updates card's menu edits
     evr::quest::createjoin::Install(root);  // the CREATE / JOIN cards (dry run in stage A)
     // SERVER REGION (lane U2): after resources (its transform registry) and invite; the same token source as invite,
     // set before its Install. Stage B needs evr-on-regions + an address (never on in tests).

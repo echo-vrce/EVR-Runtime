@@ -123,6 +123,9 @@ private:
 std::string ServerLinkCode(const std::string& serverText);
 /// True for the refusal of a headset whose account has a password (a web sign-in is the way in).
 bool NeedsWebSignIn(const std::string& serverText);
+/// The code under the SIGN IN button (login/sign_in.h), "" for no button. The website takes both kinds. The server's own
+/// comes first: it does not run out while the game waits behind the browser, a web code does after five minutes.
+std::string ButtonCode(const std::string& serverText, const std::string& webCode);
 /// The page's text. `webCode` "" = none on offer. `signedIn`: the code was entered, only a restart is left. Returns ""
 /// to keep the server's text (any failure that is not about linking).
 std::string LinkPage(const std::string& serverText, const std::string& webCode, bool signedIn);

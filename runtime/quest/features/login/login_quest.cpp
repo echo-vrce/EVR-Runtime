@@ -23,6 +23,8 @@
 #include "hook/hook.h"
 #include "log/log.h"
 #include "login/login.h"
+#include "login/sign_in.h"
+#include "login/sign_in_card.h"
 #include "social/login_key.h"
 #include "module/module.h"
 #include "platform/platform.h"
@@ -56,6 +58,8 @@ struct State {  // never destroyed: the worker is detached
     bool passwordLogin = false;
     std::string serverText;  // of the last failure page, under mutex
     std::string shown;       // what the page shows now
+    std::string button;      // the code under the SIGN IN button
+    std::string testText;    // `evr-test-login-failure`: in place of the server's text of any failed login
 };
 State& S() {
     static State* s = new State;
@@ -183,10 +187,29 @@ std::uint64_t HandshakeHook(std::uint8_t* codec) {
 
 // ---- the login-failed page ----
 
+// The last failure was of a login on its way in: only that one opens the page with RETRY and the button.
+std::atomic<bool> g_wayIn{false};
+
+bool SignedInHere() { return !g_startedSignedIn.load() && S().session.Where() == Phase::kSignedIn; }
+
 std::string PageNow(const std::string& serverText) {
+    const std::string web = S().session.Code(Now());
+    const bool signedIn = SignedInHere();
+    if (!signedIn && g_wayIn.load() && evr_sign_in::CardReady() && !ButtonCode(serverText, web).empty()) return evr_sign_in::kPageText;
+    return LinkPage(serverText, web, signedIn);
+}
+
+// The code under the button follows the page. A web code that ran out stays until the next one is there.
+void UpdateButton(const std::string& serverText, bool failed) {
     State& s = S();
-    const bool signedInHere = !g_startedSignedIn.load() && s.session.Where() == Phase::kSignedIn;
-    return LinkPage(serverText, s.session.Code(Now()), signedInHere);
+    const bool signedIn = SignedInHere();
+    const std::string code = signedIn || !g_wayIn.load() ? "" : ButtonCode(serverText, s.session.Code(Now()));
+    {
+        std::lock_guard<std::mutex> lock(s.mutex);
+        if (!failed && (code == s.button || (code.empty() && !signedIn))) return;
+        s.button = code;
+    }
+    evr_sign_in::CardFailed(code);
 }
 
 void FailedHook(std::uint8_t* game, void* user, std::uint32_t code, const char* text, void* json) {
@@ -197,10 +220,21 @@ void FailedHook(std::uint8_t* game, void* user, std::uint32_t code, const char* 
         for (std::uint64_t p = reinterpret_cast<std::uint64_t>(text); server.size() < 2048 && SafeRead(p, &c, 1) && c; ++p)
             server += c;
     }
+    if (!S().testText.empty() && g_act.load()) {
+        server = S().testText;
+        text = server.c_str();
+        log::Log("login: evr-test-login-failure: the file's text in place of the server's");
+    }
+    std::int32_t state = 0;
+    g_wayIn = SafeRead(reinterpret_cast<std::uint64_t>(game), &state, 4) && state == P::kLoggingInState;
+    if (g_wayIn.load() && g_act.load()) evr_sign_in::LoginFailed();
     const std::string first = LinkPage(server, "", false);
     const bool withSession = g_bearer.Answered();
     log::Log("login failed: code %u, %s", code, first.empty() ? "not about linking" : "this headset is not signed in");
-    if (!g_act.load() || first.empty()) return orig(game, user, code, text, json);
+    if (!g_act.load() || first.empty()) {
+        evr_sign_in::CardFailed("");
+        return orig(game, user, code, text, json);
+    }
     State& s = S();
     if (withSession) {  // the server did not accept our session: renew it, or get a new code
         s.session.DropAccess();
@@ -213,6 +247,7 @@ void FailedHook(std::uint8_t* game, void* user, std::uint32_t code, const char* 
         s.serverText = server;
         s.shown = page;
     }
+    UpdateButton(server, true);
     s.session.WantCode(true);
     g_netgame = game;
     g_page = true;
@@ -245,17 +280,6 @@ std::uint64_t SendLoginHook(void* user, void* json) {
     return orig(user, json);
 }
 
-// Resolve one pin: dlsym equals bias + vaddr and, when given, the first word matches.
-void* Resolve(void* lib, std::uint64_t bias, const evr::quest::game::Pin& pin) {
-    void* p = dlsym(lib, pin.mangled);
-    std::uint32_t w = 0;
-    if (p != nullptr && reinterpret_cast<std::uint64_t>(p) == bias + pin.vaddr &&
-        (pin.first == 0 || (SafeRead(bias + pin.vaddr, &w, 4) && w == pin.first)))
-        return p;
-    log::Log("login pin %s %s: not used", pin.label, p == nullptr ? "NOT FOUND" : "differs from the known build");
-    return nullptr;
-}
-
 bool Hook(void* target, void* detour, void* volatile* orig, const char* label) {
     if (target == nullptr) return false;
     const hook::Result r = hook::Install(target, detour, const_cast<void**>(orig));
@@ -274,6 +298,7 @@ void Prepare(const std::string& root, const std::string& package, const char* ve
     g_on = true;
     g_act = sw.stageB;
     if (!sw.stageB) return;
+    s.testText = evr::ReadFile(root + "/evr-test-login-failure");
 
     const std::string path = social::GameConfigPathFromRoot(root);
     const char* config = "present";
@@ -321,7 +346,7 @@ void Prepare(const std::string& root, const std::string& package, const char* ve
 void Install(void* libr15, std::uint64_t bias) {
     if (!g_on.load()) return;
     void* fn[P::kR15Count];
-    for (int i = 0; i < P::kR15Count; ++i) fn[i] = Resolve(libr15, bias, P::kR15[i]);
+    for (int i = 0; i < P::kR15Count; ++i) fn[i] = ResolvePin(libr15, bias, P::kR15[i]);
     g_setError = fn[P::kSetError];
     if (!S().passwordLogin)  // the config's own query already authenticates the connection
         Hook(fn[P::kSendHandshake], reinterpret_cast<void*>(&HandshakeHook), &g_handshake, "WsHandshake");
@@ -336,7 +361,7 @@ void OnProviderCreated() {
     if (h == nullptr) h = dlopen(P::kOvrModule, RTLD_NOW | RTLD_NOLOAD);
     if (h == nullptr) return log::Log("login: no handle on libpnsovr; evr_runtime not declared");
     void* fn[P::kOvrCount];
-    for (int i = 0; i < P::kOvrCount; ++i) fn[i] = Resolve(h, m.bias, P::kOvr[i]);
+    for (int i = 0; i < P::kOvrCount; ++i) fn[i] = ResolvePin(h, m.bias, P::kOvr[i]);
     g_setString = fn[P::kSetString];
     g_setInt = fn[P::kSetInt];
     if (g_setString != nullptr && g_setInt != nullptr)
@@ -344,6 +369,7 @@ void OnProviderCreated() {
 }
 
 void OnFrame() {
+    evr_sign_in::CardFrame();
     if (!g_page.load(std::memory_order_relaxed)) return;
     static std::int64_t lastAt = 0;
     const std::int64_t now = Now();
@@ -362,10 +388,11 @@ void OnFrame() {
         server = s.serverText;
         shown = s.shown;
     }
+    UpdateButton(server, false);
     const std::string page = PageNow(server);
     if (page.empty() || page == shown || g_setError == nullptr) return;
     // A code that ran out is replaced by the next one, not by a page without a code.
-    if (s.session.Code(now).empty() && s.session.Where() != Phase::kSignedIn && !shown.empty()) return;
+    if (page != evr_sign_in::kPageText && s.session.Code(now).empty() && s.session.Where() != Phase::kSignedIn && !shown.empty()) return;
     reinterpret_cast<void (*)(void*, const char*)>(g_setError)(game, page.c_str());
     std::lock_guard<std::mutex> lock(s.mutex);
     s.shown = page;
@@ -388,6 +415,19 @@ const char* ApiAddress(const char* gameUrl) {
         log::Log("login: the game's built-in API address is replaced by the config's");
     }
     return s.apiAddress.c_str();
+}
+
+bool Acts() { return g_act.load(); }
+
+// dlsym equals bias + vaddr and, when given, the first word matches.
+void* ResolvePin(void* lib, std::uint64_t bias, const evr::quest::game::Pin& pin) {
+    void* p = dlsym(lib, pin.mangled);
+    std::uint32_t w = 0;
+    if (p != nullptr && reinterpret_cast<std::uint64_t>(p) == bias + pin.vaddr &&
+        (pin.first == 0 || (SafeRead(bias + pin.vaddr, &w, 4) && w == pin.first)))
+        return p;
+    log::Log("login pin %s %s: not used", pin.label, p == nullptr ? "NOT FOUND" : "differs from the known build");
+    return nullptr;
 }
 
 void OnLoginSuccess() {

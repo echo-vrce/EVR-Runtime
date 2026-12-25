@@ -78,6 +78,7 @@ add_executable(evr_tests
   tests/content/test_content_sets.cpp
   tests/combat/test_manifest_merge.cpp
   tests/combat/test_data_open.cpp
+  tests/login/test_sign_in.cpp
   tests/effects/test_stray_effects.cpp
   tests/maps/test_lobby_ask.cpp
   tests/maps/test_gpu_guard.cpp
@@ -128,7 +129,7 @@ add_library(evr_runtime SHARED src/runtime_main.cpp src/menu/create_join_pc.cpp 
   src/effects/effects_pc.cpp src/maps/maps_pc.cpp src/maps/lobby_ask_pc.cpp src/core/gpu_lost_pc.cpp
   src/friends/friends_install_pc.cpp src/friends/friends_panel_resources.cpp src/friends/friends_panel_pc.cpp
   src/friends/menu_friends_pack.cpp src/friends/menu_friends_recents.cpp src/friends/menu_friends_profile.cpp src/friends/menu_friends_avatars.cpp
-  src/social/social_pc.cpp src/login/login_pc.cpp src/login/ovr_platform_pc.cpp src/login/ovr_diag_pc.cpp
+  src/social/social_pc.cpp src/login/login_pc.cpp src/login/sign_in_pc.cpp src/login/sign_in_card.cpp src/login/ovr_platform_pc.cpp src/login/ovr_diag_pc.cpp
   src/login/unlocks_probe_pc.cpp src/cdn/cdn_pc.cpp src/cdn/cdn_store_pc.cpp src/cdn/cdn_terminal_pc.cpp
   src/updates/news_texture_pc.cpp src/updates/updates_pc.cpp
   src/earlyquit/lockout_pc.cpp src/menu/multiplayer_pc.cpp src/menu/wording_pc.cpp src/menu/queue_pc.cpp

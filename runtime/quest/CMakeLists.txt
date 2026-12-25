@@ -124,7 +124,8 @@ target_sources(evr-runtime PRIVATE features/profiler/profiler_quest.cpp features
     features/quit/quit_quest.cpp features/effects/effects_quest.cpp features/arena/arena_quest.cpp)
 target_link_libraries(evr-runtime PRIVATE evr_quest_updates evr_quest_createjoin evr_quest_social evr_quest_party android)
 # Sign-in (features/login). EVR_QUEST_HTTP_KEY: the community server's RPC key, given at release, never in git.
-target_sources(evr-runtime PRIVATE features/login/login_core.cpp features/login/login_quest.cpp)
+target_sources(evr-runtime PRIVATE features/login/login_core.cpp features/login/login_quest.cpp
+    features/login/sign_in_quest.cpp ../src/login/sign_in_card.cpp)
 # The login declaration's build and commit, as on PC (runtime/CMakeLists.txt).
 execute_process(COMMAND git describe --always --dirty --tags WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     OUTPUT_VARIABLE EVR_GIT_BUILD OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)

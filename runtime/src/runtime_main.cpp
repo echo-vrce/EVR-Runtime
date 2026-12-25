@@ -27,6 +27,7 @@
 #include "friends/friends_install.h"
 #include "login/login.h"
 #include "maps/maps.h"
+#include "login/sign_in_pc.h"
 #include "login/ovr_platform.h"
 #include "login/ovr_diag.h"
 #include "login/unlocks_probe.h"
@@ -105,6 +106,16 @@ bool MapsSetting() {
 std::string UpdateArtSetting() {
   try {
     return ReadConfig().value("update_art", std::string());
+  } catch (const nlohmann::json::exception&) {
+    return {};
+  }
+}
+
+// plugins\config.json "test_login_failure": "<text>" is shown in place of the server's text of any failed login (dev aid,
+// login/sign_in.h): "Your Code is: >>> HSHD <<<" shows the SIGN IN button.
+std::string TestLoginFailureSetting() {
+  try {
+    return ReadConfig().value("test_login_failure", std::string());
   } catch (const nlohmann::json::exception&) {
     return {};
   }
@@ -220,6 +231,7 @@ extern "C" __declspec(dllexport) int EvrRuntimeStart(const char* version) {
   evr_multiplayer::Install();  // the menu cannot begin multiplayer twice
   const int logEvents = LogEventsSetting();
   evr_updates::Install(UpdateArtSetting());  // after the friends panel: its level edits run first
+  evr_sign_in::Install(TestLoginFailureSetting());  // the last of the menu edits: it uses a card the friends panel hides
   evr::LogDistinctEvents(logEvents);
   evr::ProbeUiText(logEvents > 0 ? 3000 : 0);
   evr::InstallEventHook();

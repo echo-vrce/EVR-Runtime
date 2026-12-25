@@ -25,8 +25,13 @@ constexpr Pin kR15[kR15Count] = {
     // CR15NetGame::SetDelimitedErrorMessage(char const*): up to four lines split on '\n' (called, not hooked).
     {"SetErrorLines", "_ZN10NRadEngine8NRadGame11CR15NetGame24SetDelimitedErrorMessageEPKc", 0x0125f768, 416, 0xd10283ff},
 };
+// CSysJava, for the SIGN IN button (called, not hooked). JNI(): this thread's JNIEnv*, attaching the thread when it is not.
+constexpr Pin kJniEnv{"JniEnv", "_ZN10NRadEngine8CSysJava3JNIEv", 0x00f7a2fc, 176, 0xd10083ff};
+// OpenHyperlink(char const*): static; nonzero when an activity took the address, 0 for one without http(s)://.
+constexpr Pin kOpenHyperlink{"OpenHyperlink", "_ZN10NRadEngine8CSysJava13OpenHyperlinkEPKc", 0x00f801c0, 440, 0xd10143ff};
 constexpr std::uint64_t kCodecProxy = 0x228;
 constexpr std::int32_t kLoginFailedState = -0x5e;
+constexpr std::int32_t kLoggingInState = 2;
 
 enum OvrPin : int { kSendLogIn, kSetString, kSetInt, kOvrCount };
 constexpr const char* kOvrModule = "libpnsovr.so";
