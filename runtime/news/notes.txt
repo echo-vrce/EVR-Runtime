@@ -1,5 +1,4 @@
-1.0.3
-- Stock Arena on Quest
-- Faster Xmas lobby
-- SIGN IN button
-- Login fixes
+1.0.4
+- AMD: snowball crash fix
+- Crashing mods are skipped
+- /beta fixed
