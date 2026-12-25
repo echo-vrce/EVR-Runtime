@@ -18,8 +18,8 @@ namespace evr_platform {
 
 // Arm the pnsovr import redirect (and entitlement pin). By default pnsovr keeps Meta's platform when Meta reports a
 // signed-in Oculus user (echovr.exe launched from the player's store install: real name and id) and switches to the
-// stand-in otherwise; alwaysStandin uses the stand-in from the start. Returns true if the loader notification was
-// registered.
+// stand-in otherwise; alwaysStandin uses the stand-in from the start. On Meta's platform a login waits only so long for
+// each of Meta's replies (login/meta_replies.h). Returns true if the loader notification was registered.
 bool Install(bool alwaysStandin = false);
 
 }  // namespace evr_platform

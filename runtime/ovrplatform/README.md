@@ -43,6 +43,15 @@ The reported user id (`OVR-ORG-<id>`) and name are resolved once, on the first i
 Each step is logged to `ovrplatform_standin.log`. Echo authenticates to the community server with its own
 `config.json`, so the id only needs to be present, stable and distinct per player.
 
+## When Meta's platform is used instead
+
+From the player's store install Meta reports a real user, and `pnsovr` stays on Meta's platform. `pnsovr` waits without
+a time limit for Meta's name, org-scoped id, access token and user proof, so `login/meta_replies.h` stands between them:
+a reply that is missing after 5 seconds, or that is an error, is replaced. The token, proof and name are replaced by
+plain texts. The org-scoped id is the account, so only the one Meta gave before for the same user is used
+(`%LOCALAPPDATA%\EVR-Runtime\ovr_meta_users.txt`); without one the login fails after 10 seconds and RETRY asks again.
+Each request and answer is a `[EVR.OVR]` line in `evr-runtime.log`.
+
 ## Build
 
 Needs MinGW-w64 x86_64 `gcc` (TDM-GCC-64) on PATH:

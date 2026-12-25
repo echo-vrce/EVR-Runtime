@@ -2,12 +2,16 @@
 #include "login/ovr_platform.h"
 
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <iterator>
+#include <string>
 
 #include <windows.h>
 
 #include "evr/core.h"
 #include "evr/seh.h"
+#include "login/meta_replies.h"
 
 namespace evr_platform {
 namespace {
@@ -175,7 +179,7 @@ std::int32_t Disp32(const std::uint8_t* p) {
   return d;
 }
 
-void PinPopMessage(HMODULE pnsovr, HMODULE helper) {
+bool PinPopMessage(HMODULE pnsovr, void* pop, const char* to) {
   auto base = reinterpret_cast<std::uint8_t*>(pnsovr);
   const std::uint8_t* cmp = base + kPopCmpRva;
   const std::uint8_t* lea = base + kPopNameRva;
@@ -185,7 +189,7 @@ void PinPopMessage(HMODULE pnsovr, HMODULE helper) {
       lea[2] != 0x15 || store[0] != 0x48 || store[1] != 0x89 || store[2] != 0x05) {
     evr::Log(evr::LogLevel::Warning, "[EVR.OVR] pnsovr ovr_PopMessage resolver mismatch at +0x%x; left as-is",
              kPopCmpRva);
-    return;
+    return false;
   }
   auto slot = const_cast<std::uint8_t*>(cmp + 8 + Disp32(cmp + 3));
   const char* name = reinterpret_cast<const char*>(lea + 7 + Disp32(lea + 3));
@@ -193,13 +197,127 @@ void PinPopMessage(HMODULE pnsovr, HMODULE helper) {
   if (store + 7 + Disp32(store + 3) != slot || !evr::IsReadable(name, sizeof(kName)) ||
       std::memcmp(name, kName, sizeof(kName)) != 0 || !evr::IsReadable(slot, sizeof(void*))) {
     evr::Log(evr::LogLevel::Warning, "[EVR.OVR] pnsovr ovr_PopMessage slot not confirmed; left as-is");
+    return false;
+  }
+  if (pop == nullptr) return false;
+  PatchSlot(slot, pop);
+  evr::Log(evr::LogLevel::Info, "[EVR.OVR] pnsovr ovr_PopMessage pinned to %s (+0x%x)", to,
+           static_cast<unsigned>(slot - base));
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Meta's platform with a time limit on the replies a login waits for (login/meta_replies.h).
+// ---------------------------------------------------------------------------
+MetaReplies g_replies;
+
+std::uint64_t GuardAskName() { return g_replies.AskName(GetTickCount64()); }
+std::uint64_t GuardAskOrg(std::uint64_t app) { return g_replies.AskOrg(app, GetTickCount64()); }
+std::uint64_t GuardAskToken() { return g_replies.AskToken(GetTickCount64()); }
+std::uint64_t GuardAskProof() { return g_replies.AskProof(GetTickCount64()); }
+void* GuardPop() { return g_replies.Pop(GetTickCount64()); }
+void GuardFree(void* m) { g_replies.Free(m); }
+std::uint64_t GuardRequestId(void* m) { return g_replies.RequestId(m); }
+std::uint32_t GuardType(void* m) { return g_replies.Type(m); }
+bool GuardIsError(void* m) { return g_replies.IsError(m); }
+void* GuardError(void* m) { return g_replies.Error(m); }
+const char* GuardErrorText(void* h) { return g_replies.ErrorText(h); }
+const char* GuardString(void* m) { return g_replies.String(m); }
+void* GuardUser(void* m) { return g_replies.User(m); }
+const char* GuardUserName(void* h) { return g_replies.UserName(h); }
+void* GuardOrg(void* m) { return g_replies.Org(m); }
+std::uint64_t GuardOrgId(void* h) { return g_replies.OrgId(h); }
+void* GuardProof(void* m) { return g_replies.Proof(m); }
+const char* GuardNonce(void* h) { return g_replies.Nonce(h); }
+
+// The ids Meta gave before, per Windows user: %LOCALAPPDATA%\EVR-Runtime\ovr_meta_users.txt ("" without LOCALAPPDATA).
+std::wstring MetaUsersPath() {
+  wchar_t base[MAX_PATH] = {};
+  const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+  if (n == 0 || n >= MAX_PATH) return L"";
+  const std::wstring dir = std::wstring(base) + L"\\EVR-Runtime";
+  CreateDirectoryW(dir.c_str(), nullptr);
+  return dir + L"\\ovr_meta_users.txt";
+}
+
+std::vector<MetaUser> LoadMetaUsers() {
+  std::string text;
+  const std::wstring path = MetaUsersPath();
+  if (FILE* f = path.empty() ? nullptr : _wfopen(path.c_str(), L"rb")) {
+    char buf[1024];
+    for (std::size_t n; text.size() < 65536 && (n = std::fread(buf, 1, sizeof(buf), f)) > 0;) text.append(buf, n);
+    std::fclose(f);
+  }
+  return ParseMetaUsers(text);
+}
+
+void SaveMetaUser(const MetaUser& user) {
+  const std::wstring path = MetaUsersPath(), tmp = path + L".tmp";
+  const std::string text = FormatMetaUsers(WithMetaUser(LoadMetaUsers(), user));
+  FILE* f = path.empty() ? nullptr : _wfopen(tmp.c_str(), L"wb");
+  bool ok = f != nullptr && std::fwrite(text.data(), 1, text.size(), f) == text.size();
+  if (f != nullptr) ok = std::fclose(f) == 0 && ok;
+  ok = ok && MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+  if (!ok) evr::Log(evr::LogLevel::Warning, "[EVR.OVR] could not save this player's Meta id (err %lu)", GetLastError());
+}
+
+// Puts the guard between pnsovr and Meta: all of it, or (when anything is not as expected) nothing.
+void GuardMeta(HMODULE pnsovr, HMODULE meta, std::uint64_t appId) {
+  MetaFns real;
+  struct Wrap {
+    const char* symbol;
+    void* real;  // where Meta's function goes
+    void* ours;
+  };
+#define WRAP(symbol, field, guard) {symbol, &real.field, reinterpret_cast<void*>(&guard)}
+  const Wrap wraps[] = {
+      WRAP("ovr_User_GetLoggedInUser", askName, GuardAskName),
+      WRAP("ovr_User_GetOrgScopedID", askOrg, GuardAskOrg),
+      WRAP("ovr_User_GetAccessToken", askToken, GuardAskToken),
+      WRAP("ovr_User_GetUserProof", askProof, GuardAskProof),
+      WRAP("ovr_FreeMessage", free, GuardFree),
+      WRAP("ovr_Message_GetRequestID", requestId, GuardRequestId),
+      WRAP("ovr_Message_GetType", type, GuardType),
+      WRAP("ovr_Message_IsError", isError, GuardIsError),
+      WRAP("ovr_Message_GetError", error, GuardError),
+      WRAP("ovr_Error_GetMessage", errorText, GuardErrorText),
+      WRAP("ovr_Message_GetString", string, GuardString),
+      WRAP("ovr_Message_GetUser", user, GuardUser),
+      WRAP("ovr_User_GetOculusID", userName, GuardUserName),
+      WRAP("ovr_Message_GetOrgScopedID", org, GuardOrg),
+      WRAP("ovr_OrgScopedID_GetID", orgId, GuardOrgId),
+      WRAP("ovr_Message_GetUserProof", proof, GuardProof),
+      WRAP("ovr_UserProof_GetNonce", nonce, GuardNonce),
+  };
+#undef WRAP
+  void* slots[std::size(wraps)] = {};
+  for (std::size_t i = 0; i < std::size(wraps); ++i) {
+    const FARPROC fn = GetProcAddress(meta, wraps[i].symbol);
+    std::memcpy(wraps[i].real, &fn, sizeof(fn));
+    slots[i] = FindImportSlot(pnsovr, wraps[i].symbol);
+    if (fn == nullptr || slots[i] == nullptr) {
+      evr::Log(evr::LogLevel::Warning, "[EVR.OVR] no time limit on Meta's replies: %s not found", wraps[i].symbol);
+      return;
+    }
+  }
+  const FARPROC pop = GetProcAddress(meta, "ovr_PopMessage");
+  std::memcpy(&real.pop, &pop, sizeof(pop));
+  if (!real.Complete()) {
+    evr::Log(evr::LogLevel::Warning, "[EVR.OVR] no time limit on Meta's replies: ovr_PopMessage not found");
     return;
   }
-  FARPROC pop = GetProcAddress(helper, "ovr_PopMessage");
-  if (pop == nullptr) return;
-  PatchSlot(slot, reinterpret_cast<void*>(pop));
-  evr::Log(evr::LogLevel::Info, "[EVR.OVR] pnsovr ovr_PopMessage pinned to the stand-in (+0x%x)",
-           static_cast<unsigned>(slot - base));
+  MetaUser user;
+  user.app = appId;
+  for (const MetaUser& u : LoadMetaUsers())
+    if (u.app == appId) user = u;
+  const bool saved = user.org != 0;
+  g_replies.Start(real, user, [](bool warning, const std::string& line) {
+    evr::Log(warning ? evr::LogLevel::Warning : evr::LogLevel::Info, "[EVR.OVR] %s", line.c_str());
+  }, &SaveMetaUser);
+  if (!PinPopMessage(pnsovr, reinterpret_cast<void*>(&GuardPop), "the guard on Meta's replies")) return;
+  for (std::size_t i = 0; i < std::size(wraps); ++i) PatchSlot(slots[i], wraps[i].ours);
+  evr::Log(evr::LogLevel::Info, "[EVR.OVR] a login waits at most %llu s for each of Meta's replies (org-scoped id saved: %s)",
+           static_cast<unsigned long long>(kReplyWaitMs / 1000), saved ? "yes" : "no");
 }
 
 // ---------------------------------------------------------------------------
@@ -213,7 +331,7 @@ void PinPopMessage(HMODULE pnsovr, HMODULE helper) {
 //
 // So pnsovr is left on Meta's platform until RadPluginMain's first identity call, ovr_GetLoggedInUserID (after Meta's
 // init and the entitlement check, before any user request is sent). That one import slot points at DecideUserId,
-// which asks Meta's real function: a non-zero id keeps Meta's platform for everything (stock path, real identity);
+// which asks Meta's real function: a non-zero id keeps Meta's platform for everything (real identity), with a time limit on its replies (GuardMeta);
 // zero switches every import (and the ovr_PopMessage pointer) to the stand-in, which supplies its own identity.
 // "ovr_standin": "always" in plugins\config.json skips the decision and uses the stand-in from the start.
 // ---------------------------------------------------------------------------
@@ -226,7 +344,8 @@ void* g_idSlot = nullptr;
 volatile LONG g_decided = 0;
 
 void UseStandin(HMODULE pnsovr) {
-  if (g_helper != nullptr && RedirectImports(pnsovr, g_helper) > 0) PinPopMessage(pnsovr, g_helper);
+  if (g_helper != nullptr && RedirectImports(pnsovr, g_helper) > 0)
+    PinPopMessage(pnsovr, reinterpret_cast<void*>(GetProcAddress(g_helper, "ovr_PopMessage")), "the stand-in");
 }
 
 std::uint64_t DecideUserId() {
@@ -247,6 +366,7 @@ std::uint64_t DecideUserId() {
     evr::Log(evr::LogLevel::Info,
              "[EVR.OVR] Meta's platform has a signed-in Oculus user (app-scoped %llu): using it, not the stand-in",
              static_cast<unsigned long long>(id));
+    GuardMeta(g_pnsovr, meta, id);
     return id;
   }
   evr::Log(evr::LogLevel::Info,
