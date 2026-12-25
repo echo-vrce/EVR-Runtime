@@ -1,9 +1,14 @@
 // login_core.h: the fresh-install sign-in, driven against a stand-in of Atlas's device-auth RPCs.
 #include <gtest/gtest.h>
 
-#include <algorithm>
-#include <nlohmann/json.hpp>
+#include <unistd.h>
 
+#include <algorithm>
+#include <cstdlib>
+#include <nlohmann/json.hpp>
+#include <utility>
+
+#include "features/login/game_config.h"
 #include "features/login/login_core.h"
 #include "features/social/social_token.h"
 
@@ -82,15 +87,87 @@ TEST(LoginConfig, DefaultHasServersAndNobody) {
     const ConfigView v = ReadConfig(text);
     EXPECT_TRUE(v.parsed);
     EXPECT_FALSE(v.passwordLogin);
-    EXPECT_EQ(v.apiHost, "http://global.echovrce.com:80");
+    EXPECT_EQ(v.apiHost, "http://g.echovrce.com");
     EXPECT_EQ(text.find('?'), std::string::npos);  // no query: no account, no password
     const json j = json::parse(text);
     for (const char* k : {"loginservice_host", "configservice_host", "matchingservice_host", "transactionservice_host"})
-        EXPECT_EQ(j[k].get<std::string>().rfind("ws://global.echovrce.com:80/", 0), 0u) << k;
-    EXPECT_EQ(j["apiservice_host"], "http://global.echovrce.com:80/api");  // the official file's
-    // A headset that still has the config of an earlier version is told from one that somebody edited.
-    EXPECT_NE(OldDefaultGameConfig(), text);
-    EXPECT_EQ(ReadConfig(OldDefaultGameConfig()).apiHost, "https://g.echovrce.com");
+        EXPECT_EQ(j[k].get<std::string>().rfind("ws://g.echovrce.com:80/", 0), 0u) << k;
+    EXPECT_EQ(j["apiservice_host"], "http://g.echovrce.com/api");
+    EXPECT_EQ(j["publisher_lock"], "echovrce");
+    EXPECT_EQ(j.size(), 6u);
+}
+
+namespace {
+struct Folder {
+    std::string dir;
+    Folder() {
+        char t[] = "/data/local/tmp/evr_config_XXXXXX";
+        const char* d = mkdtemp(t);
+        dir = d != nullptr ? d : "";
+    }
+    ~Folder() {
+        if (!dir.empty()) std::system(("rm -rf '" + dir + "'").c_str());
+    }
+    std::string Media() const { return dir + "/media/com.example"; }
+    std::string Root() const { return Media() + "/files/EVR"; }
+    std::string Config() const { return Media() + "/config.json"; }
+};
+}  // namespace
+
+TEST(GameConfig, MissingFileAndFolderGetTheDefault) {
+    Folder f;
+    ASSERT_FALSE(f.dir.empty());
+    EXPECT_STREQ(EnsureGameConfig(f.Config(), f.Root(), false).state, "missing");  // the test package
+    EXPECT_NE(access(f.Media().c_str(), F_OK), 0);
+    const GameConfigFile r = EnsureGameConfig(f.Config(), f.Root(), true);
+    EXPECT_EQ(std::string(r.state).rfind("missing: the default one was written", 0), 0u) << r.state;
+    EXPECT_EQ(r.text, DefaultGameConfig());
+    EXPECT_EQ(evr::ReadFile(f.Config()), DefaultGameConfig());
+    EXPECT_STREQ(EnsureGameConfig(f.Config(), f.Root(), true).state, "is the player's own");  // the next start
+}
+
+TEST(GameConfig, ExistingFileKeepsItsBytes) {
+    Folder f;
+    ASSERT_FALSE(f.dir.empty());
+    ASSERT_TRUE(evr::MakeDirs(f.Media()));
+    // The default up to 0.11.13, which later versions up to 1.0.2 replaced with theirs.
+    const std::string old = R"({
+  "apiservice_host": "https://g.echovrce.com",
+  "configservice_host": "ws://g.echovrce.com:80/config",
+  "loginservice_host": "ws://g.echovrce.com:80/login",
+  "matchingservice_host": "ws://g.echovrce.com:80/matching",
+  "publisher_lock": "echovrce",
+  "serverdb_host": "ws://g.echovrce.com:80/serverdb",
+  "transactionservice_host": "ws://g.echovrce.com:80/transaction"
+}
+)";
+    const std::pair<std::string, const char*> cases[] = {
+        {old, "player's own"},
+        {"{ \"apiservice_host\" : \"http://global.echovrce.com:80/api\" }\r\n", "player's own"},
+        {"", "EMPTY"},
+        {" \n", "EMPTY"},
+        {"{\"apiservice_host\": \"http", "NOT VALID JSON"},
+        {"[1]", "NOT VALID JSON"},
+    };
+    for (const auto& [text, says] : cases) {
+        ASSERT_TRUE(evr::WriteFileAtomic(f.Config(), text));
+        const GameConfigFile r = EnsureGameConfig(f.Config(), f.Root(), true);
+        EXPECT_NE(std::string(r.state).find(says), std::string::npos) << r.state;
+        EXPECT_EQ(r.text, text);
+        EXPECT_EQ(evr::ReadFile(f.Config()), text);
+    }
+}
+
+TEST(GameConfig, UnwritablePlaceIsOnlyReported) {
+    Folder f;
+    ASSERT_FALSE(f.dir.empty());
+    ASSERT_TRUE(evr::WriteFileAtomic(f.dir + "/media", "a file where the folder should be"));
+    GameConfigFile r = EnsureGameConfig(f.Config(), f.Root(), true);  // ENOTDIR
+    EXPECT_NE(std::string(r.state).find("left alone"), std::string::npos) << r.state;
+    r = EnsureGameConfig("/proc/evr/config.json", "/proc/evr/files", true);
+    EXPECT_NE(std::string(r.state).find("could NOT be written"), std::string::npos) << r.state;
+    EXPECT_EQ(r.text, "");
+    EXPECT_STREQ(EnsureGameConfig("", f.Root(), true).state, "has no known place");
 }
 
 TEST(LoginConfig, PasswordAndKeyAreSeen) {
@@ -108,7 +185,8 @@ TEST(LoginConfig, ApiAddress) {
     EXPECT_EQ(RedirectApi("http://192.168.1.2:80/api", "http://192.168.1.2:7350"), "");
     EXPECT_EQ(RedirectApi("https://127.0.0.1:9", h), "");
     EXPECT_EQ(RedirectApi("http://g.echovrce.com:80/api", h), "");
-    EXPECT_EQ(RedirectApi("http://g.echovrce.com:80/api", ReadConfig(DefaultGameConfig()).apiHost), "http://global.echovrce.com:80/api");
+    EXPECT_EQ(RedirectApi("http://g.echovrce.com:80/api", ReadConfig(DefaultGameConfig()).apiHost), "");  // the same server
+    EXPECT_EQ(RedirectApi("http://g.echovrce.com:80/api", "http://global.echovrce.com:80"), "http://global.echovrce.com:80/api");
     EXPECT_EQ(RedirectApi("https://notreadyatdawn.com.example.org/", h), "");
     EXPECT_EQ(RedirectApi("https://api.readyatdawn.com", ""), "");
 }

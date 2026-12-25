@@ -27,12 +27,9 @@ namespace evr::quest::login {
 // ---- the server address of a fresh install ----
 
 /// What the runtime writes to <media>/<package>/config.json when the file does not exist: EchoVRCE's public addresses
-/// for every service the game and the runtime read, and nothing about a player. The same text as the official file,
-/// https://github.com/EchoVRCE/echovrce src/config.json: keep it so.
+/// for every service the game and the runtime read, and nothing about a player. The same text as on PC
+/// (crates/evr-loader/src/game_config.rs, whose test compares the two).
 std::string DefaultGameConfig();
-/// What the runtime wrote up to 0.11.13. A config.json that still is exactly this becomes DefaultGameConfig(); it is the
-/// same server under its other name, so the stored session goes with it.
-std::string OldDefaultGameConfig();
 
 /// The HTTP key and whether the file already signs the player in by password (then this feature adds nothing).
 struct ConfigView {

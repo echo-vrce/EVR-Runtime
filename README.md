@@ -53,7 +53,8 @@ plugins\
 cdn\                       what the CDN gave: maps on their way in, unpacked packs
 ```
 
-Before the game's entry point runs, the loader:
+As it is loaded, the loader writes the default `_local\config.json` when there is none (see Configuration). Before the
+game's entry point runs, it:
 
 1. promotes a staged update and counts the boot (rolls back after repeated failed boots),
 2. loads `evr-runtime.dll` from the active release,
@@ -88,7 +89,11 @@ it: the game itself refuses the switch.
 | `queue_estimate_scale` | `1` | Test aid: multiplies the queue estimate before the bar reads it. |
 | `log_events` | `0` | Dev aid: log the first N distinct component events. |
 
-Social features read the Atlas address (`apiservice_host`) from the game's own `_local\config.json`. They sign in by
+The game's own `_local\config.json` says which servers Echo uses. When there is none, the loader writes one with the public
+EchoVRCE addresses (`g.echovrce.com`) before the game reads it; a file that exists is never changed, not even an empty or
+broken one (`plugins\evr-loader.log`, "game config"). On Quest the runtime does the same.
+
+Social features read the Atlas address (`apiservice_host`) from that file. They sign in by
 the game's own login, so a player who linked with the code needs no password in that file; login credentials in it are
 used when they are there. This needs an Atlas that knows login keys (`runtime/src/social/login_key.h`).
 

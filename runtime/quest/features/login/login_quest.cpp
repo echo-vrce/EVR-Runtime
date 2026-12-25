@@ -7,7 +7,6 @@
 #include <unistd.h>
 
 #include <atomic>
-#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
@@ -16,6 +15,7 @@
 #include <thread>
 
 #include "features/cdn/cdn_quest.h"
+#include "features/login/game_config.h"
 #include "features/login/login_core.h"
 #include "features/login/login_pins.h"
 #include "features/social/social_token.h"
@@ -276,25 +276,11 @@ void Prepare(const std::string& root, const std::string& package, const char* ve
     if (!sw.stageB) return;
 
     const std::string path = social::GameConfigPathFromRoot(root);
-    const char* config = "present";
-    if (!path.empty() && access(path.c_str(), F_OK) != 0) {
-        config = "missing";
-        if (errno == ENOENT && package == kStorePackage)
-            config = evr::MakeDirs(root) && evr::WriteFileAtomic(path, DefaultGameConfig()) ? "written (EchoVRCE, no account)"
-                                                                                            : "could NOT be written";
-    }
-    std::string text = path.empty() ? "" : evr::ReadFile(path);
+    const GameConfigFile config = EnsureGameConfig(path, root, package == kStorePackage);
     const auto store = [](const std::string& host) {
         return evr::DataDir() + "/session-" + evr::Sha256Hex(host).substr(0, 16) + ".json";
     };
-    if (text == OldDefaultGameConfig() && evr::WriteFileAtomic(path, DefaultGameConfig())) {
-        config = "brought up to date";
-        const std::string from = store(ReadConfig(text).apiHost);
-        text = DefaultGameConfig();
-        if (access(from.c_str(), F_OK) == 0 && rename(from.c_str(), store(ReadConfig(text).apiHost).c_str()) != 0)
-            log::Log("login: the session of the old config could not be moved");
-    }
-    const ConfigView v = ReadConfig(text);
+    const ConfigView v = ReadConfig(config.text);
     s.passwordLogin = v.passwordLogin;
     s.apiHost = v.apiHost;
     const std::string key = !v.httpKey.empty() ? v.httpKey : EVR_QUEST_HTTP_KEY;
@@ -308,7 +294,7 @@ void Prepare(const std::string& root, const std::string& package, const char* ve
     const bool use = !v.passwordLogin && !v.apiHost.empty();  // a config with a password signs in by itself, as on PC
     if (use) s.session.Start(v.apiHost, key, stored, Now());
     g_startedSignedIn = use && !s.session.Snapshot().refresh.empty();
-    log::Log("login: game config %s; sign-in by %s; server key %s; stored session %s", config,
+    log::Log("login: game config %s; sign-in by %s; server key %s; stored session %s", config.state,
              v.passwordLogin ? "the config's password" : "code", key.empty() ? "none" : "yes",
              g_startedSignedIn.load() ? "yes" : "no");
     if (!use) return;

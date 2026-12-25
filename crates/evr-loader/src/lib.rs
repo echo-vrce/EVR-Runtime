@@ -1,5 +1,7 @@
 //! EVR loader (PC). The only file a player installs by hand; kept small and stable.
 //!
+//! As it is loaded, it writes the default `_local\config.json` when the player has none (`game_config`).
+//!
 //! Before echovr.exe's entry point runs it:
 //! 0. with `-autoupdate`, takes a newer release at once instead of offering it in the menu (`auto_update`),
 //! 1. promotes a staged update and counts the boot (rollback after repeated failed boots; not on a `-server`),
@@ -31,6 +33,8 @@ use windows_sys::Win32::System::Diagnostics::Debug::{FlushInstructionCache, IMAG
 use windows_sys::Win32::System::SystemServices::IMAGE_DOS_HEADER;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 use windows_sys::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
+
+mod game_config;
 
 mod pinned {
     include!(concat!(env!("OUT_DIR"), "/pinned.rs"));
@@ -220,11 +224,17 @@ fn local_config() -> LocalConfig {
     std::fs::read(root().join("config.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
+/// What `game_config::ensure` did in this process.
+static GAME_CONFIG: OnceLock<String> = OnceLock::new();
+
 /// Runs on the game's main thread, before echovr.exe's entry point: promote a staged update, then load and start the
 /// runtime so its engine hooks are in place before the engine initialises.
 fn early() {
     let _ = std::fs::create_dir_all(game_dir().join("CDN"));
     log(&format!("loader start v{} pid {}", env!("CARGO_PKG_VERSION"), std::process::id()));
+    if let Some(s) = GAME_CONFIG.get() {
+        log(&format!("game config: {s}"));
+    }
     let lc = local_config();
     let (server, auto) = (has_arg("-server"), take_auto_update());
     if server || auto {
@@ -535,6 +545,10 @@ extern "system" fn DllMain(h: HINSTANCE, reason: u32, _: *mut core::ffi::c_void)
             // Only patch the entry when loaded by the game itself (not a tool that loads hid.dll).
             let exe = std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
             if exe.as_deref().map(is_game_exe).unwrap_or(false) {
+                // Now and not in `early()`: other loaders (nEVR's) may read the config from a thread before that.
+                let game = game_dir().join("..").join("..");
+                let done = std::panic::catch_unwind(|| game_config::ensure(&game));
+                let _ = GAME_CONFIG.set(done.unwrap_or_else(|_| "panicked".into()));
                 hook_entry();
             }
         }

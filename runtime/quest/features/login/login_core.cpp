@@ -66,27 +66,14 @@ int Backoff(int failures) { return std::min(300, 5 << std::min(failures, 6)); }
 
 std::string DefaultGameConfig() {
     return R"({
-  "apiservice_host": "http://global.echovrce.com:80/api",
-  "configservice_host": "ws://global.echovrce.com:80/config",
-  "loginservice_host": "ws://global.echovrce.com:80/login",
-  "matchingservice_host": "ws://global.echovrce.com:80/matching",
-  "serverdb_host": "ws://global.echovrce.com:80/serverdb",
-  "transactionservice_host": "ws://global.echovrce.com:80/transaction",
-  "publisher_lock": "echovrce"
+    "apiservice_host": "http://g.echovrce.com/api",
+    "configservice_host": "ws://g.echovrce.com:80/config",
+    "loginservice_host": "ws://g.echovrce.com:80/login",
+    "matchingservice_host": "ws://g.echovrce.com:80/matching",
+    "transactionservice_host": "ws://g.echovrce.com:80/transaction",
+    "publisher_lock": "echovrce"
 }
 )";
-}
-
-std::string OldDefaultGameConfig() {
-    json c;
-    c["apiservice_host"] = "https://g.echovrce.com";
-    c["configservice_host"] = "ws://g.echovrce.com:80/config";
-    c["loginservice_host"] = "ws://g.echovrce.com:80/login";
-    c["matchingservice_host"] = "ws://g.echovrce.com:80/matching";
-    c["transactionservice_host"] = "ws://g.echovrce.com:80/transaction";
-    c["serverdb_host"] = "ws://g.echovrce.com:80/serverdb";
-    c["publisher_lock"] = "echovrce";
-    return c.dump(2) + "\n";
 }
 
 ConfigView ReadConfig(const std::string& text) {

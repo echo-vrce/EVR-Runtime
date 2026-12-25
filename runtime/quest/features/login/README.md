@@ -2,7 +2,8 @@
 
 On by default. `evr-off-login`: nothing of this happens. `evr-look-login`: hooks only log.
 
-1. A new install has no `config.json`: one is written with EchoVRCE's public addresses and no account. An existing one is never touched.
+1. A new install has no `config.json`: one is written with EchoVRCE's public addresses (`g.echovrce.com`, the same text as on PC) and no
+   account. An existing one is never touched, also when it is empty, broken or an earlier version's default; the log says which.
 2. The game's login-failed page shows a code. The player enters it at echovrce.com/device. The server's own code (Discord `/link`) is
    on the page too.
 3. The session (a refresh token) is kept in the app's private folder. From then on the login connection carries it, and friends,
@@ -14,6 +15,7 @@ No code, token, key, address or id is logged. The code needs the server's HTTP k
 
 | File | What |
 |---|---|
+| `game_config.h` | the default `config.json` for a new install |
 | `login_core` | the whole sign-in without the game (tested on its own) |
 | `login_quest`, `login_pins.h` | hooks: the login connection's first request, the login-failed page, the login message |
 | `tests/test_login_core.cpp` | the rules, with stand-in replies |
