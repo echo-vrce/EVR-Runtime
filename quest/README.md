@@ -21,6 +21,11 @@ The game loads `libvrapi.so`. Ours needs `libevr_loader.so`, so the loader start
 - **`libvrapi.so`** never changes. It passes every VrApi call on: to the `libvrapi.so` of a content pack in use (EchoCombat's)
   when there is one, else to `libevr_vrapi.so`, the OpenXR one.
 - **EVR folder**: `/sdcard/Android/media/<package>/files/EVR`. Files there win over the APK. Uninstalling the game deletes it.
+- **Private folder**: libraries are copied there before they are loaded (the shared folder cannot hold code): `/data/data/<package>` for the
+  headset's first account, `/data/user/<n>/<package>` for a second one (`runtime/quest/platform/private_dir.h`). Never write a fixed
+  `/data/data` anywhere: up to 1.0.2 a second account got plain Echo, with "no runtime could be loaded" in `evr-loader.log`.
+- **Permissions**: with the microphone or storage missing, Android asks before the game starts (`runtime/quest/features/permissions`); the file
+  `evr-off-permissions` in the EVR folder turns that off.
 
 ## Build
 

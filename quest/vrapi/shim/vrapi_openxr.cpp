@@ -75,6 +75,15 @@
 #define TAG "EchoQuestXR"
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
+
+#include "../../../runtime/quest/platform/private_dir.h"
+
+// A file in Echo's own files folder, of the headset's account that runs it; "" is the folder. Never freed.
+static const char* OwnFile(const char* name) {
+    char dir[200];
+    EvrPrivateDir(dir, sizeof dir, "com.readyatdawn.r15");
+    return strdup((std::string(dir) + "/files" + (*name ? "/" : "") + name).c_str());
+}
 #define EXPORT extern "C" __attribute__((visibility("default")))
 
 namespace {
@@ -498,7 +507,7 @@ const FrameSettingsData& FrameSettings() {
     static const char* const left[] = { "dpad_up", "dpad_down", "dpad_left", "dpad_right", "view", "bumper", "none" };
     static const char* const right[] = { "a", "b", "x", "y", "menu", "bumper", "none" };
     std::string text;
-    for (const char* path : { "/data/data/com.readyatdawn.r15/files/echoquestxr-buttons.txt",
+    for (const char* path : { OwnFile("echoquestxr-buttons.txt"),
                               "/sdcard/Android/media/com.readyatdawn.r15/files/echoquestxr-buttons.txt" })
         if (FILE* f = fopen(path, "re")) {
             char buf[1024];
@@ -857,7 +866,7 @@ EchoFoveationState g_echoFoveation;
 
 // The newest of Echo's settings files, and its modification time; "" if there's none
 std::string EchoSettingsFile(time_t* mtime) {
-    static const char* const dirs[] = { "/data/data/com.readyatdawn.r15/files", "/data/user/0/com.readyatdawn.r15/files",
+    static const char* const dirs[] = { OwnFile(""),
                                         "/sdcard/Android/data/com.readyatdawn.r15/files" };
     static const char* const names[] = { "settings_mp_v2_quest.json", "settings_mp_v2.json" };
     std::string best;
@@ -1937,7 +1946,7 @@ int InstallVulkanHooks(const char* when, bool quiet = false) { return InstallHoo
 // driver checks the data's header and ignores data that isn't its own. Logged: how many
 // pipelines, the time they took and the longest.
 // ---------------------------------------------------------------------------
-const char* kPipelineCacheFile = "/data/data/com.readyatdawn.r15/files/echoquestxr-pipelines.bin";
+const char* const kPipelineCacheFile = OwnFile("echoquestxr-pipelines.bin");
 PFN_vkCreateGraphicsPipelines g_realCreateGraphicsPipelines;
 PFN_vkCreateComputePipelines g_realCreateComputePipelines;
 std::shared_mutex g_cacheLock;   // shared: pipelines being made; exclusive: the cache being read out
@@ -2280,7 +2289,7 @@ struct Cv1Link {
     Cv1Result result;
 } g_cv1;
 
-const char* kCv1File = "/data/data/com.readyatdawn.r15/files/echoquestxr-cv1.txt";
+const char* const kCv1File = OwnFile("echoquestxr-cv1.txt");
 
 void Cv1SendToPc(const void* data, size_t size) {
     sockaddr_in to;
@@ -2631,7 +2640,7 @@ Cv1Result Cv1Solve(const std::vector<Cv1Raw> track[2]) {
 }
 
 void Cv1WriteTrack(const std::vector<Cv1Raw> track[2]) {
-    FILE* f = fopen("/data/data/com.readyatdawn.r15/files/echoquestxr-cv1-samples.csv", "we");
+    FILE* f = fopen(OwnFile("echoquestxr-cv1-samples.csv"), "we");
     if (!f) return;
     fprintf(f, "hand,t,received,pqx,pqy,pqz,pqw,px,py,pz,status,tqx,tqy,tqz,tqw,tx,ty,tz,wx,wy,wz,vx,vy,vz\n");
     for (int hand = 0; hand < 2; ++hand)

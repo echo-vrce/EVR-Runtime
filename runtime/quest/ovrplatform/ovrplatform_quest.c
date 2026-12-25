@@ -33,6 +33,7 @@
 #include <time.h>
 #include <sys/system_properties.h>
 
+#include "../platform/private_dir.h"
 #include "identity.h"
 
 #define TAG "EVR"
@@ -55,9 +56,10 @@ static void LoadIdentity(void) {
         pkg[n] = 0;
         fclose(c);
     }
-    char shared[256], own[256];
+    char shared[256], own[256], home[200];
     snprintf(shared, sizeof shared, "/sdcard/Android/media/%s/files/EVR", pkg);
-    snprintf(own, sizeof own, "/data/data/%s/files", pkg);
+    EvrPrivateDir(home, sizeof home, pkg);
+    snprintf(own, sizeof own, "%s/files", home);
     EvrIdentityResolve(shared, own, &g_identity);
     LOG("identity %s, saved to shared folder %s, to app folder %s", EvrIdentitySourceName(g_identity.source),
         g_identity.savedShared ? "yes" : "NO", g_identity.savedOwn ? "yes" : "NO");

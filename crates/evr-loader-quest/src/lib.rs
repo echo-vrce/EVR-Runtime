@@ -118,7 +118,20 @@ fn root() -> PathBuf {
 
 /// The app's private folder: executable, and no other app can write to it.
 fn private() -> PathBuf {
-    PathBuf::from(format!("/data/data/{}/files/evr", package()))
+    #[cfg(target_os = "android")]
+    let uid = unsafe { libc::getuid() };
+    #[cfg(not(target_os = "android"))]
+    let uid = 0;
+    private_for(uid, package())
+}
+
+/// `/data/data` is the headset's first account only. A second account's apps have `/data/user/<number>`; up to 1.0.2
+/// nothing could be written for them, no runtime loaded, and the player got plain Echo. uid = account * 100000 + app.
+fn private_for(uid: u32, package: &str) -> PathBuf {
+    match uid / 100_000 {
+        0 => PathBuf::from(format!("/data/data/{package}/files/evr")),
+        n => PathBuf::from(format!("/data/user/{n}/{package}/files/evr")),
+    }
 }
 
 /// Every message goes to the Android log under the tag `EVR` (and, best effort, to `<root>/evr-loader.log`).
@@ -749,6 +762,14 @@ pub extern "C" fn EvrUpdateBootOk() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_account_has_its_own_private_folder() {
+        let p = |uid| private_for(uid, "com.readyatdawn.r15").to_string_lossy().to_string();
+        assert_eq!(p(10_194), "/data/data/com.readyatdawn.r15/files/evr");
+        assert_eq!(p(1_010_194), "/data/user/10/com.readyatdawn.r15/files/evr");
+        assert_eq!(p(1_110_001), "/data/user/11/com.readyatdawn.r15/files/evr");
+    }
 
     #[test]
     fn package_name_from_cmdline() {

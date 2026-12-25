@@ -511,6 +511,8 @@ void HiddenEffects() {
     u.side["pfx.on"] = u.side["fxdecal.on"] = "/of/a/pack";
     EXPECT(SetInUse(std::move(u)));
     std::fclose(std::fopen(own.c_str(), "w"));
+    EXPECT(OwnPath("/data/data/com.a.b/files/afk/x.on", 10194).empty() && OwnPath("/sdcard/x", 1010194).empty());
+    EXPECT(OwnPath("/data/data/com.a.b/files/afk/x.on", 1010194) == "/data/user/10/com.a.b/files/afk/x.on");
     EXPECT(Resolve((dir + "/pfx.on").c_str()) == "/of/a/pack" && Resolve(own.c_str()).empty());
     HideEffects();
     for (const char* n : {"/pfx.on", "/fxvfx.on", "/fxsprite.on", "/volpfx.on"}) {

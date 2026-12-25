@@ -29,6 +29,7 @@
 #include "features/invite/invite_quest.h"
 #include "features/login/login_quest.h"
 #include "features/party/party_quest.h"
+#include "features/permissions/permissions_quest.h"
 #include "features/regions/guild_row_quest.h"
 #include "features/regions/regions_quest.h"
 #include "features/resources/packages_quest.h"
@@ -689,7 +690,9 @@ void Start(const std::string& root) {
 
 void LibraryReady() {
     module::Module m;
-    if (!g_opensIn.load() && module::Find("libr15.so", &m)) HookOpens();  // or waits for the thread that is at it
+    if (!module::Find("libr15.so", &m)) return;
+    permissions::Hook(g_root, m.bias);  // before Android calls the game's start
+    if (!g_opensIn.load()) HookOpens();  // or waits for the thread that is at it
 }
 
 }  // namespace evr::quest::game

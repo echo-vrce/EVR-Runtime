@@ -19,6 +19,7 @@
 
 #include "hook/import_hook.h"
 #include "platform/platform.h"
+#include "platform/private_dir.h"
 
 namespace evr::quest::cdn {
 namespace {
@@ -115,39 +116,59 @@ std::string Once(const std::string& path) {  // "//" -> "/": the engine joins it
     return out;
 }
 
+/// EchoCombat's library has "/data/data/<package>" written in it, which only the headset's first account may use
+/// (platform/private_dir.h). "" when `path` is fine as it is.
+std::string Own(const char* path) {
+    static const unsigned uid = getuid();
+    return path == nullptr ? std::string() : OwnPath(path, uid);
+}
+
 using OpenFn = int (*)(const char*, int, mode_t);
 using FopenFn = std::FILE* (*)(const char*, const char*);
 using StatFn = int (*)(const char*, struct stat*);
 using AccessFn = int (*)(const char*, int);
+using MkdirFn = int (*)(const char*, mode_t);
 
 // What a slot held before, per module: another hook may sit in one of them.
 struct Real {
-    std::atomic<void*> open{nullptr}, fopen{nullptr}, stat{nullptr}, access{nullptr};
+    std::atomic<void*> open{nullptr}, fopen{nullptr}, stat{nullptr}, access{nullptr}, mkdir{nullptr};
 };
 Real g_real[3];
 
 template <int M>
 struct Hooks {
+    /// Where to go instead, "" for `path` itself. The game's library asks Android for its folder; only VrApi's needs Own.
+    static std::string To(const char* path, bool reads) {
+        if constexpr (M == 0) return reads ? Resolve(path) : std::string();
+        const std::string own = Own(path);
+        const std::string to = reads ? Resolve(own.empty() ? path : own.c_str()) : std::string();
+        return to.empty() ? own : to;
+    }
+    static int Mkdir(const char* path, mode_t mode) {
+        const std::string to = Own(path);
+        void* f = g_real[M].mkdir.load();
+        return (f != nullptr ? reinterpret_cast<MkdirFn>(f) : &::mkdir)(to.empty() ? path : to.c_str(), mode);
+    }
     static int Open(const char* path, int flags, mode_t mode) {
         // The game's own thread only: VrApi's library may ask while the linker is locked, which our setup needs.
         if constexpr (M == 0) WaitForSetup(path);
-        const std::string to = (flags & O_ACCMODE) == O_RDONLY && (flags & (O_CREAT | O_TRUNC)) == 0 ? Resolve(path) : std::string();
+        const std::string to = To(path, (flags & O_ACCMODE) == O_RDONLY && (flags & (O_CREAT | O_TRUNC)) == 0);
         void* f = g_real[M].open.load();
         const char* p = to.empty() ? path : to.c_str();
         return f != nullptr ? reinterpret_cast<OpenFn>(f)(p, flags, mode) : ::open(p, flags, mode);
     }
     static std::FILE* Fopen(const char* path, const char* mode) {
-        const std::string to = mode != nullptr && mode[0] == 'r' && std::strchr(mode, '+') == nullptr ? Resolve(path) : std::string();
+        const std::string to = To(path, mode != nullptr && mode[0] == 'r' && std::strchr(mode, '+') == nullptr);
         void* f = g_real[M].fopen.load();
         return (f != nullptr ? reinterpret_cast<FopenFn>(f) : &std::fopen)(to.empty() ? path : to.c_str(), mode);
     }
     static int Stat(const char* path, struct stat* st) {
-        const std::string to = Resolve(path);
+        const std::string to = To(path, true);
         void* f = g_real[M].stat.load();
         return (f != nullptr ? reinterpret_cast<StatFn>(f) : static_cast<StatFn>(&::stat))(to.empty() ? path : to.c_str(), st);
     }
     static int Access(const char* path, int mode) {
-        const std::string to = (mode & W_OK) == 0 ? Resolve(path) : std::string();
+        const std::string to = To(path, (mode & W_OK) == 0);
         void* f = g_real[M].access.load();
         return (f != nullptr ? reinterpret_cast<AccessFn>(f) : &::access)(to.empty() ? path : to.c_str(), mode);
     }
@@ -163,6 +184,10 @@ bool Hook(const char* module) {
                      {"fopen", reinterpret_cast<void*>(&Hooks<M>::Fopen), &g_real[M].fopen},
                      {"stat", reinterpret_cast<void*>(&Hooks<M>::Stat), &g_real[M].stat},
                      {"access", reinterpret_cast<void*>(&Hooks<M>::Access), &g_real[M].access}};
+    if (M != 0 && EvrAccountOf(getuid()) != 0) {
+        void* before = nullptr;
+        if (hook::HookImport(module, "mkdir", reinterpret_cast<void*>(&Hooks<M>::Mkdir), &before).ok) g_real[M].mkdir.store(before);
+    }
     std::string done, not_done;
     bool open = false;
     for (const auto& h : all) {
@@ -186,6 +211,12 @@ bool SetInUse(InUse u) {
     g_state.store(kReady, std::memory_order_release);
     g_changed.notify_all();
     return true;
+}
+
+std::string OwnPath(const std::string& path, unsigned uid) {
+    static const std::string kFirst = "/data/data/";
+    if (EvrAccountOf(uid) == 0 || path.compare(0, kFirst.size(), kFirst) != 0) return {};
+    return "/data/user/" + std::to_string(EvrAccountOf(uid)) + "/" + path.substr(kFirst.size());
 }
 
 std::string Resolve(const char* path) {

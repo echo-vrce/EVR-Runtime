@@ -17,6 +17,9 @@ bool SetInUse(InUse u);
 /// Where to open `path` instead, or "" (pure but for the look whether a side file of the player's own is there).
 std::string Resolve(const char* path);
 
+/// `path` in the folder of the headset's account that runs the game (uid / 100000), "" when it needs no change.
+std::string OwnPath(const std::string& path, unsigned uid);
+
 /// A content pack's own file afk/<name>, whole; empty: no pack in use has it, or the table is not there yet. Never waits.
 std::string SideBytes(const std::string& name);
 
