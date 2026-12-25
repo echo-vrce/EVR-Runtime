@@ -55,6 +55,7 @@ add_executable(evr_tests
   tests/cosmetics/test_cosmetics_items.cpp
   tests/updates/test_updates.cpp
   tests/earlyquit/test_lockout_rules.cpp
+  tests/login/test_meta_replies.cpp
   tests/menu/test_wording.cpp
   tests/menu/test_build_line.cpp
   tests/menu/test_region_labels.cpp
