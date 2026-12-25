@@ -1,4 +1,5 @@
-1.0.2
-- Quest: boost in Arena
-- Stray effects gone
-- Combat effects can be off
+1.0.3
+- Stock Arena on Quest
+- Faster Xmas lobby
+- SIGN IN button
+- Login fixes
