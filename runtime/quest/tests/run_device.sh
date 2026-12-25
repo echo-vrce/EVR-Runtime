@@ -53,6 +53,7 @@ t friends_panel $F/friends/tests/test_panel_quest.cpp $F/friends/panel_quest.cpp
 t configswitch $F/configswitch/tests/test_configswitch.cpp $F/configswitch/configswitch_quest.cpp runtime/src/menu/config_switch.cpp $F/social/social_token.cpp $NET $HOOK
 t invite_logic $F/invite/tests/test_invite_logic.cpp $F/invite/invite_logic.cpp
 t invite_standin $F/invite/tests/test_invite_standin.cpp $F/invite/invite_logic.cpp $F/invite/invite_quest.cpp $F/uitext/uitext_quest.cpp $NET $LOG
+t sign_in $F/login/tests/test_sign_in_quest.cpp $F/login/sign_in_quest.cpp runtime/src/login/sign_in_card.cpp $F/actors/actors_quest.cpp $LOG
 t login_core $F/login/tests/test_login_core.cpp $F/login/login_core.cpp $F/social/social_token.cpp $NET $LOG
 t party_invites $F/party/tests/test_party_invites.cpp
 t party_object $F/party/tests/test_party_object.cpp $F/party/party_object.cpp $LOG

@@ -338,6 +338,16 @@ TEST(LoginPage, TellsThePlayerWhatToDo) {
         EXPECT_LE(std::count(t.begin(), t.end(), '\n'), 3) << t;  // the game shows four lines
 }
 
+TEST(LoginPage, TheButtonsCode) {
+    const std::string link = "Your Code is: >>> HSHD <<<\nGo to the Discord and use /link";
+    const std::string web = "account requires password authentication";
+    EXPECT_EQ(ButtonCode(link, "ACDE"), "HSHD");  // the server's own first
+    EXPECT_EQ(ButtonCode(web, "ACDE"), "ACDE");
+    EXPECT_EQ(ButtonCode(web, ""), "");  // none on offer yet
+    EXPECT_EQ(ButtonCode("Account disabled by EchoVRCE Admins", "ACDE"), "");
+    EXPECT_EQ(ButtonCode("Select code >>> 32 <<<", "ACDE"), "");
+}
+
 TEST(LoginConnection, AnUnansweredTokenIsNotSentAgain) {
     BearerWatch w;
     EXPECT_FALSE(w.Refused());  // first connection

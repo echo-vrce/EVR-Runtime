@@ -5,11 +5,16 @@ On by default. `evr-off-login`: nothing of this happens. `evr-look-login`: hooks
 1. A new install has no `config.json`: one is written with EchoVRCE's public addresses (`g.echovrce.com`, the same text as on PC) and no
    account. An existing one is never touched, also when it is empty, broken or an earlier version's default; the log says which.
 2. The game's login-failed page shows a code. The player enters it at echovrce.com/device. The server's own code (Discord `/link`) is
-   on the page too.
+   on the page too. A SIGN IN button under the text opens that page in the headset's browser, with the code under it; RETRY logs in
+   again. The button is only there for a failure that is about linking.
 3. The session (a refresh token) is kept in the app's private folder. From then on the login connection carries it, and friends,
    parties, invites and regions use the same one.
 4. A config with a password signs in by itself, as on PC; then nothing here is used.
 5. The server refuses a session: the next connection goes without it and the session is renewed.
+
+To see the button with a linked account: a file `evr-test-login-failure` beside the switches holds a text that takes the place of the
+server's in any login that fails (`Your Code is: >>> HSHD <<<`). On PC `test_login_failure` in `plugins\config.json` also makes the first
+login fail. RETRY then logs in.
 
 No code, token, key, address or id is logged. The code needs the server's HTTP key (`config.json` `nevr_http_key`, else the build's).
 
@@ -18,6 +23,8 @@ No code, token, key, address or id is logged. The code needs the server's HTTP k
 | `game_config.h` | the default `config.json` for a new install |
 | `login_core` | the whole sign-in without the game (tested on its own) |
 | `login_quest`, `login_pins.h` | hooks: the login connection's first request, the login-failed page, the login message |
+| `sign_in_quest` | the button's browser call; the button itself is shared with PC: `runtime/src/login/sign_in.h`, `sign_in_card` |
+| `tests/test_sign_in_quest.cpp` | the button on the game's events, the browser call, with stand-ins |
 | `tests/test_login_core.cpp` | the rules, with stand-in replies |
 | `tests/live_atlas.cpp` | the same code against a running Atlas, by hand |
 

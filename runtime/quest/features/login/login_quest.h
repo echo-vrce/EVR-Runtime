@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <string>
 
+#include "game/pins.h"
+
 namespace evr::quest::login {
 
 /// EvrRuntimeStart, before the game's library is loaded: writes the default config.json when a player's package has
@@ -30,6 +32,12 @@ std::string ApiHost();
 
 /// game.cpp DTcpRaise: the login service answered LoginSuccess.
 void OnLoginSuccess();
+
+/// Whether the feature acts (not off, not only looking). Set by Prepare.
+bool Acts();
+
+/// A pinned function of `lib`, null (logged) when it is not what it should be.
+void* ResolvePin(void* lib, std::uint64_t bias, const evr::quest::game::Pin& pin);
 
 /// Social's session source: a valid access token or "", and the account it belongs to (0 = none). Never block.
 std::string Token();
