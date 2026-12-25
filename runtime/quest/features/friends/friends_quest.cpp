@@ -27,6 +27,7 @@
 #include "social/presence.h"
 #include "social/roster_cell.h"
 #include "social/social.h"
+#include "updates/channel_after_login.h"
 
 namespace evr::quest::friends {
 namespace {
@@ -177,6 +178,26 @@ evr::HttpReply QuestHttp(const char* method, const std::string& url, const std::
     return evr::Http(method, url, bearer, payload, maxBytes);
 }
 
+// /beta for players without a password in the config (updates/channel_after_login.h). The loader's file is in the app's
+// private folder, one above the runtime's data (evr-loader-quest `kept`, `private()/channel.json`).
+void AskChannel() {
+    static evr_updates::ChannelAfterLogin channel;
+    const std::string data = evr::DataDir();
+    const std::size_t cut = data.rfind('/');
+    if (cut == std::string::npos || cut == 0) return;
+    const std::string file = data.substr(0, cut) + "/channel.json";
+    const evr_updates::ChannelAfterLogin::Io io{
+        [](const std::string& url, const std::string& token) {
+            const evr::HttpReply r = evr::Http("GET", url, token, "", 64u * 1024u);
+            return evr_updates::ChannelAfterLogin::Reply{r.ok, r.status, r.body};
+        },
+        &evr::Sha256Hex, [&] { return evr::ReadFile(file); },
+        [&](const std::string& text) { return evr::WriteFileAtomic(file, text); }};
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch());
+    const std::string line = channel.Step(static_cast<std::uint64_t>(now.count()), evr_social::ServiceBase(), evr_social::Token(), io);
+    if (!line.empty()) log::Log("%s", line.c_str());
+}
+
 void Worker() {
     FetchStatus last = FetchStatus::kOk;
     std::size_t lastCount = static_cast<std::size_t>(-1);
@@ -193,6 +214,7 @@ void Worker() {
             last = r.status;
             if (r.status == FetchStatus::kOk) lastCount = roster->friends_.size();
         }
+        AskChannel();
         State& s = S();
         std::unique_lock<std::mutex> lock(s.mutex);
         if (r.status == FetchStatus::kOk) s.roster.Fetched(std::move(roster));

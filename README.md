@@ -18,6 +18,7 @@ Atlas's REST API.
 | Create / join via code | `runtime/src/menu/create_join*` | **CREATE GAME** and **JOIN VIA CODE** cards, backed by Atlas invite codes. |
 | Early-quit info | `runtime/src/earlyquit` | Shows the early-quit lockout countdown and info pages that the stock client never shows. |
 | Login declaration | `runtime/src/login` | Adds an `evr_runtime` object (version, build, platform, channel) to the game's login request. |
+| Update channel | `runtime/src/updates/channel_after_login.h` | After the login, asks Atlas whether the player is a beta tester (`/beta`) and saves the answer for the loader, which goes by it at the next start. |
 | CDN | `runtime/src/cdn` | Maps, posters and cosmetics from cdn.readyatdusk.com, listed in github.com/echo-vrce/cdn-manifest: downloaded and checked now, in use from the next start. |
 | Wording | `runtime/src/menu/wording*` | Replaces stock menu texts that still name Oculus. |
 

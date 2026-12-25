@@ -334,6 +334,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The runtime asks after the login for players without a password (runtime/src/updates/channel_after_login.h) and
+    /// writes this file; the next start goes by it.
+    #[test]
+    fn the_runtimes_answer_counts_at_the_next_start() {
+        let f = std::env::temp_dir().join(format!("evr-channel-runtime-{}.json", std::process::id()));
+        std::fs::write(&f, br#"{"changed":true,"feed":"https://x/devtest/manifest.signed.json","server":"0123456789abcdef"}"#).unwrap();
+        let beta = Channel::Beta { feed: "https://x/devtest/manifest.signed.json".into() };
+        assert_eq!(settle_for(Channel::Stable, &f, None, None).0, beta, "no password in the config: Atlas not asked");
+        std::fs::write(&f, br#"{"changed":true,"feed":"","server":"0123456789abcdef"}"#).unwrap();
+        assert_eq!(settle_for(beta, &f, None, None).0, Channel::Stable);
+        let _ = std::fs::remove_file(&f);
+    }
+
     #[test]
     fn content_belongs_to_the_build() {
         let beta = Channel::Beta { feed: "https://x".into() };

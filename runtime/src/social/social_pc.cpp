@@ -22,7 +22,9 @@
 
 #include "evr/core.h"
 #include "evr/symbol.h"
+#include "login/login.h"
 #include "social/roster_cell.h"
+#include "updates/channel_after_login.h"
 
 namespace evr_social {
 namespace {
@@ -184,6 +186,38 @@ bool FetchRoster(Roster* out) {
   return true;
 }
 
+std::string ReadText(const std::string& path) {
+  std::string text;
+  if (FILE* f = std::fopen(path.c_str(), "rb")) {
+    char buf[1024];
+    for (std::size_t n; (n = std::fread(buf, 1, sizeof(buf), f)) > 0;) text.append(buf, n);
+    std::fclose(f);
+  }
+  return text;
+}
+
+bool WriteText(const std::string& path, const std::string& text) {
+  const std::string tmp = path + ".runtime.tmp";  // the loader has a .tmp of its own
+  FILE* f = std::fopen(tmp.c_str(), "wb");
+  if (f == nullptr) return false;
+  const bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size();
+  return std::fclose(f) == 0 && ok && MoveFileExA(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
+}
+
+// /beta for players without a password in the config (updates/channel_after_login.h).
+void AskChannel() {
+  static evr_updates::ChannelAfterLogin channel;
+  static const std::string file = evr::PluginsDir() + "\\channel.json";
+  static const evr_updates::ChannelAfterLogin::Io io{
+      [](const std::string& url, const std::string& token) {
+        const evr::HttpReply r = evr::Http("GET", url, token, "", 64 * 1024);
+        return evr_updates::ChannelAfterLogin::Reply{r.ok, r.status, r.body};
+      },
+      &evr_login::Sha256Hex, [] { return ReadText(file); }, [](const std::string& text) { return WriteText(file, text); }};
+  const std::string line = channel.Step(GetTickCount64(), ServiceBase(), Token(), io);
+  if (!line.empty()) Log(LogLevel::Info, "[EVR.UPDATE] %s", line.c_str());
+}
+
 void Worker() {
   RosterState& r = R();
   std::size_t lastCount = static_cast<std::size_t>(-1);
@@ -196,6 +230,7 @@ void Worker() {
       }
       r.roster.Fetched(std::move(roster));
     }
+    AskChannel();
     std::unique_lock<std::mutex> lock(r.mutex);
     r.wake.wait_for(lock, std::chrono::milliseconds(WaitingForLogin() ? login_key::kPendingRetryMs + 500 : kRosterEveryMs),
                     [&] { return r.wakeSoon; });

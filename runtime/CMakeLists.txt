@@ -54,6 +54,7 @@ add_executable(evr_tests
   tests/updates/test_offer_art.cpp
   tests/cosmetics/test_cosmetics_items.cpp
   tests/updates/test_updates.cpp
+  tests/updates/test_channel_after_login.cpp
   tests/earlyquit/test_lockout_rules.cpp
   tests/login/test_meta_replies.cpp
   tests/menu/test_wording.cpp

@@ -80,6 +80,8 @@ std::string ChannelSetting() {
   return "stable";
 }
 
+}  // namespace
+
 std::string Sha256Hex(const std::string& s) {
   BCRYPT_ALG_HANDLE alg = nullptr;
   if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0) return "";
@@ -94,6 +96,8 @@ std::string Sha256Hex(const std::string& s) {
   for (std::uint8_t b : digest) (out += "0123456789abcdef"[b >> 4]) += "0123456789abcdef"[b & 15];
   return ok ? out : "";
 }
+
+namespace {
 
 void Declare(void* json, SetStringFn setString, SetIntFn setInt, const char* where) {
   setString(json, "evr_runtime|version", g_version.c_str());

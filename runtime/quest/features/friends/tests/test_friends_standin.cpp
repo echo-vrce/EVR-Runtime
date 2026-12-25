@@ -21,12 +21,24 @@
 
 #include "features/friends/friends.h"
 #include "features/friends/friends_roster.h"
+#include "platform/evr_http_quest.h"
 #include "platform/platform.h"
 #include "social/social.h"
+
+// platform/crypto_quest.cpp's, without the Monocypher that file needs.
+std::string evr::Sha256Hex(const std::string& bytes) {
+    uint8_t d[32];
+    evr_sha256(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), d);
+    std::string out;
+    for (uint8_t b : d) (out += "0123456789abcdef"[b >> 4]) += "0123456789abcdef"[b & 15];
+    return out;
+}
 
 using namespace evr::quest::friends;
 
 namespace {
+
+const char* kChannel = R"({"channel":"beta","feed":"https://x/devtest/manifest.signed.json"})";
 
 struct Seen {
     std::string method, target, auth;
@@ -94,7 +106,7 @@ private:
                 std::lock_guard<std::mutex> l(mu_);
                 seen_.push_back(s);
                 status = status_;
-                body = body_;
+                body = s.target == "/evr/runtime/channel" ? kChannel : body_;
             }
             const std::string head = "HTTP/1.1 " + std::to_string(status) + " X\r\nContent-Type: application/json\r\n"
                                      "Content-Length: " + std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n";
@@ -180,6 +192,8 @@ TEST(FriendsStandIn, InstallGateEndToEnd) {
     s.Answer(200, kRoster);
     const std::string root = "tmp/evrq-p2-root";
     std::system(("rm -rf " + root + " && mkdir -p " + root).c_str());
+    ASSERT_TRUE(evr::MakeDirs(root + "/data"));
+    evr::SetDataDir(root + "/data");
     std::ofstream(root + "/evr-look-friends").put('\n');  // since 2026-12-21 the default is stage B (game/switches.h): this test SAYS stage A
     InstallResult a = Install(root, 0);
     EXPECT_FALSE(a.stageB);
@@ -206,8 +220,17 @@ TEST(FriendsStandIn, InstallGateEndToEnd) {
     ASSERT_GE(seen.size(), 1u);
     EXPECT_EQ(seen[0].auth, "Bearer test-token-2");
     EXPECT_EQ(seen[0].target, "/v2/friend?limit=100&state=0");
-    for (const auto& q : seen)  // the friends, then where they are (social/presence.h)
-        EXPECT_TRUE(q.target == "/v2/friend?limit=100&state=0" || q.target == "/v2/rpc/friends/presence?unwrap") << q.target;
+    for (const auto& q : seen)  // the friends, where they are (social/presence.h), the update channel
+        EXPECT_TRUE(q.target == "/v2/friend?limit=100&state=0" || q.target == "/v2/rpc/friends/presence?unwrap" ||
+                    q.target == "/evr/runtime/channel") << q.target;
+    // The channel goes into the loader's file, one folder above the runtime's data (updates/channel_after_login.h).
+    std::string kept;
+    for (int i = 0; i < 50 && kept.empty(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        kept = evr::ReadFile(root + "/channel.json");
+    }
+    EXPECT_NE(kept.find("\"feed\":\"https://x/devtest/manifest.signed.json\""), std::string::npos) << kept;
+    EXPECT_NE(kept.find("\"server\":\"" + evr::Sha256Hex(s.Base()).substr(0, 16) + "\""), std::string::npos) << kept;
 }
 
 // Lane B14: one address for every feature. Without evr-friends-service the base is features/social's (the base source);

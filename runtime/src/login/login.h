@@ -16,4 +16,7 @@ bool Install();
 /// This boot's update channel, "stable" or "beta" (the loader asks Atlas for it). Empty while it is not known yet.
 std::string UpdateChannel();
 
+/// SHA-256 as 64 small hex digits; empty when Windows cannot (PC).
+std::string Sha256Hex(const std::string& s);
+
 }  // namespace evr_login
