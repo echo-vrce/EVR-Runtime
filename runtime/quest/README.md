@@ -113,6 +113,7 @@ The runtime logs it once at start: `features stage B: <name> (default|on-file), 
 | fullview | B | `evr-off-fullview` (off entirely) | `evr-on-fullview` (no change) | models that vanish in view: the culling view holds both eyes |
 | drawset | B | `evr-off-drawset` (off entirely) | `evr-on-drawset` (no change) | less work for each draw (`features/drawset`) |
 | sharpmenu | B | `evr-off-sharpmenu` (off entirely) | `evr-on-sharpmenu` (no change) | the headset sharpens the menu's image |
+| foveation | B | `evr-off-foveation` (off entirely) | `evr-on-foveation` (no change) | Echo's own foveation, in Echo Arena only; `evr-test-foveation`: everywhere, for a test |
 | settingspage | B | `evr-off-settingspage` (off entirely) | `evr-on-settingspage` (no change) | the page EVR-Runtime in the settings menu |
 | quit | B | `evr-off-quit` (off entirely) | `evr-on-quit` (no change) | the menu's QUIT closes the game (`features/quit`) |
 | effects | B | `evr-off-effects` (off entirely) | `evr-on-effects` (no change) | no particle effect plays on at 0,0,0 when its actor is gone (`features/effects`) |

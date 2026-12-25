@@ -24,6 +24,7 @@
 #include "features/earlyquit/earlyquit_quest.h"
 #include "features/arena/arena_quest.h"
 #include "features/effects/effects_quest.h"
+#include "features/foveation/foveation_quest.h"
 #include "features/friends/friends.h"
 #include "features/friends/panel_quest.h"
 #include "features/invite/invite_quest.h"
@@ -606,6 +607,7 @@ void SetUp(const std::string& root) {
     evr::quest::fullview::Install(h, m.bias, root);
     evr::quest::drawset::Install(h, m.bias, root);
     evr::quest::settingspage::Install(h, m.bias);     // before VR starts and the menu loads (evr-on-settingspage)
+    evr::quest::foveation::Install(h);                // Echo's own, in Echo Arena; before VR starts
     evr::quest::quit::Install(h, m.bias, root);       // the menu's QUIT closes the game
     evr::quest::effects::Install(h, m.bias, root);    // no particle effect plays on at 0,0,0 without its actor
     evr::quest::profiler::SetViewSource(&evr::quest::fullview::View);

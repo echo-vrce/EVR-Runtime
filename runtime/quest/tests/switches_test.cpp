@@ -22,7 +22,7 @@ static void Check(const char* name, bool ok, const std::string& detail = "") {
 static const std::set<std::string> kDefaultB = {
     "resources", "createjoin", "cosmetics", "wording", "updates", "earlyquit", "social", "friends", "regions", "login",
     "invite", "cdn", "friendspanel", "changeconfig", "scriptpatches", "queue", "combat", "maps", "pipelines", "nullbuffers",
-    "gameheap", "fullview", "drawset", "sharpmenu", "settingspage", "speed", "quit", "effects"};
+    "gameheap", "fullview", "drawset", "sharpmenu", "settingspage", "speed", "quit", "effects", "foveation"};
 static const std::set<std::string> kStillOff = {"packages", "veilnet", "station", "profiler"};
 
 template <class... F>
@@ -37,7 +37,7 @@ int main() {
     for (const sw::Feature& f : sw::kTable) (f.defaultB ? b : a).insert(f.name);
     Check("Table_DefaultB", b == kDefaultB, std::to_string(b.size()) + " default B");
     Check("Table_StillOffDefaultA", a == kStillOff, std::to_string(a.size()) + " default A");
-    Check("Table_Count", sw::kCount == 32 && b.size() + a.size() == sw::kCount, std::to_string(sw::kCount));
+    Check("Table_Count", sw::kCount == 33 && b.size() + a.size() == sw::kCount, std::to_string(sw::kCount));
 
     // 2. File names: evr-on-<name> / evr-off-<name> for a default-B feature, no off file for the others, veilnet's observe file.
     bool names = true;
@@ -108,7 +108,7 @@ int main() {
                   "updates (default), earlyquit (default), social (default), friends (default), regions (default), login (default), "
                   "invite (default), cdn (default), friendspanel (default), changeconfig (default), scriptpatches (default), "
                   "queue (default), combat (default), maps (default), speed (default), pipelines (default), nullbuffers (default), "
-                  "gameheap (default), fullview (default), drawset (default), sharpmenu (default), settingspage (default), quit (default), effects (default); "
+                  "gameheap (default), fullview (default), drawset (default), sharpmenu (default), settingspage (default), quit (default), foveation (default), effects (default); "
                   "stage A: packages (no on-file), veilnet (no on-file), station (no on-file), profiler (no on-file)",
                   0) == 0,
           s);

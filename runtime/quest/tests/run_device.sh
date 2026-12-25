@@ -63,6 +63,7 @@ t fullview $F/fullview/tests/test_fullview.cpp $F/fullview/fullview_quest.cpp ru
 t drawset $F/drawset/tests/test_drawset.cpp $F/drawset/drawset_quest.cpp runtime/quest/hook/import_hook.cpp $HOOK
 t effects $F/effects/tests/test_effects.cpp $F/effects/effects_quest.cpp runtime/quest/hook/import_hook.cpp $HOOK
 t arena $F/arena/tests/test_arena.cpp $F/arena/arena_quest.cpp $LOG
+t foveation $F/foveation/tests/test_foveation.cpp $F/foveation/foveation_quest.cpp runtime/quest/hook/import_hook.cpp $HOOK
 t xr_layers $F/sharpmenu/tests/test_xr_layers.cpp
 t settingspage $F/settingspage/tests/test_settingspage.cpp $F/settingspage/settingspage_quest.cpp $LOG
 t quit $F/quit/tests/test_quit.cpp $F/quit/quit_quest.cpp $HOOK -landroid

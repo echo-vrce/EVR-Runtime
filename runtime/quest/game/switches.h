@@ -70,6 +70,7 @@ inline constexpr Feature kTable[] = {
     {"sharpmenu", true, "evr-on-sharpmenu", "evr-off-sharpmenu", "evr-look-sharpmenu"},  // features/sharpmenu: the headset sharpens the menu's image
     {"settingspage", true, "evr-on-settingspage", "evr-off-settingspage", "evr-look-settingspage"},  // features/settingspage: the page EVR-Runtime in the settings menu
     {"quit", true, "evr-on-quit", "evr-off-quit", "evr-look-quit"},  // features/quit: the menu's QUIT closes the game
+    {"foveation", true, "evr-on-foveation", "evr-off-foveation", "evr-look-foveation"},  // features/foveation: Echo's own, in Echo Arena only
     {"effects", true, "evr-on-effects", "evr-off-effects", "evr-look-effects"},  // features/effects: no particle effect without its actor
 };
 inline constexpr std::size_t kCount = sizeof(kTable) / sizeof(kTable[0]);
