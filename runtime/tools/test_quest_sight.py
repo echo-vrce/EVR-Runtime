@@ -51,6 +51,20 @@ with tempfile.TemporaryDirectory() as tmp:
     else:
         raise AssertionError("an empty table was made")
 
+    # More different rows than a table may have: neighbours become one, and no cell loses anything it sees.
+    seen = np.random.default_rng(2).integers(0, 2, (cells, PIECES)).astype("u1")
+    write(d, seen, done)
+    was, sight.MOST_ROWS = sight.MOST_ROWS, 12
+    try:
+        t = sight.table(d)
+    finally:
+        sight.MOST_ROWS = was
+    rows, index = struct.unpack_from("<I", t, 40)[0], np.frombuffer(t, "<u2", cells, 44 + 24 * PIECES)
+    many = np.unpackbits(np.frombuffer(t, "u1", rows * 2, 44 + 24 * PIECES + 2 * cells).reshape(rows, 2), axis=1, bitorder="little")
+    assert rows == 12 and index[at(3, 2, 2)] == 0xFFFF
+    for i in np.flatnonzero(done):
+        assert (many[index[i], :PIECES] >= seen[i]).all(), i
+
 
 def model(first, far):
     """A model of 3 meshes with a draw each (solid, not solid, another detail's), as combat_walls reads it. first: mesh, meshes"""

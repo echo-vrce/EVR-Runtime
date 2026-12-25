@@ -2,6 +2,8 @@
 //
 //   g++ -O3 -march=native -ffast-math -std=c++17 -static -o sight sight.cpp
 //   sight <folder> <cell, m> <eyes per cell and axis>     writes seen.bin
+//   sight refine <folder> <eyes per cell> <seed>           random eyes in every cell, that look only for what the cells around it see:
+//                                                         far more eyes in the same time. What they see goes into seen.bin
 //   sight audit <folder> <eyes> <seed>                     random eyes; what they see after all goes into seen.bin too
 //
 // In the folder (sight.py scene): occ.bin wall triangles, cells.bin the rooms' boxes, off.bin and pts.bin points per piece.
@@ -210,7 +212,7 @@ static void OnThreads(F f) {
 }
 
 int main(int argc, char** argv) {
-    const bool audit = argc == 5 && std::string(argv[1]) == "audit";
+    const bool refine = argc == 5 && std::string(argv[1]) == "refine", audit = refine || (argc == 5 && std::string(argv[1]) == "audit");
     if (!audit && argc != 4) return std::puts("see the top of sight.cpp"), 2;
     const std::string dir = std::string(argv[audit ? 2 : 1]) + "/";
     const std::vector<V> walls = Load<V>(dir + "occ.bin");
@@ -281,6 +283,42 @@ int main(int argc, char** argv) {
             }
         });
         std::printf("%d cells have no place to look from\n", none.load());
+    } else if (refine) {
+        std::vector<int> cells;
+        for (int i = 0; i < nx * ny * nz; ++i)
+            if (done[i]) cells.push_back(i);
+        const std::vector<std::uint8_t> was = rows;
+        std::atomic<std::size_t> next{0};
+        std::atomic<long long> asked{0}, found{0};
+        OnThreads([&] {
+            std::vector<int> memory(g_points.size()), look;
+            std::vector<std::uint8_t> near(stride);
+            for (std::size_t j; (j = next++) < cells.size();) {
+                const int at = cells[j], c[3] = {at % nx, at / nx % ny, at / nx / ny};
+                std::fill(near.begin(), near.end(), 0);
+                for (int z = std::max(0, c[2] - 1); z <= std::min(nz - 1, c[2] + 1); ++z)
+                    for (int y = std::max(0, c[1] - 1); y <= std::min(ny - 1, c[1] + 1); ++y)
+                        for (int x = std::max(0, c[0] - 1); x <= std::min(nx - 1, c[0] + 1); ++x)
+                            for (int b = 0; b < stride; ++b) near[b] |= was[std::size_t(x + nx * (y + ny * z)) * stride + b];
+                look.clear();
+                std::uint8_t* row = &rows[std::size_t(at) * stride];
+                for (int p = 0; p < pieces; ++p)
+                    if ((near[p / 8] & ~row[p / 8]) >> p % 8 & 1) look.push_back(p);
+                asked += (long long)look.size();
+                std::mt19937 random(unsigned(at) * 7919u + unsigned(std::atoi(argv[4])) * 104729u);
+                std::uniform_real_distribution<float> in(0, cell);
+                for (int e = std::atoi(argv[3]); e > 0 && !look.empty(); --e) {
+                    const V eye = corner(at) + V{{in(random), in(random), in(random)}};
+                    if (Outside(eye)) continue;
+                    look.erase(std::remove_if(look.begin(), look.end(), [&](int p) {
+                        if (!Sees(eye, p, &memory)) return false;
+                        row[p / 8] |= 1 << p % 8, ++found;
+                        return true;
+                    }), look.end());
+                }
+            }
+        });
+        std::printf("%zu cells, %lld pieces that only cells beside them saw, %lld of those seen after all\n", cells.size(), asked.load(), found.load());
     } else {
         std::vector<int> cells;
         for (int i = 0; i < nx * ny * nz; ++i)

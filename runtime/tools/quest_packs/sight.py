@@ -2,7 +2,7 @@
 does not draw what stands behind a wall (runtime/quest/features/fullview, sight.h has the file's form).
 
     python -I sight.py scene --work <work of prepare.py> --pack <content-xmas.zip> --dir <folder>
-    <sight.cpp built> <folder> 2 3        many minutes; then: sight audit <folder> <eyes> <seed>, until it finds next to nothing
+    <sight.cpp built> <folder> 1 2        a quarter of an hour; then: sight audit <folder> <eyes> <seed>, until it finds next to nothing
     python -I sight.py add --pack <content-xmas.zip> --dir <folder> --out <new content-xmas.zip>
 
     python -I sight.py movers --work <work> --pack <content-xmas.zip> --dir <other folder>, then the same three steps with it and
@@ -52,6 +52,8 @@ PLAIN_MOVERS, PLAIN_BLOCKS = "afk/evr_sight_plain_movers.bin", "afk/evr_sight_pl
 COMBAT_LOBBY = 0xC4E45D08ACBBF6E1
 MOVERS = ((F.HUB, 0x7F0E0BEE8F7FBB1D, True), (F.HUB, 0x9F04C19C6DD1CAE7, False), (COMBAT_LOBBY, 0x2A164EAB3CEEC39F, False))
 WHOLE = 0xFFFFFFFF
+NOWHERE = -5000.0  # m, height
+MOST_ROWS = 40000  # different ones in a table: some MB
 DRAWN_ANYWHERE = 100.0  # m; what is not drawn from further away hides nothing there
 MATERIAL = symbol("CGMaterialResourceAndroid")
 MESHES, MESHES_GPU = symbol("CGMeshListResourceAndroid"), symbol("CGMeshListResourceAndroidGPU")
@@ -251,16 +253,30 @@ def movers(a):
                      and (st is base or st.package((t, m)) == 1) for k in drawn(st.read((t, m)), t == F.MODEL)}
             whole = blocks.whole_draws(rd((MESHES, model)), rd((MESHES_GPU, model)), placed_movers(rd, level, model)[0])
             draws += [d for d in whole if d[0] not in taken]
+            draws = [(key, [[t] for t in parts]) for key, parts in draws]
+            if not a.plain:  # the lobby itself: Echo tests each of its meshes as one box, and most of them reach across a room
+                level = blocks.level_draws([(s.read(F.MESH) if F.MESH in s.rows else raw, s.read(F.MESH_GPU)) for s in packs])
+                mine, others = {d[0] for d in level}, set()
+                for st in (*packs, addon, base):
+                    for t, m in st.rows:
+                        if t in (F.MODEL, MESHES) and (t, m) != F.MESH and (st is base or st.package((t, m)) == 1):
+                            same = mine.intersection(drawn(st.read((t, m)), t == F.MODEL))
+                            if len(same) * 2 < len(mine):  # else a level made from this one, never there with it
+                                others |= same
+                draws += [d for d in level if d[0] not in others]
             rng, pts, off, box, head = np.random.default_rng(1), [], [0], [], b""
             for (name, first, count), parts in draws:
                 head += struct.pack("<Q4I", name, first, count, len(box), len(parts))
-                for t in parts:
-                    q = t.reshape(-1, 3)
+                for same in parts:  # the block's triangles, in each version of them
+                    if max(map(blocks.surface, same)) < 1e-9:  # taken out of the lobby: nothing to see anywhere
+                        same = [np.full((1, 3, 3), (0, NOWHERE, 0), "<f4")]
+                    q = np.concatenate(same).reshape(-1, 3)
                     lo, hi = q.min(0), q.max(0)
-                    pts.append(np.concatenate([t[rng.integers(0, len(t), 48)].mean(1), q[rng.integers(0, len(q), 32)]]))
+                    pts.append(np.concatenate([p for t in same for p in (t[rng.integers(0, len(t), 48)].mean(1),
+                                                                          t.reshape(-1, 3)[rng.integers(0, 3 * len(t), 32)])]))
                     off.append(off[-1] + len(pts[-1]))
                     box.append((*(lo - 0.02), *(hi + 0.02)))
-            sizes = b"".join(struct.pack("<If", 3 * len(t), blocks.surface(t)) for _, parts in draws for t in parts)
+            sizes = b"".join(struct.pack("<If", 3 * len(same[0]), max(map(blocks.surface, same))) for _, parts in draws for same in parts)
             (a.dir / "blocks.bin").write_bytes(b"EVRB" + struct.pack("<2I", len(draws), len(box)) + head + sizes)
             what = f"{len(draws)} draws in {len(box)} blocks"
         else:
@@ -290,6 +306,40 @@ def movers(a):
     print(f"{sum(map(len, walls))} wall triangles, {what}, {off[-1]} points")
 
 
+def fewer(rows, near, most):
+    """(rows, the new number of each old one): rows of neighbouring cells made one, seen from either, until `most` are left.
+    near: pairs of rows of cells side by side. Those that differ least go first, so what is hidden stays nearly the same."""
+    bits = [int.from_bytes(r.tobytes(), "little") for r in rows]
+    head = list(range(len(rows)))
+
+    def top(i):
+        while head[i] != i:
+            head[i] = head[head[i]]
+            i = head[i]
+        return i
+    left, allowed, pairs = len(rows), 1, [(int(x), int(y)) for x, y in near]
+    while left > most:
+        again = []
+        for x, y in pairs:
+            x, y = top(x), top(y)
+            if x == y:
+                continue
+            both = bits[x] | bits[y]
+            if both.bit_count() - min(bits[x].bit_count(), bits[y].bit_count()) > allowed:
+                again.append((x, y))
+            elif left > most:
+                head[y], bits[x] = x, both
+                left -= 1
+        if not again and left > most:
+            raise F.FixError("too many cells")
+        pairs, allowed = again, allowed + 1
+    ends = sorted({top(i) for i in range(len(rows))})
+    number = {e: i for i, e in enumerate(ends)}
+    size = rows.shape[1]
+    return (np.array([np.frombuffer(bits[e].to_bytes(size, "little"), "u1") for e in ends]),
+            np.array([number[top(i)] for i in range(len(rows))]))
+
+
 def table(d):
     b, box = (d / "seen.bin").read_bytes(), np.fromfile(d / "box.bin", "<f4")
     lo, (nx, ny, nz, n) = struct.unpack_from("<4f", b), map(int, struct.unpack_from("<4f", b, 16))
@@ -299,11 +349,19 @@ def table(d):
     seen = np.frombuffer(b, "u1", cells * stride, 32).reshape(cells, stride)
     done = np.frombuffer(b, "u1", cells, 32 + cells * stride).astype(bool)
     rows, back = np.unique(seen[done], axis=0, return_inverse=True)
+    back = back.reshape(-1)
+    if len(rows) > MOST_ROWS:
+        at = np.full(cells, -1)
+        at[done] = back
+        at, near = at.reshape(nz, ny, nx), []
+        for x, y in ((at[1:], at[:-1]), (at[:, 1:], at[:, :-1]), (at[:, :, 1:], at[:, :, :-1])):
+            x, y = x.reshape(-1), y.reshape(-1)
+            near.append(np.stack([x, y], 1)[(x >= 0) & (y >= 0) & (x != y)])
+        rows, new = fewer(rows, np.unique(np.concatenate(near), axis=0), MOST_ROWS)
+        back = new[back]
     index = np.full(cells, 0xFFFF, "<u2")
-    index[done] = back.reshape(-1)
-    if len(rows) >= 0xFFFF:
-        raise F.FixError("too many cells")
-    bits = np.unpackbits(seen[done], axis=1, bitorder="little")[:, :n].sum(1)
+    index[done] = back
+    bits = np.unpackbits(rows, axis=1, bitorder="little")[:, :n].sum(1)[back]
     if not done.any():
         raise F.FixError("nothing was cast: the table would know no place")  # once shipped so
     print(f"{done.sum()} cells of {lo[3]} m, {len(rows)} different; seen of {n} pieces: {np.percentile(bits, [10, 50, 90])}")

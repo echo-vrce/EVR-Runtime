@@ -15,6 +15,7 @@ from slim import Draws
 BLOCK = 384   # triangles at most
 LEAST = 600   # a draw with fewer stays whole
 LARGE = 8.0   # m, corner to corner
+SKY = 200.0   # m: what is larger surrounds the level
 MATERIAL = symbol("CGMaterialResourceAndroid")
 SOLID = bytes.fromhex("00000100")  # of a material, at 24: no blending, drawn with the solid ones
 
@@ -94,6 +95,30 @@ def whole_draws(raw, gpu, place):
             t = F.triangles(gpu, F.meshes(raw)[r[0]])
             corners[r[0]] = (np.array(F.turned_all(place[:4], t.reshape(-1, 3) * place[7:10])) + place[4:7]).reshape(-1, 3, 3)
         out.append(((struct.unpack_from("<Q", raw, d.mesh + 152 * r[0])[0], r[4], r[5]), [corners[r[0]][r[4] // 3:(r[4] + r[5]) // 3]]))
+    names = [k for k, _ in out]
+    return [(k, p) for k, p in out if names.count(k) == 1]
+
+
+def level_draws(versions):
+    """table()'s rows for a level's own meshes, in the order their triangles have. versions: [(raw, gpu)] of the same list, which may
+    differ in where corners lie (the Christmas lobby's with and without the wall to combat's part): a block has the triangles of all.
+    A draw of nothing but triangles without a surface, a thing taken out of the lobby, comes with no surface: it is never drawn."""
+    out, lists = [], [(Draws(raw, gpu, False), gpu, F.meshes(raw)) for raw, gpu in versions]
+    if len({raw for raw, _ in versions}) != 1:
+        raise F.FixError("the level's mesh lists are not the same")
+    corners = {}
+    for r in lists[0][0].rows:
+        if r[0] not in corners:
+            corners[r[0]] = [F.triangles(gpu, found[r[0]]) for _, gpu, found in lists]
+        t = [c[r[4] // 3:(r[4] + r[5]) // 3] for c in corners[r[0]]]
+        q = np.concatenate(t).reshape(-1, 3)
+        if len(q) == 0 or not np.isfinite(q).all() or np.linalg.norm(q.max(0) - q.min(0)) > SKY:
+            continue
+        at, parts = 0, []
+        for n in sizes(len(t[0])):
+            parts.append([c[at:at + n] for c in t])
+            at += n
+        out.append(((struct.unpack_from("<Q", lists[0][0].raw, lists[0][0].mesh + 152 * r[0])[0], r[4], r[5]), parts))
     names = [k for k, _ in out]
     return [(k, p) for k, p in out if names.count(k) == 1]
 

@@ -14,7 +14,7 @@ of what Echo draws for nothing.
 
 3. **What stands behind a wall is not drawn.** The test Quest lacks, made beforehand: `sight.h` reads a table (`afk/evr_sight.bin` in the
    Christmas pack, from `runtime/tools/quest_packs/sight.py`) that says which of the lobby's 741 Christmas pieces can be seen from which
-   2 m cell. After each update, the pieces no nearby cell sees are hidden. A piece stays visible when the eye is in no known cell, when
+   1 m cell (2 m until 2026-12-25: too coarse, see 8). After each update, the pieces no nearby cell sees are hidden. A piece stays visible when the eye is in no known cell, when
    the table is missing or damaged, when its place in the game is not the table's, or when less than half of the pieces match (another
    level). Every 900 frames the log gives the averages, and the profiler's S lines give the eye's place and the hidden pieces (`at=`,
    `hidden=`). In the lobby `OcclusionCullingEnabled()` is 0 and Echo hides by the stock lobby's sight data instead, with tasks that write
@@ -52,6 +52,13 @@ of what Echo draws for nothing.
    are in the line of sight (by the new tables: 215 pieces, 4 lights, no bulb, about 170 draws and 450,000 triangles). The Christmas pack has a second set, `evr_sight_combat*.bin`, cast with those walls and with the wall
    between open. `features/cdn` puts it in place of the first when all of the combat pack is in use, not when it is there for the snow
    only (log: `the Christmas lobby as seen with combat's rooms: 3 of 3 tables`). **Not measured on a headset yet.**
+
+8. **The Christmas lobby's slow views** (Quest 3, Medium, 100 Hz, 2026-12-25): 50 to 75 FPS with 330 to 370 draws where other views
+   have 150 to 170 and hold 100. Ray casting from those places found two kinds of draws for nothing. The Christmas pieces' cells were
+   2 m wide, so at (0.4, 1.5, -17.4) 374 pieces counted as seen of which 244 are; the cells are 1 m now. And the lobby's own 86 draws
+   were in no table: Echo tests each of its 78 meshes as one box, and most reach across a room. They are in the blocks' table (5) now,
+   in the order their triangles have, so no resource changes. 11 of them are things taken out of the lobby, triangles without a surface
+   that Echo still drew; their block lies far below the level, in no view.
 
 Not a cause: solid models are not drawn twice on Quest. 0.11.7 and 0.11.8 had a part that made each draw write its own depth so that the
 depth draw before it could go. It never changed a draw: Echo's Quest device makes only `CGRenderPassMainAndroid`, and

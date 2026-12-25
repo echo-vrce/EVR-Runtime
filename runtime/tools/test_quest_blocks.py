@@ -24,6 +24,32 @@ class Blocks(unittest.TestCase):
         for g in blocks.grouped(c, np.arange(8192)):
             self.assertLess(float(np.prod((c[g].max(0) - c[g].min(0))[[0, 2]])), 80)
 
+    def test_a_levels_own_draws(self):
+        """Both versions' triangles in every block, in the order they have; a sky and a name used twice stay out"""
+        many = 1000
+        tri = np.random.default_rng(7).random((many, 3, 3))
+        meshes = {0: tri, 1: tri + 5, 2: tri * 1000, 3: tri}
+        raw = b"".join(int(n).to_bytes(8, "little") + bytes(144) for n in (11, 12, 13, 12))
+
+        class Draws:
+            mesh = 0
+
+            def __init__(self, r, gpu, model):
+                self.raw = r
+                self.rows = [(0, 0, 0, 0, 0, 1500), (0, 0, 0, 0, 1500, 1500)] + [(i, 0, 0, 0, 0, 3000) for i in (1, 2, 3)]
+        kept = blocks.Draws, blocks.F.meshes, blocks.F.triangles
+        try:
+            blocks.Draws, blocks.F.meshes, blocks.F.triangles = Draws, lambda r: [0, 1, 2, 3], lambda gpu, i: meshes[i] + gpu
+            out = blocks.level_draws([(raw, 0), (raw, 1)])
+            self.assertRaises(blocks.F.FixError, blocks.level_draws, [(raw, 0), (raw + b"x", 1)])
+        finally:
+            blocks.Draws, blocks.F.meshes, blocks.F.triangles = kept
+        self.assertEqual([k for k, _ in out], [(11, 0, 1500), (11, 1500, 1500)])
+        for part, (_, parts) in enumerate(out):
+            self.assertEqual([len(p[0]) for p in parts], blocks.sizes(500))
+            for v in (0, 1):
+                self.assertTrue((np.concatenate([p[v] for p in parts]) == tri[part * 500:][:500] + v).all())
+
 
 if __name__ == "__main__":
     unittest.main()
