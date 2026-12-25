@@ -25,6 +25,7 @@ fn manifest(channel: &str, expires: u64, path: &str) -> Manifest {
                 apply: Apply::Relaunch,
             }],
         }],
+        kit: None,
     }
 }
 
@@ -86,6 +87,21 @@ fn rejects_rules() {
     for bad in ["../x", "/abs", "a\\b", "C:/x", "a//b", "./a"] {
         assert!(matches!(e(manifest("stable", 200, bad)), Error::UnsafePath(_)), "{bad}");
     }
+}
+
+#[test]
+fn the_kit_is_signed_and_optional() {
+    let k = pins();
+    let mut m = manifest("stable", 200, "a");
+    assert!(!serde_json::to_string(&m).unwrap().contains("kit"));
+    m.kit = Some(Kit { url: "https://x/kit.zip".into(), sha256: "ab".repeat(32), size: 7 });
+    let signed = envelope(&m, &[("K1", &key(1))]);
+    let (got, b) = verify(&signed, &policy(&k, 1)).unwrap();
+    assert_eq!(got.kit, m.kit);
+    assert_eq!(b.files.len(), 1, "an update does not download the kit");
+    let mut env: SignedEnvelope = serde_json::from_slice(&signed).unwrap();
+    env.manifest = env.manifest.replace(&"ab".repeat(32), &"cd".repeat(32));
+    assert_eq!(verify(&serde_json::to_vec(&env).unwrap(), &policy(&k, 1)).unwrap_err(), Error::BadSignature);
 }
 
 #[test]

@@ -2,7 +2,8 @@
 //!
 //!   evr-sign keygen <out.key>                 writes a secret key, prints `LABEL PUBKEY_B64` line for keys/pinned.txt
 //!   evr-sign build --key <k> --label K1 --version 0.1.0 --channel stable --dir <release dir>
-//!                  --base-url <url> --title <t> [--notes <file>] [--days 30] [--pinned keys/pinned.txt] --out <upload dir>
+//!                  --base-url <url> --title <t> [--notes <file>] [--days 30] [--pinned keys/pinned.txt] [--kit <zip>] --out <upload dir>
+//!                  --kit: the Quest installer's kit; its hash is signed too, the file itself is not copied
 //!                  --pinned: refuse a key that is not the one pinned under --label (no loader would take the release)
 //!
 //!   evr-sign cdn --key <k> --label K1 --spec <cdn.json> --serial N [--days 30] --out <cdn root>
@@ -99,6 +100,11 @@ fn main() {
                 }
             }
             let images = if dir.join("images").is_dir() { entries(&dir.join("images"), &base, "images__") } else { vec![] };
+            let kit = arg(&a, "--kit").map(|p| {
+                let b = fs::read(&p).unwrap_or_else(|e| die(&format!("{p}: {e}")));
+                let name = Path::new(&p).file_name().unwrap().to_string_lossy().into_owned();
+                Kit { url: format!("{base}/{name}"), sha256: hex(&Sha256::digest(&b)), size: b.len() as u64 }
+            });
             let m = Manifest {
                 schema: SCHEMA,
                 version: Version::parse(&req(&a, "--version")).unwrap_or_else(|| die("bad version")),
@@ -107,6 +113,7 @@ fn main() {
                 expires: now + days * 86400,
                 changelog: Changelog { title: req(&a, "--title"), notes, images },
                 builds,
+                kit,
             };
             let s = serde_json::to_string(&m).unwrap();
             let label = arg(&a, "--label").unwrap_or_else(|| "K1".into());

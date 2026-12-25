@@ -34,7 +34,7 @@ def expect(what, got, good, text=""):
     print(("ok   " if ok else "FAIL ") + what + ("" if ok else f"\n     exit {got[0]}\n{got[1]}"))
 
 
-def sign(up, rel, version=V, channel="beta", platforms=("pc", "quest"), notes=("a change",)):
+def sign(up, rel, version=V, channel="beta", platforms=("pc", "quest"), notes=("a change",), kit=True):
     """What evr-sign build writes, without a signature: check_release.py leaves that to evr-sign."""
     builds = []
     for plat in platforms:
@@ -47,6 +47,9 @@ def sign(up, rel, version=V, channel="beta", platforms=("pc", "quest"), notes=("
                 files.append({"path": path, "url": "https://x/" + name, "sha256": sha(p.read_bytes()), "size": p.stat().st_size})
         builds.append({"platform": plat, "files": files})
     man = {"version": version, "channel": channel, "changelog": {"title": "t", "notes": list(notes), "images": []}, "builds": builds}
+    if kit:
+        b = (up / KIT).read_bytes()
+        man["kit"] = {"url": "https://x/" + KIT, "sha256": sha(b), "size": len(b)}
     (up / "manifest.signed.json").write_text(json.dumps({"manifest": json.dumps(man), "sigs": []}))
 
 
@@ -121,6 +124,8 @@ released("the kit has no licence", False, "the kit has no LICENSES/EVR-Runtime.t
 released("no changelog", False, "no changelog", notes=())
 released("no kit", False, "nobody could install", lambda up: (up / KIT).unlink())
 released("the kit's checksum is another file's", False, "sha256 does not fit", lambda up: (up / (KIT + ".sha256")).write_text("0 x"))
+released("the kit is not in the manifest", False, "the manifest has no kit", kit=False)
+released("the kit was swapped after signing, checksum file too", False, "not as signed", patch("bytes", []))
 released("a library changed after signing", False, "not as listed", lambda up: (up / "quest__evr-runtime.so").write_bytes(ELF))
 released("the loader of an older build", False, "not the loader of version",
          lambda up: kit(up, lambda m: m.update({"lib/arm64-v8a/libevr_loader.so": ELF + b"evr-loader-quest 9.8.6\0"})))

@@ -51,6 +51,12 @@ sha256, the byte changes with the hashes before and after, and the permissions t
 
 ## Release
 
+The installer's check: `manifest.signed.json` has an entry `kit` (address, size, SHA-256 of `evr-runtime-quest.zip`), so the release
+key covers all of the kit. An installer verifies the signature over the text of `manifest` with the `RELEASE` key of
+`keys/pinned.txt` (Ed25519), checks `channel`, then downloads `kit.url` and compares its SHA-256. It must not enforce `expires`
+(30 days: new installs would stop with no release in that time), and must not fall back to `evr-runtime-quest.zip.sha256`, which
+stays only for older installers. Releases up to 1.0.5 have no `kit`.
+
 `.github/workflows/release.yml`, for both channels. **Every release is for PC and Quest together, with the one number of
 `Cargo.toml`.** A change for PC only still builds the Quest part again: its loader carries the new number, so every headset is
 offered the update and shows the same version as a PC (files that did not change are not downloaded again). If one half fails, is

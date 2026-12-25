@@ -41,6 +41,7 @@ fn env_files(v: Version, files: &[(&str, &[u8])]) -> Vec<u8> {
                 })
                 .collect(),
         }],
+        kit: None,
     };
     let s = serde_json::to_string(&m).unwrap();
     let sig = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, sk().sign(s.as_bytes()).to_bytes());

@@ -213,7 +213,8 @@ jobs:
           ./tools/evr-sign.exe build --key signing.key --label RELEASE --version "${{ steps.v.outputs.version }}" \
             --channel "${{ steps.v.outputs.channel }}" --commit "$GITHUB_SHA" --dir rel \
             --base-url "$REPO_URL/releases/download/${{ steps.v.outputs.tag }}" \
-            --title "EVR-Runtime ${{ steps.v.outputs.tag }}" --notes notes.out --pinned keys/pinned.txt --out upload
+            --title "EVR-Runtime ${{ steps.v.outputs.tag }}" --notes notes.out --pinned keys/pinned.txt \
+            --kit upload/evr-runtime-quest.zip --out upload
           rm -f signing.key
       - name: Both platforms, one version
         run: |

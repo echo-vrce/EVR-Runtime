@@ -84,6 +84,16 @@ pub struct Changelog {
     pub images: Vec<FileEntry>,
 }
 
+/// The Quest installer's kit (`evr-runtime-quest.zip`) of this release. Only installers read it. Not one of a build's
+/// `files`: every headset would download those with an update.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kit {
+    /// In this version's own release, so it never changes under an installer that has read the manifest.
+    pub url: String,
+    pub sha256: String,
+    pub size: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
     pub schema: u32,
@@ -95,6 +105,9 @@ pub struct Manifest {
     pub expires: u64,
     pub changelog: Changelog,
     pub builds: Vec<PlatformBuild>,
+    /// Missing up to 1.0.5. Loaders ignore it, older ones too (they skip fields they don't know).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kit: Option<Kit>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -3,7 +3,7 @@
   python -I check_release.py <upload folder> --version 0.10.11 --channel beta [--release-keys keys/pinned.txt]
 
 Looks only at what would be uploaded. Every release needs a PC build and a Quest build in one signed manifest, each file
-as listed (size, SHA-256), the Quest loader and the installer's kit with the same number, and no other Quest file.
+as listed (size, SHA-256), the kit's own entry in it, the Quest loader and the installer's kit with the same number, and no other Quest file.
 --release-keys: also that the players' loader pins the RELEASE key and not the DEV one. Exit 1 when anything is wrong."""
 import argparse
 import hashlib
@@ -71,6 +71,11 @@ def main():
         return bad.append(f"no {KIT}: nobody could install this version")
     raw = (up / KIT).read_bytes()
     check((up / (KIT + ".sha256")).read_text().split() == [sha(raw), KIT], f"{KIT}.sha256 does not fit")
+    entry = man.get("kit") or {}
+    check(entry, "the manifest has no kit: the installer would refuse this version")
+    if entry:
+        check(entry["url"].endswith("/" + KIT), f"{KIT}: strange address")
+        check((entry["size"], entry["sha256"]) == (len(raw), sha(raw)), f"{KIT}: not as signed")
     z = zipfile.ZipFile(up / KIT)
     patch = json.loads(z.read("patch.json"))
     check(patch["version"] == a.version, f"the kit says {patch['version']}, not {a.version}")
