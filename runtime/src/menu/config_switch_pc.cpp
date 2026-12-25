@@ -12,6 +12,7 @@
 #include "evr/core.h"
 #include "evr/events.h"
 #include "evr/frame.h"
+#include "evr/seh.h"
 #include "menu/config_switch.h"
 #include "menu/config_switch_platform.h"
 #include "menu/regions.h"
@@ -60,8 +61,13 @@ bool WriteText(const std::string& path, const std::string& text) {
 bool Read(std::uint64_t address, void* out, std::size_t length) {
   const auto* at = reinterpret_cast<const void*>(address);
   if (!evr::IsReadable(at, length)) return false;
-  std::memcpy(out, at, length);
-  return true;
+  // The game frees a menu from its own threads: it can go between the check and the copy (a player's log, 2026-12-25).
+  EVR_TRY {
+    std::memcpy(out, at, length);
+    return true;
+  }
+  EVR_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {}
+  return false;
 }
 
 bool SetText(void* canvas, std::uint32_t id, const char* text) { return evr_regions::SetCanvasText(canvas, id, text); }

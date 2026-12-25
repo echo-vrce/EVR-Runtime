@@ -18,6 +18,7 @@
 
 #include "evr/core.h"
 #include "evr/frame.h"
+#include "plugin_guard.h"
 
 namespace evr {
 namespace {
@@ -167,19 +168,21 @@ LONG CALLBACK OnException(EXCEPTION_POINTERS* info) {
 // A crash that is really going to end the game reaches the unhandled-exception filter, after every frame handler of
 // the game and of each plugin had its chance (EchoReplay, DiscTrajectory catch their own faults many times a second:
 // those are not crashes and nobody is blamed for them). There the faulting address and the unwound stack are looked
-// at. With a module from plugins\local on it, the game is not let die: the stack is unwound to where the game (or
+// at. With a plugin on it (core/plugin_guard.h: from a "plugins" folder, also one another app injects from, or any DLL
+// that hooked the game's code), the game is not let die: the stack is unwound to where the game (or
 // the thread start) called into that plugin, and execution goes on there as if the plugin's function had returned 0.
-// The plugin counts as switched off for the rest of the session (each later crash in it is recovered the same way)
-// and a notice lists it once Echo VR is closed. Nothing is changed on disk: the next start loads it as before.
+// The plugin is switched off for the rest of the session: its hooks in the game's code are turned off, the function of
+// it the game called returns at once from then on, and a crash in what is left of it is recovered the same way. The DLL
+// itself stays in memory (its threads may still run in it). A notice lists it once Echo VR is closed. Nothing is changed on disk: the next start loads it as before.
 // A crash with no plugin on the stack, or one whose stack can't be unwound to the game, still ends the game.
-char g_localDir[MAX_PATH] = {};
-std::size_t g_localDirLen = 0;
+char g_exePath[MAX_PATH] = {}, g_gameDir[MAX_PATH] = {}, g_windowsDir[MAX_PATH] = {};  // lower case
 char g_runtimePath[MAX_PATH] = {};
 char g_sessionPath[MAX_PATH] = {};  // %TEMP%\evr-guard-<pid>.txt: the names the closing notice shows
 LPTOP_LEVEL_EXCEPTION_FILTER g_previousFilter = nullptr;
 thread_local bool t_inFilter = false;
 
 constexpr int kMaxGuarded = 16;
+constexpr int kMaxSwitchOffs = 32;  // crashes after which the rest of a plugin is still looked for
 char g_guarded[kMaxGuarded][64] = {};
 std::atomic<int> g_guardedCount{0};
 std::atomic<int> g_recoveries{0};
@@ -192,23 +195,81 @@ bool IsGuarded(const char* name) {
   return false;
 }
 
-/// The base name of the plugins\local module holding addr, or false.
-bool LocalPluginAt(std::uintptr_t addr, char* name, std::size_t n) {
+bool ReadCode(std::uint64_t address, void* out, std::size_t n) {
+  if (!IsReadable(reinterpret_cast<const void*>(address), n)) return false;
+  std::memcpy(out, reinterpret_cast<const void*>(address), n);
+  return true;
+}
+
+struct Span {
+  std::uint64_t begin = 0, end = 0;
+};
+
+const IMAGE_NT_HEADERS64* Headers(HMODULE m) {
+  const auto base = reinterpret_cast<std::uintptr_t>(m);
+  return reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+}
+
+Span SpanOf(HMODULE m) {
+  const auto base = reinterpret_cast<std::uint64_t>(m);
+  return {base, base + Headers(m)->OptionalHeader.SizeOfImage};
+}
+
+struct Hooks {
+  int found = 0, off = 0;
+  bool entry = false;  // one of them leads to the function asked about
+};
+
+/// The hooks of module `m` in the game's code, looked for at the start of each of its functions; with `off` they are
+/// switched off where that is safe.
+Hooks HooksOf(HMODULE m, std::uint64_t entry, bool off) {
+  Hooks h;
+  const HMODULE exe = GetModuleHandleW(nullptr);
+  const auto base = reinterpret_cast<std::uint64_t>(exe);
+  const Span span = SpanOf(m);
+  const IMAGE_DATA_DIRECTORY& dir = Headers(exe)->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+  const auto* fn = reinterpret_cast<const RUNTIME_FUNCTION*>(base + dir.VirtualAddress);
+  for (std::size_t i = 0; i < dir.Size / sizeof(*fn); ++i) {
+    const std::uint64_t site = base + fn[i].BeginAddress;
+    const auto* b = reinterpret_cast<const std::uint8_t*>(site);
+    if (fn[i].BeginAddress == 0 || (b[0] != 0xE9 && b[0] != 0xEB && !(b[0] == 0xFF && b[1] == 0x25) && !(b[0] == 0x48 && b[1] == 0xB8)))
+      continue;
+    const plugin_guard::Lead lead = plugin_guard::LeadsInto(&ReadCode, site, span.begin, span.end);
+    if (!lead.found) continue;
+    ++h.found;
+    h.entry = h.entry || lead.target == entry;
+    const std::uint64_t on = off ? plugin_guard::MinHookWayOn(&ReadCode, lead.relay, span.begin, span.end) : 0;
+    auto* to = reinterpret_cast<void*>(lead.relay + 6);
+    DWORD was = 0;
+    if (on == 0 || !VirtualProtect(to, 8, PAGE_EXECUTE_READWRITE, &was)) continue;
+    InterlockedExchange64(static_cast<volatile LONG64*>(to), static_cast<LONG64>(on));
+    VirtualProtect(to, 8, was, &was);
+    ++h.off;
+  }
+  return h;
+}
+
+HMODULE ModuleAt(std::uintptr_t addr) {
   HMODULE m = nullptr;
-  if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                          reinterpret_cast<LPCSTR>(addr), &m) ||
-      m == nullptr)
-    return false;
+  return GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCSTR>(addr), &m)
+             ? m
+             : nullptr;
+}
+
+/// The base name of the plugin holding addr, or false.
+bool PluginAt(std::uintptr_t addr, char* name, std::size_t n) {
+  const HMODULE m = ModuleAt(addr);
   char path[MAX_PATH] = {};
-  if (GetModuleFileNameA(m, path, MAX_PATH) == 0 || g_localDirLen == 0) return false;
-  if (CompareStringA(LOCALE_INVARIANT, NORM_IGNORECASE, path, static_cast<int>(g_localDirLen), g_localDir,
-                     static_cast<int>(g_localDirLen)) != CSTR_EQUAL)
-    return false;
-  const char* base = path + g_localDirLen;
-  for (const char* c = base; *c; ++c)
-    if (*c == 92 || *c == 47) return false;  // a subfolder (local\disabled): not loaded by us
+  if (m == nullptr || GetModuleFileNameA(m, path, MAX_PATH) == 0) return false;
+  const char* base = path;
+  for (const char* c = path; *c; ++c)
+    if (*c == 92 || *c == 47) base = c + 1;
   std::snprintf(name, n, "%s", base);
-  return name[0] != 0;
+  CharLowerA(path);
+  const plugin_guard::Kind kind = plugin_guard::KindOf(path, g_exePath, g_gameDir, g_windowsDir);
+  if (kind == plugin_guard::Kind::kForeign) return IsGuarded(name) || HooksOf(m, 0, false).found > 0;
+  return kind == plugin_guard::Kind::kPlugin;
 }
 
 /// One frame up from ctx; false when it can't go on.
@@ -227,9 +288,9 @@ bool Unwind(CONTEXT* ctx) {
   return ctx->Rip != 0;
 }
 
-/// Finds the first plugins\local frame from the fault up, then the first frame above it outside that plugin: that
-/// frame's context (its caller, right after the call into the plugin returned) goes in out. False when there is no
-/// plugin on the stack or no way back out of it.
+/// Finds the first plugin frame from the fault up, then the first frame above it outside that plugin: that
+/// frame's context (its caller, right after the call into the plugin returned) goes in out, and the address in the
+/// plugin's outermost frame in last. False when there is no plugin on the stack or no way back out of it.
 // The game's own code: echovr.exe or a module EVR-Runtime ships (plugins\versions\...).
 bool GameCodeAt(std::uintptr_t addr) {
   HMODULE m = nullptr;
@@ -248,12 +309,12 @@ bool GameCodeAt(std::uintptr_t addr) {
 // over). A crash in the game's own code with a plugin further down the stack (a plugin's hook of level loading
 // calling the game, which then crashed on bad level data) is the game's: cutting the plugin's call short there left
 // a level half loaded and the game hung ("Deadlock detected!", 2026-12-21).
-bool WayOut(const CONTEXT& fault, char* name, std::size_t n, CONTEXT* out) {
+bool WayOut(const CONTEXT& fault, char* name, std::size_t n, CONTEXT* out, std::uint64_t* last) {
   CONTEXT ctx = fault;
   bool inside = false;
   char here[MAX_PATH] = {};
   for (int i = 0; i < 64 && ctx.Rip != 0; ++i) {
-    const bool plugin = LocalPluginAt(ctx.Rip, here, sizeof(here));
+    const bool plugin = PluginAt(ctx.Rip, here, sizeof(here));
     if (!inside && !plugin && GameCodeAt(ctx.Rip)) return false;  // the game's own crash
     if (!inside && plugin) {
       inside = true;
@@ -262,6 +323,7 @@ bool WayOut(const CONTEXT& fault, char* name, std::size_t n, CONTEXT* out) {
       *out = ctx;
       return true;
     }
+    if (inside) *last = ctx.Rip;
     if (!Unwind(&ctx)) return false;
   }
   return false;
@@ -280,15 +342,55 @@ void LogLine(const char* format, const char* name, unsigned long code, unsigned 
   CloseHandle(l);
 }
 
+/// The start of the function holding `address` (its unwind info may be split in chained parts), or 0.
+std::uint64_t FunctionStart(std::uint64_t address) {
+  DWORD64 base = 0;
+  const RUNTIME_FUNCTION* fn = RtlLookupFunctionEntry(address, &base, nullptr);
+  for (int i = 0; fn != nullptr && i < 32; ++i) {
+    const auto* info = reinterpret_cast<const std::uint8_t*>(base + fn->UnwindData);
+    if (((info[0] >> 3) & UNW_FLAG_CHAININFO) == 0) return base + fn->BeginAddress;
+    fn = reinterpret_cast<const RUNTIME_FUNCTION*>(info + 4 + 2 * ((info[2] + 1) & ~1));
+  }
+  return 0;
+}
+
+/// Switches a plugin off: its hooks in the game's code, and the function of it that the game called (`last` is in it,
+/// `back` is where it returns to) when the game was handed its address: it returns 0 at once from now on.
+void SwitchOff(const char* name, std::uint64_t last, std::uint64_t back) {
+  const HMODULE m = ModuleAt(last);
+  if (m == nullptr) return;
+  const std::uint64_t entry = FunctionStart(last);
+  const Hooks hooks = HooksOf(m, entry, true);
+  const Span exe = SpanOf(GetModuleHandleW(nullptr)), span = SpanOf(m);
+  bool skipped = false;
+  if (entry != 0 && !hooks.entry && back >= exe.begin && back < exe.end &&
+      !plugin_guard::CalledAHooked(&ReadCode, back, span.begin, span.end)) {
+    constexpr std::uint8_t kReturnZero[] = {0x33, 0xC0, 0xC3};  // xor eax, eax; ret
+    auto* at = reinterpret_cast<void*>(entry);
+    DWORD was = 0;
+    if (VirtualProtect(at, sizeof(kReturnZero), PAGE_EXECUTE_READWRITE, &was)) {
+      std::memcpy(at, kReturnZero, sizeof(kReturnZero));
+      VirtualProtect(at, sizeof(kReturnZero), was, &was);
+      FlushInstructionCache(GetCurrentProcess(), at, sizeof(kReturnZero));
+      skipped = true;
+    }
+  }
+  char line[200];
+  std::snprintf(line, sizeof(line), "%%s is switched off: %d of its %d hooks in the game are off, its callback is %s", hooks.off,
+                hooks.found, skipped ? "skipped" : "left");
+  LogLine(line, name, 0, 0);
+}
+
 /// The guard's answer to an exception that is going to end the game: with a plugin on the stack, the context is
 /// moved to where the game called into the plugin (as if it returned 0) and true comes back; false otherwise.
 bool Recover(EXCEPTION_POINTERS* info) {
   char name[MAX_PATH] = {};
   CONTEXT back;
+  std::uint64_t last = 0;
   if (info == nullptr || info->ExceptionRecord == nullptr || info->ContextRecord == nullptr ||
       info->ExceptionRecord->ExceptionCode == EXCEPTION_STACK_OVERFLOW ||
       (info->ExceptionRecord->ExceptionFlags & EXCEPTION_NONCONTINUABLE) ||
-      !WayOut(*info->ContextRecord, name, sizeof(name), &back) || g_recoveries.fetch_add(1) >= 100000)
+      !WayOut(*info->ContextRecord, name, sizeof(name), &back, &last) || g_recoveries.fetch_add(1) >= 100000)
     return false;
   const auto code = info->ExceptionRecord->ExceptionCode;
   const auto at = reinterpret_cast<unsigned long long>(info->ExceptionRecord->ExceptionAddress);
@@ -306,6 +408,9 @@ bool Recover(EXCEPTION_POINTERS* info) {
     }
     g_noticeDue.store(true);
     LogLine("%s crashed the game (exception 0x%08lx at %llx): the game goes on without it this session", name, code, at);
+    SwitchOff(name, last, back.Rip);
+  } else if (g_recoveries.load() <= kMaxSwitchOffs) {
+    SwitchOff(name, last, back.Rip);  // the game reached it another way: that one goes too
   }
   back.Rax = 0;  // what the plugin's function "returned"
   std::memset(&back.Xmm0, 0, sizeof(back.Xmm0));
@@ -397,8 +502,13 @@ void InstallCrashLog() {
   std::snprintf(g_logPath, sizeof(g_logPath), "%s\\evr-runtime.log", PluginsDir().c_str());
   const bool ok = AddVectoredExceptionHandler(1, &OnException) != nullptr;
   Log(ok ? LogLevel::Info : LogLevel::Warning, "[EVR.CRASH] crash logger %s", ok ? "installed" : "not installed");
-  std::snprintf(g_localDir, sizeof(g_localDir), "%s\\local\\", PluginsDir().c_str());
-  g_localDirLen = std::strlen(g_localDir);
+  GetModuleFileNameA(nullptr, g_exePath, MAX_PATH);
+  CharLowerA(g_exePath);
+  std::snprintf(g_gameDir, sizeof(g_gameDir), "%s", g_exePath);
+  if (char* cut = std::strrchr(g_gameDir, 92)) cut[1] = 0;
+  GetWindowsDirectoryA(g_windowsDir, MAX_PATH - 1);
+  CharLowerA(g_windowsDir);
+  std::strcat(g_windowsDir, "\\");
   HMODULE self = nullptr;
   GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                      reinterpret_cast<LPCSTR>(&InstallCrashLog), &self);

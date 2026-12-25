@@ -90,6 +90,7 @@ add_executable(evr_tests
   tests/core/test_shader_records.cpp
   tests/core/test_gpu_memory.cpp
   tests/core/test_listener_threads.cpp src/cdn/cdn_terminal_pc.cpp src/updates/updates_pc.cpp
+  tests/core/test_plugin_guard.cpp
   tests/core/test_launch_args.cpp
   tests/core/test_log_writer.cpp
   tests/core/test_seh.cpp src/core/seh_pc.cpp)
