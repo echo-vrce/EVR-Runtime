@@ -77,7 +77,8 @@ DrawIndexedFn g_drawIndexed = nullptr;
 using CreatePipelineFn = HRESULT(STDMETHODCALLTYPE*)(void*, const D3D12_GRAPHICS_PIPELINE_STATE_DESC*, REFIID, void**);
 CreatePipelineFn g_createPipeline = nullptr;
 std::atomic<int> g_pipelinesChanged{0}, g_marksOff{0};
-std::atomic<bool> g_pipelineRefused{false}, g_recordsSaid{false};
+std::atomic<bool> g_pipelineRefused{false}, g_limitsSaid{false};
+std::atomic<unsigned> g_recordsSaid{0};  // a bit per snowball shader: they are created again at every break
 using CreateRootSignatureFn = HRESULT(STDMETHODCALLTYPE*)(void*, UINT, const void*, SIZE_T, REFIID, void**);
 using ResetFn = HRESULT(STDMETHODCALLTYPE*)(void*, void*, void*);
 using SetRootSignatureFn = void(STDMETHODCALLTYPE*)(void*, void*);
@@ -323,17 +324,20 @@ HRESULT STDMETHODCALLTYPE CreateListDetour(void* device, UINT node, int type, vo
   return hr;
 }
 
-/// `shader` without its needless non-uniform marks, kept in `copy`; how many were taken off.
-int TakeMarksOff(D3D12_SHADER_BYTECODE& shader, std::vector<std::uint8_t>& copy) {
-  int marks = 0;
-  copy = WithoutNeedlessNonUniform(shader.pShaderBytecode, shader.BytecodeLength, &marks);
+/// `shader` without its needless non-uniform marks and with its light numbers limited, kept in `copy`; how many marks
+/// were taken off.
+int TakeMarksOff(D3D12_SHADER_BYTECODE& shader, std::vector<std::uint8_t>& copy, int& limits) {
+  int marks = 0, limited = 0;
+  copy = WithoutNeedlessNonUniform(shader.pShaderBytecode, shader.BytecodeLength, &marks, &limited);
+  limits += limited;
   if (!copy.empty()) shader.pShaderBytecode = copy.data();
   return marks;
 }
 
 // The Christmas lobby's shaders mark about 91 lookups each as non-uniform, which an AMD driver turns into loops
 // (core/shader_uniform.h). They are created without the marks that say nothing; the game's own shaders have none.
-// Two of them also read lighting records of the wrong size (core/shader_records.h), which is put right first.
+// Three of them also read lighting records of the wrong size (core/shader_records.h), which is put right first, and a
+// light number that no light has reads as "no light" in every shader.
 // D3D12 copies the shaders, so the copies only live for the call. Loading threads, a few hundred calls a level.
 HRESULT STDMETHODCALLTYPE CreatePipelineDetour(void* device, const D3D12_GRAPHICS_PIPELINE_STATE_DESC* desc, REFIID riid, void** out) {
   if (desc != nullptr) {
@@ -342,13 +346,22 @@ HRESULT STDMETHODCALLTYPE CreatePipelineDetour(void* device, const D3D12_GRAPHIC
       std::vector<std::uint8_t> vs, ps;
       const std::vector<std::uint8_t> records = WithGameRecords(changed.PS.pShaderBytecode, changed.PS.BytecodeLength);
       if (!records.empty()) changed.PS.pShaderBytecode = records.data();
-      const int marks = TakeMarksOff(changed.VS, vs) + TakeMarksOff(changed.PS, ps);
-      if (marks > 0 || !records.empty()) {
+      int limits = 0;
+      const int marks = TakeMarksOff(changed.VS, vs, limits) + TakeMarksOff(changed.PS, ps, limits);
+      if (marks > 0 || limits > 0 || !records.empty()) {
         changed.CachedPSO = {};  // made from the shaders as they were
         const HRESULT hr = g_createPipeline(device, &changed, riid, out);
         if (SUCCEEDED(hr)) {
-          if (!records.empty() && !g_recordsSaid.exchange(true))
-            evr::Log(evr::LogLevel::Info, "[EVR.GPU] a snowball shader reads lighting records of the game's size");
+          if (!records.empty()) {
+            const auto* was = static_cast<const std::uint8_t*>(desc->PS.pShaderBytecode) + 4;  // the map's signature
+            const unsigned bit = 1u << (was[0] & 31);  // 92, 95 and a0: three bits
+            if ((g_recordsSaid.fetch_or(bit) & bit) == 0)
+              evr::Log(evr::LogLevel::Info, "[EVR.GPU] a snowball shader reads lighting records of the game's size (%02x%02x%02x%02x)",
+                       was[0], was[1], was[2], was[3]);
+          }
+          if (limits > 0 && !g_limitsSaid.exchange(true))
+            evr::Log(evr::LogLevel::Info, "[EVR.GPU] light numbers in shaders are limited to the lights there are");
+          if (marks == 0) return hr;
           const int total = g_marksOff += marks, pipelines = ++g_pipelinesChanged;
           if (pipelines == 1 || pipelines % 100 == 0)
             evr::Log(evr::LogLevel::Info, "[EVR.GPU] needless non-uniform lookups taken out of shaders: %d in %d pipelines so far", total, pipelines);

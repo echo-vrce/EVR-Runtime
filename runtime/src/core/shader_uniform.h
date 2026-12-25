@@ -10,6 +10,11 @@
 // its index, points the call's last operand at the constant `false` in place, and signs the container again. Whatever
 // it does not know leaves the shader as it was. Pure logic (tests/core/test_shader_uniform.cpp); core/gpu_lost_pc.cpp
 // hands it the game's shaders.
+//
+// It also limits a light number. A shader lit by the irradiance volumes takes a volume's number from a record (at byte 60
+// of 64; 116 of 120 in the 2018 game's) and, unless it is -1, reads that volume's light from the per-frame constants at 48 times the number. The game
+// never checks the number, and a Radeon does not check the bounds of a root constant buffer: with a wrong number the read
+// lands anywhere (a page fault: the snowball hang, 2026-12-25; its shaders are put right in core/shader_records.h). `number == -1` becomes `number > 63`: there are 64 volumes, and any other number is now "no volume" too.
 #pragma once
 
 #include <algorithm>
@@ -91,6 +96,8 @@ class Marks {
     while (s_.end() - s_.at() >= 64 && s_.Read(2) == 1) EnterBlock(0);
   }
   const std::vector<Edit>& edits() const { return edits_; }
+  /// Two for each light number that gets a limit.
+  const std::vector<Edit>& limits() const { return limits_; }
 
  private:
   enum Block : unsigned { kBlockInfo = 0, kModule = 8, kConstants = 11, kFunction = 12, kTypes = 17 };
@@ -303,12 +310,16 @@ class Marks {
     switch (code) {
       case 1: case 10: case 11: case 12: case 15: case 33: case 35: case 36: case 44: case 45:
         return;   // block count, ret, br, switch, unreachable, debug locations, fence, stores: no value
+      case 28:
+        Compare(ops);
+        return Push(Kind::kOther, {});
       case 2:     // a binary operator, a cast, an extractvalue
+        if (ops.size() >= 4 && ops[3].v == kMul) Multiply(Ref(ops, 1), Ref(ops, 2));
         // An operand from further on is followed by its type; such a number is never found, so nothing is taken off.
         return Push(Kind::kFollow, {Ref(ops, 1), Ref(ops, 2)});
       case 3: case 26:
         return Push(Kind::kFollow, {Ref(ops, 1)});
-      case 9: case 16: case 19: case 20: case 27: case 28: case 29: case 38: case 43: case 46: case 59:
+      case 9: case 16: case 19: case 20: case 27: case 29: case 38: case 43: case 46: case 59:
         return Push(Kind::kOther, {});   // cmp, phi, alloca, load, insertvalue, select, getelementptr, atomics
       case 34:
         return Call(ops);
@@ -330,12 +341,62 @@ class Marks {
     if (TypeAt(f.inner).kind != Type::kVoid) Push(Kind::kCall, std::move(args));
   }
 
-  static constexpr std::int64_t kCreateHandle = 57, kCbufferLoadLegacy = 59;   // DXIL.rst, "Operations"
+  static constexpr std::int64_t kCreateHandle = 57, kCbufferLoadLegacy = 59, kBufferLoad = 68;   // DXIL.rst, "Operations"
+  static constexpr std::int64_t kLastVolume = 63;
+  static constexpr std::uint32_t kMul = 2, kEqual = 32, kGreaterUnsigned = 34;   // LLVM's operator and predicates
 
   bool IsOp(const std::vector<std::uint32_t>& args, std::int64_t op) const {
     if (args.empty() || args[0] >= values_.size()) return false;
     const Value& v = values_[args[0]];
     return v.kind == Kind::kConst && v.known && !v.isBool && v.number == op;
+  }
+
+  bool IsNumber(std::uint32_t id, std::int64_t number) const {
+    if (id >= values_.size()) return false;
+    const Value& v = values_[id];
+    return v.kind == Kind::kConst && v.known && !v.isBool && v.number == number;
+  }
+
+  /// Whether a value is the volume number of an irradiance record: bufferLoad(68, buffer, record, 60 or 116).
+  bool IsVolumeNumber(std::uint32_t id) const {
+    if (id >= values_.size() || values_[id].kind != Kind::kFollow || values_[id].from.size() != 1) return false;
+    const std::uint32_t load = values_[id].from[0];
+    if (load >= values_.size() || values_[load].kind != Kind::kCall) return false;
+    const std::vector<std::uint32_t>& args = values_[load].from;
+    return args.size() == 4 && IsOp(args, kBufferLoad) && (IsNumber(args[3], 60) || IsNumber(args[3], 116));
+  }
+
+  /// `number == -1`: kept until the number is seen to be used as an index.
+  void Compare(const std::vector<Operand>& ops) {
+    if (ops.size() != 4 || ops[3].v != kEqual || !IsNumber(Ref(ops, 2), -1) || !IsVolumeNumber(Ref(ops, 1))) return;
+    // The limit: 63, or the nearest constant above it that the shader has. 65535 is still only 3 MB on, which the spare
+    // memory after the constants covers (core/gpu_memory.h).
+    std::uint32_t limit = 0;
+    for (std::uint32_t no = 0; no < values_.size(); ++no) {
+      const Value& v = values_[no];
+      if (v.kind != Kind::kConst || v.isBool || !v.known || v.number < kLastVolume || v.number > 65535) continue;
+      if (limit == 0 || v.number < values_[limit].number) limit = no;
+    }
+    const std::uint32_t back = static_cast<std::uint32_t>(values_.size()) - limit;
+    if (limit == 0 || !Fits(ops[2], back) || !Fits(ops[3], kGreaterUnsigned)) return;
+    compares_.push_back({Ref(ops, 1), {ops[2].bit, ops[2].width, back}, {ops[3].bit, ops[3].width, kGreaterUnsigned}});
+  }
+
+  /// `number * 3`: where its light is in the table.
+  void Multiply(std::uint32_t a, std::uint32_t b) {
+    if (!IsNumber(b, 3)) return;
+    for (std::size_t i = 0; i < compares_.size(); ++i) {
+      if (compares_[i].number != a) continue;
+      limits_.push_back(compares_[i].limit);
+      limits_.push_back(compares_[i].test);
+      compares_.erase(compares_.begin() + static_cast<std::ptrdiff_t>(i));
+      return;
+    }
+  }
+
+  static bool Fits(const Operand& o, std::uint32_t value) {
+    const unsigned payload = o.width / 6 * 5;
+    return o.width != 0 && (payload >= 32 || value >> payload == 0);
   }
 
   /// createHandle(57, class, range, index, nonUniform).
@@ -346,8 +407,7 @@ class Marks {
       const Value& v = values_[no];
       if (v.kind != Kind::kConst || !v.isBool || !v.known || v.number != 0) continue;
       const std::uint32_t back = static_cast<std::uint32_t>(values_.size() - no);
-      const unsigned payload = mark.width / 6 * 5;
-      if (mark.width != 0 && (payload >= 32 || back >> payload == 0)) edits_.push_back({mark.bit, mark.width, back});
+      if (Fits(mark, back)) edits_.push_back({mark.bit, mark.width, back});
       return;
     }
   }
@@ -376,7 +436,12 @@ class Marks {
   std::vector<std::uint32_t> bodies_;
   std::size_t nextBody_ = 0;
   bool constIsBool_ = false;
-  std::vector<Edit> edits_;
+  std::vector<Edit> edits_, limits_;
+  struct LightTest {
+    std::uint32_t number;   // the value compared
+    Edit limit, test;
+  };
+  std::vector<LightTest> compares_;
 };
 
 }  // namespace shader_detail
@@ -435,11 +500,13 @@ inline Digest ContainerDigest(const std::uint8_t* data, std::size_t size) {
   return out;
 }
 
-/// `shader` (a DXBC container) with the needless marks taken off, `marks` of them; empty when there is nothing to take
-/// off or anything in it is not as expected.
-inline std::vector<std::uint8_t> WithoutNeedlessNonUniform(const void* shader, std::size_t size, int* marks = nullptr) {
+/// `shader` (a DXBC container) with the needless marks taken off, `marks` of them, and `limits` light numbers limited;
+/// empty when there is nothing to change or anything in it is not as expected.
+inline std::vector<std::uint8_t> WithoutNeedlessNonUniform(const void* shader, std::size_t size, int* marks = nullptr,
+                                                           int* limits = nullptr) {
   using namespace shader_detail;
   if (marks != nullptr) *marks = 0;
+  if (limits != nullptr) *limits = 0;
   const auto* p = static_cast<const std::uint8_t*>(shader);
   if (p == nullptr || size < 36 || size > (64u << 20) || std::memcmp(p, "DXBC", 4) != 0 || U32(p + 24) != size) return {};
   const std::uint32_t parts = U32(p + 28);
@@ -455,8 +522,13 @@ inline std::vector<std::uint8_t> WithoutNeedlessNonUniform(const void* shader, s
   }
   if (length < 8) return {};
   std::vector<Edit> edits;
+  int taken = 0, limited = 0;
   try {
-    edits = Marks(p + from, length).edits();
+    const Marks found(p + from, length);
+    edits = found.edits();
+    taken = static_cast<int>(edits.size());
+    limited = static_cast<int>(found.limits().size() / 2);
+    edits.insert(edits.end(), found.limits().begin(), found.limits().end());
   } catch (const Unknown&) {
     return {};
   }
@@ -475,7 +547,8 @@ inline std::vector<std::uint8_t> WithoutNeedlessNonUniform(const void* shader, s
   }
   const Digest d = ContainerDigest(out.data() + 20, size - 20);
   std::memcpy(out.data() + 4, d.data(), d.size());
-  if (marks != nullptr) *marks = static_cast<int>(edits.size());
+  if (marks != nullptr) *marks = taken;
+  if (limits != nullptr) *limits = limited;
   return out;
 }
 
