@@ -4,6 +4,7 @@
 // While the worker downloads or unpacks (cdn_store.h), matchmaking is held: the terminal's PUBLIC MATCH header shows
 // the progress (TerminalHeader), presses on the terminal are dropped
 // (IsButtonPress). A pass that ends (everything done, refused, or waiting for a retry) lets matchmaking go again, so a broken CDN never locks a player out.
+// A disk too full for a download holds nothing either: the header says how much to free (cdn_room.h) and every button works.
 #pragma once
 
 #include <atomic>
@@ -22,6 +23,7 @@ struct Progress {
   int file = 0;             // 1-based: the file being worked on
   int files = 0;            // files in this pass
   std::uint64_t rate = 0;   // bytes per second measured so far in this pass (logged); 0: not yet
+  std::uint64_t shortBytes = 0;  // a file does not fit on the disk: so much has to be freed for it
   int party = -1;           // we lead a party and a member downloads: how far the slowest is (party/party_download.h)
 };
 
@@ -44,13 +46,15 @@ inline int Percent(const Progress& p) {
   return finished * 100 / p.files;
 }
 
-/// The terminal's header while a pass runs (in place of "PUBLIC MATCH"); empty when idle. Upper case like the stock
+/// The terminal's header while a pass runs or the disk is too full (in place of "PUBLIC MATCH"); empty: the stock one. Upper case like the stock
 /// headers, printable ASCII.
 inline std::string TerminalHeader(const Progress& p) {
   const std::string count = p.files > 1 ? " " + std::to_string(p.file) + "/" + std::to_string(p.files) : "";
   switch (p.phase) {
     case Phase::Idle:
-      return p.party < 0 ? std::string{} : "PARTY DOWNLOADING " + std::to_string(p.party) + "%";
+      if (p.party >= 0) return "PARTY DOWNLOADING " + std::to_string(p.party) + "%";
+      if (p.shortBytes > 0) return "STORAGE FULL: FREE " + std::to_string((p.shortBytes + (1ull << 30) - 1) >> 30) + " GB";
+      return {};
     case Phase::Downloading:
       return "DOWNLOADING " + std::to_string(Percent(p)) + "%" + count;
     case Phase::Installing:

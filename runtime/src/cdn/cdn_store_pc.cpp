@@ -2,7 +2,8 @@
 //
 // config.json (dev): "cdn": false turns it off; "cdn_channel" picks "stable" or "beta" whatever the loader says;
 // "cdn_manifest" and "cdn_url" point it at another manifest and file server (a local test); "cdn_kbps" sets another
-// speed cap in KB/s (a slow download to watch the lobby terminals, cdn_progress.h).
+// speed cap in KB/s (a slow download to watch the lobby terminals, cdn_progress.h); "cdn_free_mb" plays a disk with so
+// much free space.
 #include "cdn/cdn_store.h"
 
 #include <windows.h>
@@ -10,6 +11,7 @@
 #include <winhttp.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
@@ -24,6 +26,7 @@
 #include "cdn/cdn_manifest.h"
 #include "cdn/cdn_pack.h"
 #include "cdn/cdn_progress.h"
+#include "cdn/cdn_room.h"
 #include "cdn/zip_read.h"
 #include "evr/core.h"
 #include "login/login.h"
@@ -185,6 +188,7 @@ struct Settings {
   bool on = true;
   std::string channel, manifest = kManifestUrl, url = kCdnUrl, backup = kBackupCdnUrl;
   std::uint64_t bytesPerSecond = kBytesPerSecond;
+  std::uint64_t freeBytes = 0;  // instead of what Windows says; 0: ask it
 };
 
 Settings ReadSettings() {
@@ -197,6 +201,7 @@ Settings ReadSettings() {
   if (const std::string u = Text(j, "cdn_url"); !u.empty()) s.url = u.back() == '/' ? u : u + "/", s.backup.clear();
   if (j.contains("cdn_kbps") && j["cdn_kbps"].is_number_unsigned() && j["cdn_kbps"].get<std::uint64_t>() > 0)
     s.bytesPerSecond = j["cdn_kbps"].get<std::uint64_t>() << 10;
+  if (j.contains("cdn_free_mb") && j["cdn_free_mb"].is_number_unsigned()) s.freeBytes = j["cdn_free_mb"].get<std::uint64_t>() << 20;
   return s;
 }
 
@@ -274,6 +279,13 @@ void FileMoved(std::uint64_t onDisk, std::uint64_t size, std::uint64_t got) {
 void SetPhase(Phase phase) {
   std::lock_guard<std::mutex> lock(g_progressMutex);
   g_progress.phase = phase;
+}
+
+/// Nothing is worked on: matchmaking goes, and the terminals say so when the disk is `shortBytes` too full.
+void GoIdle(std::uint64_t shortBytes) {
+  std::lock_guard<std::mutex> lock(g_progressMutex);
+  g_progress.phase = Phase::Idle;
+  g_progress.shortBytes = shortBytes;
 }
 
 // ---- the start after a download ----
@@ -404,8 +416,25 @@ Remote AskAbout(const std::string& url) {
   return remote;
 }
 
+/// Free bytes for this player where the CDN's files go; all there is when Windows does not say.
+std::uint64_t Room(const Settings& settings) {
+  if (settings.freeBytes != 0) return settings.freeBytes;
+  ULARGE_INTEGER room{};
+  return GetDiskFreeSpaceExA(Dir().c_str(), &room, nullptr, nullptr) ? room.QuadPart : ~std::uint64_t{0};
+}
+
+std::uint64_t FileSize(const std::string& path) {
+  WIN32_FILE_ATTRIBUTE_DATA d;
+  return GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &d) ? std::uint64_t{d.nFileSizeHigh} << 32 | d.nFileSizeLow : 0;
+}
+
+void LogFull(const std::string& name, std::uint64_t room, std::uint64_t needed) {
+  Log(LogLevel::Warning, "[EVR.CDN] %s: not enough free disk space (%llu MB free, %llu MB needed): downloaded once there is",
+      name.c_str(), static_cast<unsigned long long>(room >> 20), static_cast<unsigned long long>(needed >> 20));
+}
+
 /// GET url into `part`, going on where an earlier try stopped.
-Got Download(const std::string& url, const std::string& part, std::uint64_t bytesPerSecond) {
+Got Download(const Settings& settings, const std::string& url, const std::string& part) {
   std::wstring wide(url.begin(), url.end());  // SafePath: ASCII
   URL_COMPONENTS uc{};
   uc.dwStructSize = sizeof uc;
@@ -437,8 +466,7 @@ Got Download(const std::string& url, const std::string& part, std::uint64_t byte
     const bool sized = WinHttpQueryHeaders(r, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX, length, &len,
                                            WINHTTP_NO_HEADER_INDEX) != 0;
     const std::uint64_t coming = sized ? _wcstoui64(length, nullptr, 10) : 0;
-    ULARGE_INTEGER room{};
-    const bool known = GetDiskFreeSpaceExA(Dir().c_str(), &room, nullptr, nullptr) != 0;
+    const std::uint64_t room = Room(settings);
     if (status == 200 && have > 0) {  // no resume there: from the start
       have = 0;
       std::fclose(f);
@@ -449,10 +477,9 @@ Got Download(const std::string& url, const std::string& part, std::uint64_t byte
     } else if (status != 200 && status != 206) {
       Log(LogLevel::Warning, "[EVR.CDN] %s: HTTP %lu", url.c_str(), status);
       result = status >= 500 || status == 429 ? Got::Later : Got::Never;
-    } else if (known && room.QuadPart < coming * 2 + kSpare) {  // twice: a map is unpacked by the map loader
-      Log(LogLevel::Warning, "[EVR.CDN] %s: not enough free disk space (%llu MB free, %llu MB needed)", url.c_str(),
-          static_cast<unsigned long long>(room.QuadPart >> 20), static_cast<unsigned long long>((coming * 2 + kSpare) >> 20));
-      result = Got::Never;
+    } else if (const std::uint64_t needed = RoomNeeded(have + coming, have, kSpare); room < needed) {
+      LogFull(url, room, needed);
+      result = Got::Full;
     } else if (f != nullptr) {
       FileMoved(have, sized ? have + coming : 0, 0);
       std::vector<char> buf(256 << 10);
@@ -465,10 +492,13 @@ Got Download(const std::string& url, const std::string& part, std::uint64_t byte
           result = !sized || got == coming ? Got::Yes : Got::Later;
           break;
         }
-        if (std::fwrite(buf.data(), 1, n, f) != n) break;
+        if (std::fwrite(buf.data(), 1, n, f) != n) {
+          if (errno == ENOSPC) result = Got::Full;
+          break;
+        }
         got += n;
         FileMoved(have + got, sized ? have + coming : 0, n);
-        const ULONGLONG due = got * 1000 / bytesPerSecond, spent = GetTickCount64() - start;
+        const ULONGLONG due = got * 1000 / settings.bytesPerSecond, spent = GetTickCount64() - start;
         if (due > spent) Sleep(static_cast<DWORD>(due - spent));
       }
     }
@@ -476,21 +506,27 @@ Got Download(const std::string& url, const std::string& part, std::uint64_t byte
   if (r != nullptr) WinHttpCloseHandle(r);
   if (c != nullptr) WinHttpCloseHandle(c);
   if (s != nullptr) WinHttpCloseHandle(s);
-  if (f != nullptr && std::fclose(f) != 0) result = Got::Later;
+  if (f != nullptr && std::fclose(f) != 0 && result != Got::Full) result = errno == ENOSPC ? Got::Full : Got::Later;
   return result;
 }
 
-bool Extract(ZipFile* zip, const ZipMember& m, std::string to) {
+/// *full: the disk ran out.
+bool Extract(ZipFile* zip, const ZipMember& m, std::string to, bool* full) {
   std::replace(to.begin(), to.end(), '/', '\\');
   MakeDirs(to.substr(0, to.find_last_of('\\')));
   FILE* f = std::fopen(to.c_str(), "wb");
   if (f == nullptr) return false;
-  const bool ok = zip->Read(m, [&](const void* p, std::size_t n) { return std::fwrite(p, 1, n, f) == n; });
-  return std::fclose(f) == 0 && ok;
+  const auto done = [&](bool ok) {
+    if (!ok && errno == ENOSPC) *full = true;
+    return ok;
+  };
+  errno = 0;
+  const bool ok = zip->Read(m, [&](const void* p, std::size_t n) { return done(std::fwrite(p, 1, n, f) == n); });
+  return done(std::fclose(f) == 0) && ok;
 }
 
 /// Unpacks a map to where the map loader looks for its members, before it is installed (InstallMap).
-bool UnpackMap(const std::string& file, const std::string& sha) {
+bool UnpackMap(const std::string& file, const std::string& sha, bool* full) {
   ZipFile zip(file);
   const std::string name = MapName(&zip);
   if (name.empty()) return false;
@@ -500,14 +536,14 @@ bool UnpackMap(const std::string& file, const std::string& sha) {
   bool ok = true;
   for (const ZipMember& m : zip.members()) {
     if (m.name.rfind("overlay/", 0) != 0) continue;
-    ok = ok && SafePath(m.name) && Extract(&zip, m, tmp + "\\" + m.name);
+    ok = ok && SafePath(m.name) && Extract(&zip, m, tmp + "\\" + m.name, full);
   }
   ok = ok && MoveFileExA(tmp.c_str(), to.c_str(), 0) != 0;
   if (!ok) RemoveTree(tmp);
   return ok;
 }
 
-bool UnpackPack(const std::string& file, const std::string& sha) {
+bool UnpackPack(const std::string& file, const std::string& sha, bool* full) {
   const std::string tmp = PackPath(sha) + ".tmp";
   RemoveTree(tmp);
   ZipFile zip(file);
@@ -517,7 +553,7 @@ bool UnpackPack(const std::string& file, const std::string& sha) {
       Log(LogLevel::Warning, "[EVR.CDN] pack refused: member %.80s", m.name.c_str());
       return false;
     }
-    if (!Extract(&zip, m, tmp + "\\" + m.name)) return false;
+    if (!Extract(&zip, m, tmp + "\\" + m.name, full)) return false;
   }
   return MoveFileExA(tmp.c_str(), PackPath(sha).c_str(), 0) != 0;
 }
@@ -551,12 +587,9 @@ Got Fetch(State* s, const Settings& settings, Servers* servers, const WantedFile
   ops.download = [&](const std::string& url) {
     SetPhase(Phase::Downloading);
     Log(LogLevel::Info, "[EVR.CDN] %s: downloading", w.path.c_str());
-    return Download(url, part, settings.bytesPerSecond);
+    return Download(settings, url, part);
   };
-  ops.partSize = [&]() -> std::uint64_t {
-    WIN32_FILE_ATTRIBUTE_DATA d;
-    return GetFileAttributesExA(part.c_str(), GetFileExInfoStandard, &d) ? std::uint64_t{d.nFileSizeHigh} << 32 | d.nFileSizeLow : 0;
-  };
+  ops.partSize = [&] { return FileSize(part); };
   ops.dropPart = [&] { DeleteFileA(part.c_str()); };
   ops.hashPart = [&] {
     SetPhase(Phase::Installing);  // the hash and the unpacking: the bar stays full meanwhile
@@ -566,17 +599,26 @@ Got Fetch(State* s, const Settings& settings, Servers* servers, const WantedFile
   ops.warn = [&](const std::string& what) { Log(LogLevel::Warning, "[EVR.CDN] %s: %s", w.path.c_str(), what.c_str()); };
   if (!whole)
     if (const Got g = FetchChecked(servers, &s->memory, w.path, w.sha256, ops); g != Got::Yes) return g;
+  bool full = false;
+  const auto keep = [&] {  // whole and right, but no room to unpack: the next try does not download it again
+    Log(LogLevel::Warning, "[EVR.CDN] %s not unpacked: the disk is full; tried again once there is room", w.path.c_str());
+    s->memory.parts[w.sha256] = {"", "", FileSize(part)};
+    SaveState(*s);
+    return Got::Full;
+  };
   if (w.kind == FileKind::Pack) {
-    const bool ok = UnpackPack(part, w.sha256);
+    const bool ok = UnpackPack(part, w.sha256, &full);
     RemoveTree(PackPath(w.sha256) + ".tmp");
+    if (full) return keep();
     DeleteFileA(part.c_str());
     if (!ok) {
-      Log(LogLevel::Warning, "[EVR.CDN] %s refused: not a pack, or the disk is full", w.path.c_str());
+      Log(LogLevel::Warning, "[EVR.CDN] %s refused: not a pack", w.path.c_str());
       return Got::Never;
     }
   } else {
-    if (!UnpackMap(part, w.sha256)) {
-      Log(LogLevel::Warning, "[EVR.CDN] %s refused: not a map, or the disk is full", w.path.c_str());
+    if (!UnpackMap(part, w.sha256, &full)) {
+      if (full) return keep();
+      Log(LogLevel::Warning, "[EVR.CDN] %s refused: not a map", w.path.c_str());
       DeleteFileA(part.c_str());
       return Got::Never;
     }
@@ -649,6 +691,7 @@ int Work(const Settings& settings, bool server) {
   SaveState(s);
   Log(LogLevel::Info, "[EVR.CDN] %s: %zu files, %zu to download", folder.c_str(), files.size(), missing.size());
   std::set<std::string> told;
+  Shortage shortage;  // cdn_room.h
   int downloaded = 0, passes = 0;
   for (unsigned waits = 0; !missing.empty(); Sleep(missing.empty() ? 0 : server ? kServerRetryMs : kRetryMs << waits)) {
     Servers servers{settings.url, settings.backup};  // each pass asks the main one first
@@ -660,9 +703,24 @@ int Work(const Settings& settings, bool server) {
         Log(LogLevel::Warning, "[EVR.CDN] %s: the server has another file than the manifest lists: not downloaded, asked again later; "
             "what is here stays in use", w.path.c_str());
     };
+    const std::uint64_t room = Room(settings);
+    const auto full = [&](const WantedFile& w) {
+      if (!server) later.push_back(w);  // a server starts without it
+    };
+    const auto here = [&](const WantedFile& w, const Source& from) {  // what a download does not have to get again
+      const std::string file = StorePath(w.sha256);
+      if (const std::uint64_t whole = FileSize(file); whole != 0) return whole;
+      return MayGoOn(s.memory, w.sha256, from.url, from.remote) ? FileSize(file + ".part") : 0;
+    };
     for (const WantedFile& w : missing) {
+      if (shortage.Still(w.sha256, room)) {
+        full(w);
+        continue;
+      }
       const Source from = Pick(&servers, s.memory, w.path, w.sha256, AskAbout);
+      const std::uint64_t needed = from.remote.size == 0 ? 0 : RoomNeeded(from.remote.size, here(w, from), kSpare);
       if (from.wrong) old(w);
+      else if (!shortage.Fits(w.sha256, needed, room)) LogFull(w.path, room, needed), full(w);
       else ready.push_back(w), sizes.push_back(from.remote.size);
     }
     if (servers.onBackup) Log(LogLevel::Warning, "[EVR.CDN] the main server does not answer: this pass uses the backup");
@@ -672,20 +730,28 @@ int Work(const Settings& settings, bool server) {
       int got = 0, refused = 0;
       for (std::size_t i = 0; i < ready.size(); ++i) {
         StartFile(i);
-        const Got g = Fetch(&s, settings, &servers, ready[i]);
+        const WantedFile& w = ready[i];
+        const Got g = Fetch(&s, settings, &servers, w);
         if (g == Got::Later) later.push_back(ready[i]);
         if (g == Got::Old) old(ready[i]);
         if (g == Got::Yes) ++got, ++downloaded;
         if (g == Got::Never) ++refused;
+        if (g == Got::Full) {
+          const std::uint64_t size = sizes[i];
+          shortage.RanFull(w.sha256, RoomNeeded(size, FileSize(StorePath(w.sha256) + ".part"), kSpare), Room(settings), size);
+          full(w), ++refused;
+        }
       }
       const Progress end = CurrentProgress();
-      SetPhase(Phase::Idle);  // matchmaking goes again, also when something failed
+      GoIdle(shortage.Bytes(Room(settings)));  // matchmaking goes again, also when something failed
       Log(later.empty() && refused == 0 ? LogLevel::Info : LogLevel::Warning,
           "[EVR.CDN] pass done in %llu s: %d of %zu files downloaded and checked, %d refused, %zu to try again (%llu of %llu bytes)",
           static_cast<unsigned long long>((GetTickCount64() - start) / 1000), got, ready.size(), refused, later.size(),
           static_cast<unsigned long long>(end.done), static_cast<unsigned long long>(end.total));
     }
-    waits = ready.empty() ? (std::min)(waits + 1, 4u) : 0;  // only files the servers do not have yet: up to 16 minutes
+    const std::uint64_t tooFull = shortage.Bytes(Room(settings));
+    GoIdle(tooFull);
+    waits = ready.empty() && tooFull == 0 ? (std::min)(waits + 1, 4u) : 0;  // only files the servers do not have yet: up to 16 minutes
     missing = std::move(later);
     if (server && !missing.empty() && (ready.empty() || ++passes >= kServerTries)) {
       Log(LogLevel::Warning, "[EVR.CDN] %zu files could not be had now: the server starts without them", missing.size());

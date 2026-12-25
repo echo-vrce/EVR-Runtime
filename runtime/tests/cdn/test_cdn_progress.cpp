@@ -36,6 +36,21 @@ TEST(CdnProgress, APartyMembersDownloadHoldsToo) {
   EXPECT_EQ(TerminalHeader(own), "DOWNLOADING 37% 2/4");  // ours first
 }
 
+TEST(CdnProgress, AFullDiskIsSaidAndHoldsNothing) {
+  Progress p;
+  p.shortBytes = 1166ull << 20;
+  EXPECT_FALSE(HoldsMatchmaking(p));
+  EXPECT_EQ(TerminalHeader(p), "STORAGE FULL: FREE 2 GB");
+  EXPECT_TRUE(LabelChanged(Progress{}, p));
+  EXPECT_TRUE(LabelChanged(p, Progress{}));
+  p.shortBytes = 1;
+  EXPECT_EQ(TerminalHeader(p), "STORAGE FULL: FREE 1 GB");
+  p.shortBytes = 12ull << 30;
+  EXPECT_LE(TerminalHeader(p).size(), 24u);
+  p.party = 43;  // that one does hold, so it is the one to say
+  EXPECT_EQ(TerminalHeader(p), "PARTY DOWNLOADING 43%");
+}
+
 TEST(CdnProgress, PercentByBytesThenByFiles) {
   EXPECT_EQ(Percent(Downloading(250, 1000, 1, 1)), 25);
   EXPECT_EQ(Percent(Downloading(1200, 1000, 1, 1)), 100);  // a server that sent more than it said

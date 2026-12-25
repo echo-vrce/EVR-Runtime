@@ -134,11 +134,12 @@ Source Pick(Servers* servers, const FetchMemory& m, const std::string& path, con
 }
 
 /// Yes: whole and right. Later: broken off. Old: no server has the file the manifest lists yet. Never: not in this run.
-enum class Got { Yes, Later, Old, Never };
+/// Full: the disk has no room for it.
+enum class Got { Yes, Later, Old, Never, Full };
 
 struct FetchOps {
   std::function<Remote(const std::string& url)> ask;
-  std::function<Got(const std::string& url)> download;  // goes on at the end of the part file: Yes, Later or Never
+  std::function<Got(const std::string& url)> download;  // goes on at the end of the part file: Yes, Later, Never or Full
   std::function<std::uint64_t()> partSize;              // 0: there is none
   std::function<void()> dropPart;
   std::function<std::string()> hashPart;

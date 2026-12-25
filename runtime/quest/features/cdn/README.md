@@ -9,7 +9,7 @@ The Quest twin of `runtime/src/cdn/`, with the PC's own code for the manifest, t
 | `cdn_content_quest` | merges the content packs into one manifest over the installed one; scripts and side files |
 | `cdn_redirect` | swaps the import slots for `open`, `fopen`, `stat`, `access`, so the game opens the merged files. No instruction is patched |
 | `cdn_packs_quest` | poster and cosmetic textures, new items, item fixes, through `features/resources`; Delta-13, Jack and their boosters (`src/cosmetics/cosmetics_items.h`) when a cosmetics pack in use has their models |
-| `cdn_terminal_quest` | download progress on the lobby's terminals |
+| `cdn_terminal_quest` | download progress on the lobby's terminals, or how much storage to free; a full storage never holds matchmaking |
 | `cdn_install` | the order, the switch, the way out |
 
 ## What happens
@@ -17,7 +17,7 @@ The Quest twin of `runtime/src/cdn/`, with the PC's own code for the manifest, t
 2. Two starts in a row that do not reach the game: the next one runs without packs.
 3. A content pack with scripts waits until the loader has listed it (`cdn.json` "in_use"), so its data and scripts always go together.
 4. The Christmas pack is in the merged manifest but asleep: `features/maps` wakes it only for a server that hosts that lobby.
-5. `config.json` in the EVR folder: `"cdn": false`, `"cdn_channel"`, `"cdn_manifest"`, `"cdn_url"`, `"cdn_kbps"`. When `cdn.readyatdusk.com` does not answer, the rest of that pass comes from `cdn2.readyatdusk.com` (not with a `"cdn_url"`); the manifest itself is on GitHub and has no second address.
+5. `config.json` in the EVR folder: `"cdn": false`, `"cdn_channel"`, `"cdn_manifest"`, `"cdn_url"`, `"cdn_kbps"`, `"cdn_free_mb"` (plays a full storage). When `cdn.readyatdusk.com` does not answer, the rest of that pass comes from `cdn2.readyatdusk.com` (not with a `"cdn_url"`); the manifest itself is on GitHub and has no second address.
 6. "Remove Lobby Combat" in the game's menu (`features/settingspage`) leaves out the lobby's Combat section, for frames, and nothing else:
    the terminals still queue for Combat, and its matches work. The pack stays in use (`Part::kNoLobby`, "part" in `cdn.json`) but for the
    lobby's own resources (its walls and collision with the openings) and for the lobby's script `f808c072bb49da47`: Combat's copy of it

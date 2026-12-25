@@ -11,7 +11,7 @@
 //
 // config.json in the EVR folder (dev, the PC's keys): "cdn": false turns it off; "cdn_channel" picks "stable" or "beta"
 // whatever the loader says; "cdn_manifest" and "cdn_url" point it at another manifest and file server (then without the backup server); "cdn_kbps" sets
-// another speed cap in KB/s. Nothing read from that file is ever logged.
+// another speed cap in KB/s; "cdn_free_mb" plays a storage with so much free space. Nothing read from that file is ever logged.
 #pragma once
 
 #include <cstdint>

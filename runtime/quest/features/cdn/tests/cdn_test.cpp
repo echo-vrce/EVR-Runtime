@@ -345,9 +345,14 @@ void Disk(const char* small) {
     s.freeBytes = [](std::uint64_t* n) { return *n = 1000000, true; };
     StartOf(s);
     Work(s, 1);
-    std::uint64_t size = 1;
-    EXPECT(OnDisk(s) == 0 && Parts(s) == 1);  // nothing written; tried again at the next start
-    EXPECT(IsFile(s.dir + "/" + LoadState(s.dir).wanted.begin()->second + ".part", &size) && size == 0);
+    EXPECT(OnDisk(s) == 0 && Parts(s) == 0);  // not even begun
+    EXPECT(CurrentProgress().shortBytes > 1000000 && !evr_cdn::HoldsMatchmaking(CurrentProgress()));
+    // Room is made while the game runs: downloaded then, without a restart.
+    static int asked;
+    asked = 0;
+    s.freeBytes = [](std::uint64_t* n) { return *n = ++asked < 6 ? 1000000 : 1ull << 40, true; };
+    Work(s, 20);
+    EXPECT(OnDisk(s) == 1 && CurrentProgress().shortBytes == 0);
     if (small == nullptr) return;
     // A disk that really is full, though the free space looked fine: 2.5 MB for a 1.5 MB zip that unpacks to 1.5 MB.
     Settings f = Headset("small", "big");
@@ -356,6 +361,7 @@ void Disk(const char* small) {
     StartOf(f);
     Work(f, 1);
     EXPECT(OnDisk(f) == 0 && Parts(f) == 1);  // the download is kept
+    EXPECT(CurrentProgress().shortBytes > 0 && !evr_cdn::HoldsMatchmaking(CurrentProgress()));
     EXPECT(!IsDir(f.dir + "/packs/" + LoadState(f.dir).wanted.begin()->second + ".tmp"));
 }
 
@@ -845,6 +851,22 @@ void Terminal(const std::string& libs) {
     EXPECT(flags[2] == 1 && AllowEvent(addr(space), event(press)));
     find(1, 2);
     EXPECT(*finds == 2);
+    // The storage is too full for a download: said, and nothing is held.
+    evr_cdn::Progress full;
+    full.shortBytes = 1166ull << 20;
+    SetProgressForTests(full);
+    frame();
+    EXPECT(std::strcmp(text, "STORAGE FULL: FREE 2 GB") == 0 && *sends == 2);
+    set(addr(system), 0x70001, item, "PUBLIC MATCH");
+    EXPECT(std::strcmp(text, "STORAGE FULL: FREE 2 GB") == 0);
+    set(addr(system), 0x70001, 7, "Matchmaking Lockout");
+    EXPECT(std::strcmp(text, "Matchmaking Lockout") == 0);
+    status(0, flags);
+    find(1, 2);
+    EXPECT(flags[2] == 1 && AllowEvent(addr(space), event(press)) && *finds == 3);
+    SetProgressForTests({});
+    frame();
+    EXPECT(std::strcmp(text, "PUBLIC MATCH") == 0 && *sends == 2);
     // Someone leaves the party: the line about them goes, once, and the scripts are asked to write what still holds.
     static std::vector<std::pair<std::uint64_t, std::string>> written;
     evr::quest::uitext::Targets t;
@@ -874,7 +896,7 @@ void Terminal(const std::string& libs) {
     frame();
     EXPECT(written.size() == 1);
     find(1, 2);
-    EXPECT(*finds == 3);  // no terminal here: a search is not held
+    EXPECT(*finds == 4);  // no terminal here: a search is not held
     SetProgressForTests({});
     frame();
 }

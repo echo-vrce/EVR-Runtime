@@ -48,6 +48,7 @@ add_executable(evr_tests
   tests/cdn/test_cdn_manifest.cpp
   tests/cdn/test_cdn_fetch.cpp
   tests/cdn/test_cdn_progress.cpp
+  tests/cdn/test_cdn_room.cpp
   tests/cdn/test_cdn_content.cpp
   tests/cdn/test_quest_manifest.cpp
   tests/updates/test_news_texture.cpp

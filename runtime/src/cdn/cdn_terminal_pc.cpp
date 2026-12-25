@@ -8,6 +8,7 @@
 //     kModeButtonKey), so no button on the terminal does anything and no queue can start;
 //   - the header and any lock reason text show the progress (evr::PostUiText finds the actor again for every write,
 //     and the text filter covers the scripts' own sets).
+// A disk too full for a download only changes the header: nothing is held (g_holding).
 // When the pass ends the real status shows again, the terminal is sent delegate_onmatchmakingcanceled and a redraw,
 // presses pass again and the header is written back.
 #include "cdn/cdn_store.h"
@@ -49,11 +50,12 @@ std::mutex g_mutex;
 std::string g_header;        // what the header shows now; empty: stock; g_mutex
 std::set<Target> g_headers;  // header actors seen, with their spaces; g_mutex
 std::atomic<bool> g_showing{false};  // g_header is not empty: most calls end here, with no lock
+std::atomic<bool> g_holding{false};  // matchmaking waits (HoldsMatchmaking)
 std::atomic<int> g_dropped{0};       // presses dropped this pass (the first few are logged)
 
 /// While a pass runs: drop every button press sent into a terminal's space.
 bool PressGate(std::uint64_t space, std::uint64_t event) {
-  if (!g_showing.load()) return true;
+  if (!g_holding.load()) return true;
   const std::uint64_t symbol = *reinterpret_cast<const std::uint64_t*>(event);
   const std::uint64_t key = *reinterpret_cast<const std::uint64_t*>(event + evr::event_layout::kComponentOffset);
   if (!IsButtonPress(symbol) && key != kModeButtonKey) return true;
@@ -113,6 +115,7 @@ void OnFrame() {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_header = header;
     g_showing.store(!header.empty());
+    g_holding.store(HoldsMatchmaking(p));
     headers = g_headers;
   }
   for (const Target& t : headers) evr::PostUiText(t.second, kTerminalHeaderItem, header.empty() ? kStockHeader : header);
@@ -142,10 +145,11 @@ void OnTerminalText(std::uint64_t space, std::uint64_t actor, std::uint64_t item
   if (added) Log(LogLevel::Info, "[EVR.CDN] terminal found: actor %016llx", (unsigned long long)actor);
 }
 
-/// While a pass runs, the game's own sets of the header and of a lock reason show the progress.
+/// The game's own sets of the header show ours; while a pass runs those of a lock reason do too.
 const char* TerminalFilter(std::uint64_t item, const char* text) {
   if (!g_showing.load() || text == nullptr) return nullptr;
-  if (!(item == kTerminalHeaderItem && std::strcmp(text, kStockHeader) == 0) && !IsLockReason(text)) return nullptr;
+  if (!(item == kTerminalHeaderItem && std::strcmp(text, kStockHeader) == 0) && !(g_holding.load() && IsLockReason(text)))
+    return nullptr;
   std::lock_guard<std::mutex> lock(g_mutex);
   return g_header.empty() ? nullptr : evr::KeepText(g_header);
 }
@@ -161,7 +165,7 @@ constexpr std::uint8_t kStatusPrologue[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 
 
 void StatusDetour(void* node, std::uint8_t* out, void* ctx, void* binder) {
   g_status(node, out, ctx, binder);
-  if (out == nullptr || !g_showing.load()) return;
+  if (out == nullptr || !g_holding.load()) return;
   const StatusFlags grey = DecodeStatus(kGreyStatus);
   std::memcpy(out, grey.b, 8);
 }
