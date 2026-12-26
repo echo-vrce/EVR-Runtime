@@ -5,11 +5,18 @@
 //! check out is passed over: last good, then the baseline. Nothing in here trusts a name or a path from the folder.
 
 use crate::{State, Updater};
+use base64::{engine::general_purpose::STANDARD as B64, Engine};
+use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use evr_manifest::{self as m, FileEntry, PinnedKey, Platform, Policy, Version};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// Option 4A one-launch upgrade grace: allow pre-existing unsigned local packs on Launch #1 only while
+/// `cdn.json`'s `manifest_serial == 0` (before the runtime completes its first signed sync and writes `pack.sig`).
+/// Flip to `false` in Phase 4 once clients have migrated.
+pub const ALLOW_LEGACY_UNSIGNED_PACKS: bool = true;
 
 /// A library pack or JSON file larger than this is rubbish.
 const MAX_JSON: u64 = 16 << 20;
@@ -109,6 +116,69 @@ struct PackJson {
     files: HashMap<String, PackFile>,
 }
 
+#[derive(serde::Deserialize)]
+struct PackSigEnvelope {
+    package: String,
+    sigs: Vec<m::Sig>,
+}
+
+#[derive(serde::Deserialize)]
+struct PackSigPayload {
+    schema: u32,
+    domain: String,
+    path: String,
+    sha256: String,
+    #[serde(default)]
+    content_hashes: HashMap<String, String>,
+}
+
+/// Verifies `packs/<sha>/pack.sig` against pinned CDN Ed25519 keys and confirms that the signed
+/// `content_hashes["pack.json"]` matches the actual `pack.json` on disk.
+pub fn verify_pack_sig(
+    sig_bytes: &[u8],
+    pack_sha: &str,
+    pack_json_sha: &str,
+    cdn_keys: &[PinnedKey],
+) -> Result<(), String> {
+    if cdn_keys.is_empty() {
+        return Err("no pinned CDN keys".into());
+    }
+    let env: PackSigEnvelope =
+        serde_json::from_slice(sig_bytes).map_err(|e| format!("pack.sig malformed: {e}"))?;
+    let mut valid = false;
+    for s in &env.sigs {
+        let Some(pk) = cdn_keys.iter().find(|k| k.label == s.key) else { continue };
+        let Ok(vk) = VerifyingKey::from_bytes(&pk.key) else { continue };
+        let Ok(raw) = B64.decode(s.sig.trim()) else { continue };
+        let Ok(sig) = Signature::from_slice(&raw) else { continue };
+        if vk.verify(env.package.as_bytes(), &sig).is_ok() {
+            valid = true;
+            break;
+        }
+    }
+    if !valid {
+        return Err("pack.sig has no valid signature from a pinned CDN key".into());
+    }
+    let payload: PackSigPayload =
+        serde_json::from_str(&env.package).map_err(|e| format!("pack.sig payload malformed: {e}"))?;
+    if payload.schema != 1 || payload.domain != "evr-cdn-package" {
+        return Err("pack.sig schema or domain mismatch".into());
+    }
+    if m::check_path(&payload.path).is_err() || !payload.path.starts_with("quest/") {
+        return Err("pack.sig path is not a quest CDN package".into());
+    }
+    if !payload.sha256.eq_ignore_ascii_case(pack_sha) {
+        return Err("pack.sig sha256 does not match pack folder".into());
+    }
+    let Some(signed_pj) = payload.content_hashes.get("pack.json") else {
+        return Err("pack.sig does not commit to pack.json".into());
+    };
+    if !signed_pj.eq_ignore_ascii_case(pack_json_sha) {
+        return Err("pack.json hash does not match signed pack.sig".into());
+    }
+    Ok(())
+}
+
 /// One unpacked CDN pack in use: `cdn/packs/<sha256>/`.
 pub struct Pack {
     pub sha256: String,
@@ -118,14 +188,32 @@ pub struct Pack {
 
 impl Pack {
     /// `only`: the libraries it may hand out, by name; nothing else of the pack then.
-    fn open(root: &Path, sha: &str, json_sha: Option<&str>, only: Option<&[&str]>) -> Result<Self, String> {
+    /// `cdn_keys`: when `Some`, enforces Ed25519 verification of `pack.sig` (with optional Launch #1 grace
+    /// when `allow_unsigned` is true and `pack.sig` is absent; an invalid `pack.sig` is always rejected).
+    fn open(
+        root: &Path,
+        sha: &str,
+        json_sha: Option<&str>,
+        only: Option<&[&str]>,
+        cdn_keys: Option<&[PinnedKey]>,
+        allow_unsigned: bool,
+    ) -> Result<Self, String> {
         if !is_sha256(sha) {
             return Err("bad pack name".into());
         }
         let dir = root.join("cdn").join("packs").join(sha);
         let raw = read_capped(&dir.join("pack.json"), MAX_JSON).ok_or("no readable pack.json")?;
-        if json_sha.is_some_and(|w| !w.eq_ignore_ascii_case(&sha256_hex(&raw))) {
+        let actual_json_sha = sha256_hex(&raw);
+        if json_sha.is_some_and(|w| !w.eq_ignore_ascii_case(&actual_json_sha)) {
             return Err("pack.json is not the one that was installed".into());
+        }
+        if let Some(keys) = cdn_keys {
+            let sig_path = dir.join("pack.sig");
+            match read_capped(&sig_path, MAX_JSON) {
+                Some(sig_bytes) => verify_pack_sig(&sig_bytes, sha, &actual_json_sha, keys)?,
+                None if allow_unsigned => {}
+                None => return Err("missing required pack.sig".into()),
+            }
         }
         let j: PackJson = serde_json::from_slice(&raw).map_err(|e| format!("pack.json: {e}"))?;
         if j.format != 1 {
@@ -155,13 +243,25 @@ impl Pack {
     }
 }
 
-/// The packs `cdn/cdn.json` says are in use, highest priority first. `notes` says why one was passed over.
+/// The packs `cdn/cdn.json` says are in use, highest priority first, verified against pinned CDN Ed25519 keys.
+/// `notes` says why one was passed over.
+pub fn packs_in_use_signed(root: &Path, cdn_keys: &[PinnedKey], notes: &mut Vec<String>) -> Vec<Pack> {
+    packs_in_use_impl(root, Some(cdn_keys), notes)
+}
+
+/// Legacy unsigned pack loader (kept for existing unit tests without CDN keys).
 pub fn packs_in_use(root: &Path, notes: &mut Vec<String>) -> Vec<Pack> {
+    packs_in_use_impl(root, None, notes)
+}
+
+fn packs_in_use_impl(root: &Path, cdn_keys: Option<&[PinnedKey]>, notes: &mut Vec<String>) -> Vec<Pack> {
     let Some(raw) = read_capped(&root.join("cdn").join("cdn.json"), MAX_JSON) else { return Vec::new() };
     let Ok(j) = serde_json::from_slice::<serde_json::Value>(&raw) else {
         notes.push("cdn.json unreadable: no packs".into());
         return Vec::new();
     };
+    let manifest_serial = j.get("manifest_serial").and_then(|v| v.as_u64()).unwrap_or(0);
+    let allow_unsigned = ALLOW_LEGACY_UNSIGNED_PACKS && manifest_serial == 0;
     let mut out: Vec<Pack> = Vec::new();
     for e in j.get("in_use").and_then(|v| v.as_array()).into_iter().flatten().take(64) {
         let (sha, want) = match e {
@@ -176,7 +276,7 @@ pub fn packs_in_use(root: &Path, notes: &mut Vec<String>) -> Vec<Pack> {
         }
         // Anything but a list there means none of its files.
         let only = e.get("only").map(|o| o.as_array().into_iter().flatten().filter_map(|n| n.as_str()).collect::<Vec<_>>());
-        match Pack::open(root, sha, want, only.as_deref()) {
+        match Pack::open(root, sha, want, only.as_deref(), cdn_keys, allow_unsigned) {
             Ok(p) => out.push(p),
             Err(e) => notes.push(format!("pack {:.12} not used: {e}", sha.escape_debug().to_string())),
         }

@@ -3,6 +3,10 @@
 
 #include <MinHook.h>
 
+extern "C" {
+#include "monocypher-ed25519.h"
+}
+
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
@@ -275,6 +279,10 @@ HttpReply Http(const char* method, const std::string& url, const std::string& be
   if (c) WinHttpCloseHandle(c);
   WinHttpCloseHandle(s);
   return reply;
+}
+
+bool Ed25519(const std::uint8_t* sig, const std::uint8_t* key, const std::string& msg) {
+  return crypto_ed25519_check(sig, key, reinterpret_cast<const std::uint8_t*>(msg.data()), msg.size()) == 0;
 }
 
 std::string GameDir() {

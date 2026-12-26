@@ -81,6 +81,10 @@ std::string g_url, g_dir;
 
 /// A headset of its own, playing against scenario `scenario` (its folder is kept between calls).
 Settings Headset(const std::string& name, const std::string& scenario) {
+    static const std::vector<evr_cdn::PinnedKey> kTestKeys = [] {
+        const evr::HttpReply r = evr::Http("GET", g_url + "/pubkey", "", "", 4096);
+        return r.ok && r.status == 200 ? evr_cdn::ParsePinned(r.body) : std::vector<evr_cdn::PinnedKey>{};
+    }();
     Settings s;
     s.dir = g_dir + "/" + name + "/EVR/cdn";
     s.privateDir = g_dir + "/" + name + "/data/cdn";
@@ -90,6 +94,7 @@ Settings Headset(const std::string& name, const std::string& scenario) {
     s.bytesPerSecond = 1ull << 30;
     s.spare = 0;
     s.retryMs = 20;
+    s.pinnedKeys = kTestKeys;
     ReleaseForTests();
     return s;
 }

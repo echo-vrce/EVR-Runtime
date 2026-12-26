@@ -171,6 +171,19 @@ fn keys() -> &'static [PinnedKey] {
     })
 }
 
+fn cdn_keys() -> &'static [PinnedKey] {
+    static K: OnceLock<Vec<PinnedKey>> = OnceLock::new();
+    K.get_or_init(|| {
+        pinned::CDN_PINNED
+            .iter()
+            .filter_map(|(l, k)| {
+                let b: [u8; 32] = B64.decode(k).ok()?.try_into().ok()?;
+                Some(PinnedKey { label: l, key: b })
+            })
+            .collect()
+    })
+}
+
 fn local_config() -> LocalConfig {
     std::fs::read(root().join("config.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
@@ -334,7 +347,7 @@ fn early() {
 #[cfg(target_os = "android")]
 fn go_on(baseline: Option<Version>, lib_dir: String, version: Option<Loose>) {
     let mut notes = Vec::new();
-    let packs = loose::packs_in_use(&root(), &mut notes);
+    let packs = loose::packs_in_use_signed(&root(), cdn_keys(), &mut notes);
     let search = Search { loose: version, packs };
     let gone = loose::prune_private(&private(), &search.library_hashes());
     log(&format!("packs in use {}; {gone} old private copies removed", search.packs.len()));

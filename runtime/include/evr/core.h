@@ -66,6 +66,10 @@ HttpReply Http(const char* method, const std::string& url, const std::string& be
 /// that failed (false, logged).
 bool RestartGame();
 
+// ---- crypto ----
+/// Ed25519 signature check (64-byte sig, 32-byte pubkey, exact message bytes) via Monocypher.
+bool Ed25519(const std::uint8_t* sig, const std::uint8_t* key, const std::string& msg);
+
 // ---- paths ----
 std::string GameDir();     // ...\bin\win10
 std::string PluginsDir();  // ...\bin\win10\plugins

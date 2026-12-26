@@ -524,3 +524,77 @@ fn a_pack_listed_with_only_gives_nothing_else() {
     assert_eq!(s.library_hashes().len(), 1);
     assert!(search(Some(serde_json::json!(7))).library("libvrapi.so").is_none());
 }
+
+fn sign_pack_json(sk: &SigningKey, label: &str, path: &str, pack_sha: &str, pack_json_sha: &str) -> Vec<u8> {
+    let payload = serde_json::json!({
+        "schema": 1,
+        "domain": "evr-cdn-package",
+        "path": path,
+        "sha256": pack_sha,
+        "size": 1234,
+        "content_hashes": { "pack.json": pack_json_sha },
+        "signed_at": 1700000000u64,
+    })
+    .to_string();
+    let sig = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, sk.sign(payload.as_bytes()).to_bytes());
+    serde_json::to_vec(&serde_json::json!({
+        "package": payload,
+        "sigs": [{ "key": label, "sig": sig }],
+    }))
+    .unwrap()
+}
+
+#[test]
+fn signed_cdn_packs_verify_and_enforce_after_migration() {
+    let d = tempfile::tempdir().unwrap();
+    let cdn_sk = SigningKey::from_bytes(&[33; 32]);
+    let wrong_sk = SigningKey::from_bytes(&[44; 32]);
+    let cdn_keys = [PinnedKey { label: "CDN1", key: cdn_sk.verifying_key().to_bytes() }];
+
+    let (sha, pj_sha) = pack(d.path(), 'a', &[("lib/arm64-v8a/liba.so", b"script")]);
+    let pack_dir = d.path().join("cdn/packs").join(&sha);
+
+    // 1. Option 4A Launch #1 grace: before first signed sync (`manifest_serial == 0`), an existing
+    //    unsigned pack without `pack.sig` is allowed once so the player doesn't lose packs on upgrade.
+    fs::write(
+        d.path().join("cdn/cdn.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "in_use": [{ "sha256": sha, "pack_json_sha256": pj_sha }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(loose::packs_in_use_signed(d.path(), &cdn_keys, &mut Vec::new()).len(), 1);
+
+    // 2. Once `manifest_serial >= 1`, an unsigned pack without `pack.sig` is strictly refused.
+    fs::write(
+        d.path().join("cdn/cdn.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "manifest_serial": 1,
+            "in_use": [{ "sha256": sha, "pack_json_sha256": pj_sha }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(loose::packs_in_use_signed(d.path(), &cdn_keys, &mut Vec::new()).is_empty());
+
+    // 3. A valid signed `pack.sig` allows loading the pack and its `.so`.
+    let good_sig = sign_pack_json(&cdn_sk, "CDN1", "quest/prod/content-combat.zip", &sha, &pj_sha);
+    fs::write(pack_dir.join("pack.sig"), &good_sig).unwrap();
+    let loaded = loose::packs_in_use_signed(d.path(), &cdn_keys, &mut Vec::new());
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(Search { loose: None, packs: loaded }.library("liba.so"), Some((b"script".to_vec(), From::Pack)));
+
+    // 4. Forged key, wrong platform path, or tampered `pack.json` are all refused — even at serial 0.
+    let bad_key_sig = sign_pack_json(&wrong_sk, "CDN1", "quest/prod/content-combat.zip", &sha, &pj_sha);
+    fs::write(pack_dir.join("pack.sig"), &bad_key_sig).unwrap();
+    assert!(loose::packs_in_use_signed(d.path(), &cdn_keys, &mut Vec::new()).is_empty());
+
+    let pc_path_sig = sign_pack_json(&cdn_sk, "CDN1", "pc/prod/content-combat.zip", &sha, &pj_sha);
+    fs::write(pack_dir.join("pack.sig"), &pc_path_sig).unwrap();
+    assert!(loose::packs_in_use_signed(d.path(), &cdn_keys, &mut Vec::new()).is_empty());
+
+    fs::write(pack_dir.join("pack.sig"), &good_sig).unwrap();
+    fs::write(pack_dir.join("pack.json"), b"{\"format\":1,\"id\":\"evil\",\"files\":{}}").unwrap();
+    assert!(loose::packs_in_use_signed(d.path(), &cdn_keys, &mut Vec::new()).is_empty());
+}

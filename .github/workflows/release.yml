@@ -45,6 +45,8 @@ jobs:
   # Local builds use TDM-GCC 10.3; CI uses MSYS2's current mingw-w64 GCC, and the tests run on that build.
   build-runtime:
     runs-on: windows-latest
+    env:
+      EVR_RELEASE_BUILD: "1"   # strips DEV keys from keys/cdn_packages_pinned.txt
     defaults:
       run:
         shell: msys2 {0}

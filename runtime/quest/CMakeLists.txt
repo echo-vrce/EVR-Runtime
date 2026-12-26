@@ -69,6 +69,9 @@ target_link_libraries(evr_quest_friends PUBLIC evr_quest_core evr_quest_platform
 target_sources(evr-runtime PRIVATE features/friends/panel_quest.cpp ../src/friends/menu_friends_pack.cpp
     ../src/friends/menu_friends_profile.cpp ../src/friends/menu_friends_avatars.cpp ../src/friends/menu_friends_recents.cpp)
 # The CDN (features/cdn). It unpacks zips (zlib, in the NDK) and rewrites manifests (zstd: its sources, no assembly).
+include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/gen_cdn_keys.cmake)
+evr_generate_cdn_pinned_keys("${CMAKE_CURRENT_SOURCE_DIR}/../../keys/cdn_packages_pinned.txt"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/cdn_pinned_keys.h")
 file(GLOB EVRQ_ZSTD_SRC ${evrq_zstd_SOURCE_DIR}/lib/common/*.c ${evrq_zstd_SOURCE_DIR}/lib/compress/*.c
     ${evrq_zstd_SOURCE_DIR}/lib/decompress/*.c)
 add_library(evr_quest_zstd STATIC ${EVRQ_ZSTD_SRC})
@@ -79,7 +82,7 @@ add_library(evr_quest_cdn_store STATIC features/cdn/cdn_net.cpp features/cdn/cdn
     features/cdn/cdn_sight.cpp features/cdn/cdn_sight_data.S)
 set_property(SOURCE features/cdn/cdn_sight_data.S PROPERTY INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}/features/cdn)
 target_include_directories(evr_quest_cdn_store PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../include
-    ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_link_libraries(evr_quest_cdn_store PUBLIC evr_quest_core evr_quest_platform evr_quest_zstd nlohmann_json::nlohmann_json z)
 target_sources(evr-runtime PRIVATE features/cdn/cdn_install.cpp features/cdn/cdn_observers.cpp features/cdn/cdn_packs_quest.cpp
     features/cdn/cdn_terminal_quest.cpp)

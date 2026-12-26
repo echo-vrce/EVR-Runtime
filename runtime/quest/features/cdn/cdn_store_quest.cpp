@@ -23,7 +23,9 @@
 #include <nlohmann/json.hpp>
 
 #include "cdn/cdn_room.h"
+#include "cdn/cdn_sig.h"
 #include "cdn/zip_read.h"
+#include "cdn_pinned_keys.h"
 #include "features/cdn/cdn_net.h"
 #include "platform/platform.h"
 
@@ -39,8 +41,16 @@ using evr_cdn::Got;
 using ull = unsigned long long;
 
 std::string PackPath(const std::string& dir, const std::string& sha) { return dir + "/packs/" + sha; }
+std::string PackSigPath(const std::string& dir, const std::string& sha) { return PackPath(dir, sha) + "/pack.sig"; }
+std::string PrivateSigPath(const Settings& s, const std::string& sha) { return s.privateDir + "/sigs/" + sha + ".sig"; }
 std::string PartPath(const std::string& dir, const std::string& sha) { return dir + "/" + sha + ".part"; }
 std::string StatePath(const std::string& dir) { return dir + "/cdn.json"; }
+
+const std::vector<evr_cdn::PinnedKey>& ActiveKeys(const Settings& s) {
+    if (!s.pinnedKeys.empty()) return s.pinnedKeys;
+    static const std::vector<evr_cdn::PinnedKey> kBuiltIn = evr_cdn::ParsePinned(evr_cdn::kCdnPackagesPinnedText);
+    return kBuiltIn;
+}
 
 std::uint64_t NowMs() {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -94,9 +104,78 @@ void SaveState(const std::string& dir, const State& s) {
         if (l.part == Part::kNoLobby) one["part"] = kNoLobbyPart;
         list.push_back(std::move(one));
     }
-    const nlohmann::json j{{"wanted", s.wanted}, {"packs", s.packs}, {"in_use", list},
+    const nlohmann::json j{{"manifest_serial", s.manifestSerial}, {"wanted", s.wanted}, {"packs", s.packs}, {"in_use", list},
                            {"seen", evr_cdn::SeenJson(s.memory)}, {"parts", evr_cdn::PartsJson(s.memory)}};
     if (!evr::WriteFileAtomic(StatePath(dir), j.dump(1))) Log(LogLevel::Warning, "[EVR.CDN] cdn.json not written");
+}
+
+void CollectDataFiles(const std::string& packRoot, const std::string& relDir, std::vector<std::string>* out) {
+    const std::string fullDir = packRoot + "/" + relDir;
+    for (const std::string& name : Names(fullDir)) {
+        const std::string rel = relDir + "/" + name;
+        const std::string full = fullDir + "/" + name;
+        if (IsDir(full)) CollectDataFiles(packRoot, rel, out);
+        else out->push_back(rel);
+    }
+}
+
+std::vector<std::string> ListDataFiles(const std::string& packDir) {
+    std::vector<std::string> out;
+    if (IsDir(packDir + "/data/rad15")) CollectDataFiles(packDir, "data/rad15", &out);
+    return out;
+}
+
+bool VerifyUnpackedOnDisk(const std::string& packDir, bool isContent, const evr_cdn::PackageSig& pkg, std::string* error) {
+    const std::string reqIdx = isContent ? evr_cdn::kContentIndex : evr_cdn::kPackIndex;
+    const std::vector<std::string> diskData = isContent ? std::vector<std::string>{} : ListDataFiles(packDir);
+    auto hasher = [&](const std::string& rel) { return HashFile(packDir + "/" + rel); };
+    return evr_cdn::VerifyUnpackedPack(pkg, reqIdx, diskData, hasher, error);
+}
+
+bool WritePackSig(const Settings& s, const std::string& sha, const std::string& sigJson) {
+    const bool okShared = evr::WriteFileAtomic(PackSigPath(s.dir, sha), sigJson);
+    if (MakeFolders(s.privateDir + "/sigs")) evr::WriteFileAtomic(PrivateSigPath(s, sha), sigJson);
+    return okShared;
+}
+
+/// Verifies a pack directory on disk against its saved `pack.sig`.
+/// Under Option 4A (`kAllowLegacyUnsignedLocal`), if `pack.sig` is absent and `manifestSerial == 0`
+/// (first upgrade launch before the first signed sync completes), allows the pre-existing pack once.
+bool CheckLocalPackSig(const Settings& s, const std::string& path, const std::string& sha, bool isContent,
+                       std::uint64_t manifestSerial, std::string* error) {
+    const std::string sigFile = PackSigPath(s.dir, sha);
+    std::string sigText = evr::ReadFile(sigFile);
+    if (sigText.empty()) sigText = evr::ReadFile(PrivateSigPath(s, sha));
+    if (sigText.empty()) {
+        if (evr_cdn::kAllowLegacyUnsignedLocal && manifestSerial == 0) return true;
+        if (error != nullptr) *error = "missing pack.sig";
+        return false;
+    }
+    evr_cdn::PackageSig pkg;
+    if (!evr_cdn::VerifyPackageSig(sigText, path, sha, ActiveKeys(s), 1, &evr::Ed25519, &pkg, error)) return false;
+    return VerifyUnpackedOnDisk(PackPath(s.dir, sha), isContent, pkg, error);
+}
+
+/// Fetches `<w.path>.sig` from the CDN (failing over to backup if needed) and verifies it against pinned keys.
+bool FetchPackageSig(const Settings& s, evr_cdn::Servers* servers, const QuestFile& w, std::string* outSigJson,
+                     evr_cdn::PackageSig* outPkg, std::string* error) {
+    const auto tryUrl = [&](const std::string& url) {
+        const evr::HttpReply r = evr::Http("GET", evr_cdn::SigUrl(url), "", "", 64u << 10);
+        if (!r.ok || r.status != 200) {
+            if (error != nullptr) *error = "HTTP " + std::to_string(r.status);
+            return false;
+        }
+        if (!evr_cdn::VerifyPackageSig(r.body, w.path, w.sha256, ActiveKeys(s), 1, &evr::Ed25519, outPkg, error))
+            return false;
+        *outSigJson = r.body;
+        return true;
+    };
+    if (tryUrl(servers->Url(w.path))) return true;
+    if (!servers->backup.empty()) {
+        const std::string alt = (servers->onBackup ? servers->main : servers->backup) + w.path;
+        if (tryUrl(alt)) return true;
+    }
+    return false;
 }
 
 /// "xmas.zip" of "quest/dev/xmas.zip".
@@ -125,7 +204,8 @@ bool Unwanted(const Settings& s, const std::string& id) {
 /// "in_use" for the content packs of `packs` (CDN path -> sha256) that are on disk and in season today.
 /// Empty while a second start in a row is under way: if this one fails too, the next runs without packs, and the
 /// loader must know that before this runtime does.
-std::vector<Listed> ListInUse(const Settings& s, const std::map<std::string, std::string>& packs) {
+std::vector<Listed> ListInUse(const Settings& s, const std::map<std::string, std::string>& packs,
+                              std::uint64_t manifestSerial) {
     if (BadStarts(s) >= kBadStarts) return {};
     const std::string& dir = s.dir;
     std::map<std::pair<int, std::string>, Listed> all;
@@ -142,6 +222,11 @@ std::vector<Listed> ListInUse(const Settings& s, const std::map<std::string, std
         if (id.empty() || (Unwanted(s, id) && part != Part::kEffects) || !evr_cdn::ParseContent(evr::ReadFile(index), &c, &error) ||
             !evr_cdn::InSeason(c.season, day.tm_mon + 1, day.tm_mday))
             continue;
+        std::string sigErr;
+        if (!CheckLocalPackSig(s, path, sha, true, manifestSerial, &sigErr)) {
+            Log(LogLevel::Warning, "[EVR.CDN] %s not listed for loader: %s", path.c_str(), sigErr.c_str());
+            continue;
+        }
         // The Christmas pack lies over every other one, as its data does (cdn_content_quest.cpp).
         christmas = christmas || c.id == "xmas";
         all[{c.id == "xmas" ? 1 << 30 : c.order, path}] = {sha, HashFile(index), part, Libraries(c, part)};
@@ -373,7 +458,8 @@ bool UnpackPack(const std::string& dir, const std::string& file, const QuestFile
     return !*full;
 }
 
-Got Fetch(const Settings& s, evr_cdn::Servers* servers, const QuestFile& w, State* st, const std::function<void()>& save) {
+Got Fetch(const Settings& s, evr_cdn::Servers* servers, const QuestFile& w, const evr_cdn::PackageSig& pkgSig,
+          const std::string& sigJson, State* st, const std::function<void()>& save) {
     const std::string part = PartPath(s.dir, w.sha256);
     evr_cdn::FetchOps ops;
     ops.ask = AskAbout;
@@ -391,6 +477,12 @@ Got Fetch(const Settings& s, evr_cdn::Servers* servers, const QuestFile& w, Stat
     ops.save = save;
     ops.warn = [&](const std::string& what) { Log(LogLevel::Warning, "[EVR.CDN] %s: %s", w.path.c_str(), what.c_str()); };
     if (const Got g = evr_cdn::FetchChecked(servers, &st->memory, w.path, w.sha256, ops); g != Got::Yes) return g;
+    if (pkgSig.size > 0 && FileSize(part) != pkgSig.size) {
+        Log(LogLevel::Warning, "[EVR.CDN] %s refused: size %llu does not match signed size %llu", w.path.c_str(),
+            static_cast<ull>(FileSize(part)), static_cast<ull>(pkgSig.size));
+        ::unlink(part.c_str());
+        return Got::Never;
+    }
     bool full = false;
     const bool ok = UnpackPack(s.dir, part, w, &full);
     RemoveTree(PackPath(s.dir, w.sha256) + ".tmp");
@@ -405,7 +497,14 @@ Got Fetch(const Settings& s, evr_cdn::Servers* servers, const QuestFile& w, Stat
         Log(LogLevel::Warning, "[EVR.CDN] %s refused: not a pack", w.path.c_str());
         return Got::Never;
     }
-    Log(LogLevel::Info, "[EVR.CDN] %s: downloaded and checked, in use from the next start", w.path.c_str());
+    std::string vErr;
+    if (!VerifyUnpackedOnDisk(PackPath(s.dir, w.sha256), !w.content.empty(), pkgSig, &vErr) ||
+        !WritePackSig(s, w.sha256, sigJson)) {
+        Log(LogLevel::Warning, "[EVR.CDN] %s refused after unpack: %s", w.path.c_str(), vErr.c_str());
+        RemoveTree(PackPath(s.dir, w.sha256));
+        return Got::Never;
+    }
+    Log(LogLevel::Info, "[EVR.CDN] %s: downloaded, verified and signed, in use from the next start", w.path.c_str());
     return Got::Yes;
 }
 
@@ -416,6 +515,8 @@ void Clean(const Settings& s, const State& st) {
     for (const auto& [path, sha] : st.packs) keep.insert(sha);  // the previous one, still in use this session
     for (const std::string& n : Names(s.dir))
         if (n.size() == 69 && n.compare(64, 5, ".part") == 0 && keep.count(n.substr(0, 64)) == 0) ::unlink((s.dir + "/" + n).c_str());
+    for (const std::string& n : Names(s.privateDir + "/sigs"))
+        if (keep.count(n.substr(0, 64)) == 0) ::unlink((s.privateDir + "/sigs/" + n).c_str());
     for (const std::string& n : Names(s.dir + "/packs"))
         if (keep.count(n) == 0) {
             RemoveTree(s.dir + "/packs/" + n);
@@ -482,6 +583,8 @@ State LoadState(const std::string& dir) {
     State s;
     const nlohmann::json j = nlohmann::json::parse(evr::ReadFile(StatePath(dir)), nullptr, false);
     if (!j.is_object()) return s;
+    if (j.contains("manifest_serial") && j["manifest_serial"].is_number_unsigned())
+        s.manifestSerial = j["manifest_serial"].get<std::uint64_t>();
     s.wanted = Strings(j, "wanted");
     s.packs = Strings(j, "packs");
     s.memory = evr_cdn::ReadFetchMemory(j);
@@ -522,7 +625,7 @@ void StartIsGood(const Settings& s) {
     if (!Owner()) return;
     std::lock_guard<std::mutex> lock(g_stateMutex);
     State st = LoadState(s.dir);
-    std::vector<Listed> list = ListInUse(s, ForNextStart(s, st));
+    std::vector<Listed> list = ListInUse(s, ForNextStart(s, st), st.manifestSerial);
     if (list == st.inUse) return;
     st.inUse = std::move(list);
     SaveState(s.dir, st);
@@ -556,14 +659,27 @@ std::vector<Pack> Prepare(const Settings& s) {
             Log(LogLevel::Info, "[EVR.CDN] pack %s taken out: the CDN no longer lists it", it->first.c_str());
             it = st.packs.erase(it);
         }
-        for (const auto& [path, sha] : st.wanted)
-            if (IsDir(PackPath(s.dir, sha))) st.packs[path] = sha;
-        st.inUse = ListInUse(s, st.packs);
+        for (const auto& [path, sha] : st.wanted) {
+            if (!IsDir(PackPath(s.dir, sha))) continue;
+            const bool isContent = !evr_cdn::ContentId(BelowChannel(path)).empty();
+            std::string sigErr;
+            if (!CheckLocalPackSig(s, path, sha, isContent, st.manifestSerial, &sigErr)) {
+                Log(LogLevel::Warning, "[EVR.CDN] pack %s refused: %s", path.c_str(), sigErr.c_str());
+                continue;
+            }
+            st.packs[path] = sha;
+        }
+        st.inUse = ListInUse(s, st.packs, st.manifestSerial);
         if (before.packs != st.packs || !(before.inUse == st.inUse)) SaveState(s.dir, st);
     }
     for (const auto& [path, sha] : st.packs) {
         Pack p{path, sha, PackPath(s.dir, sha), evr_cdn::ContentId(BelowChannel(path))};
         if (!IsDir(p.dir)) continue;
+        std::string sigErr;
+        if (!CheckLocalPackSig(s, path, sha, !p.content.empty(), st.manifestSerial, &sigErr)) {
+            Log(LogLevel::Warning, "[EVR.CDN] pack %s not mounted: %s", path.c_str(), sigErr.c_str());
+            continue;
+        }
         // The data goes with the scripts the loader gives out in this start, so with what it had listed. A change made since
         // (the settings, a runtime that knows more parts) counts from the next start.
         const auto line = std::find_if(listed.begin(), listed.end(), [&p](const Listed& l) { return l.sha256 == p.sha256; });
@@ -594,14 +710,23 @@ void Work(const Settings& s, int passes) {
         }
     }
     const std::string folder = evr_cdn::ChannelFolder("quest", channel);
+    State st = LoadState(s.dir);
     std::vector<QuestFile> files;
     std::vector<std::string> ignored;
+    evr_cdn::ManifestSig msig;
     // Each wait twice the last, up to 16 times: a request that fails costs about 100 ms of CPU, and on a Quest 3 frames of
     // 115 and 121 ms came with it, every minute (2026-12-22).
     for (int tries = 1;; ++tries, SleepMs(s.retryMs << std::min(tries - 2, 4))) {
         const evr::HttpReply r = evr::Http("GET", s.manifest, "", "", 8u << 20);
-        if (r.ok && r.status == 200 && evr_cdn::ParseQuestManifest(r.body, folder, &files, &ignored)) break;
-        Log(LogLevel::Warning, "[EVR.CDN] manifest not read (HTTP %ld, %zu bytes): again later", r.status, r.body.size());
+        const evr::HttpReply rsig =
+            r.ok && r.status == 200 ? evr::Http("GET", evr_cdn::SigUrl(s.manifest), "", "", 64u << 10) : evr::HttpReply{};
+        std::string sigErr;
+        const bool sigOk = r.ok && r.status == 200 && rsig.ok && rsig.status == 200 &&
+                           evr_cdn::VerifyManifestSig(evr::Sha256Hex(r.body), rsig.body, ActiveKeys(s), 1, st.manifestSerial,
+                                                      &evr::Ed25519, &msig, &sigErr);
+        if (sigOk && evr_cdn::ParseQuestManifest(r.body, folder, &files, &ignored)) break;
+        Log(LogLevel::Warning, "[EVR.CDN] signed manifest rejected (HTTP %ld/%ld, sig=%s): again later", r.status, rsig.status,
+            sigErr.empty() ? "http/parse" : sigErr.c_str());
         if (passes > 0 && tries >= passes) return;
     }
     for (const std::string& path : ignored) Log(LogLevel::Info, "[EVR.CDN] %s ignored: not a name this build knows", path.c_str());
@@ -609,26 +734,60 @@ void Work(const Settings& s, int passes) {
         Log(LogLevel::Warning, "[EVR.CDN] its folder cannot be made (errno %d): nothing downloaded", errno);
         return;
     }
-    State st = LoadState(s.dir);
     // quest/prod/ is empty until the first stable Quest release. A folder without files never takes packs away.
     if (files.empty()) {
         Log(LogLevel::Info, "[EVR.CDN] %s lists no files: the %zu packs here stay", folder.c_str(), st.wanted.size());
         return;
     }
+    if (msig.serial > st.manifestSerial) st.manifestSerial = msig.serial;
     st.wanted.clear();
     for (const QuestFile& w : files) st.wanted[w.path] = w.sha256;
     evr_cdn::Forget(&st.memory, st.wanted);
     Clean(s, st);
+
+    // Zero-redownload in-place migration + pre-download signature check:
+    evr_cdn::Servers sigServers{s.url, s.backup};
+    std::map<std::string, std::pair<evr_cdn::PackageSig, std::string>> verifiedSigs;
+    std::vector<QuestFile> missing;
+    for (const QuestFile& w : files) {
+        const std::string localSig = PackSigPath(s.dir, w.sha256);
+        evr_cdn::PackageSig pkgSig;
+        std::string sigJson = evr::ReadFile(localSig), sigErr;
+        bool haveSig = !sigJson.empty() &&
+                       evr_cdn::VerifyPackageSig(sigJson, w.path, w.sha256, ActiveKeys(s), 1, &evr::Ed25519, &pkgSig, &sigErr);
+        if (!haveSig) haveSig = FetchPackageSig(s, &sigServers, w, &sigJson, &pkgSig, &sigErr);
+        if (!haveSig) {
+            Log(LogLevel::Warning, "[EVR.CDN] %s: valid package signature not available (%s): will retry", w.path.c_str(), sigErr.c_str());
+            missing.push_back(w);
+            continue;
+        }
+        verifiedSigs[w.path] = {pkgSig, sigJson};
+
+        if (!IsDir(PackPath(s.dir, w.sha256))) {
+            missing.push_back(w);
+            continue;
+        }
+        std::string vErr;
+        if (VerifyUnpackedOnDisk(PackPath(s.dir, w.sha256), !w.content.empty(), pkgSig, &vErr)) {
+            if (evr::ReadFile(localSig) != sigJson) {
+                WritePackSig(s, w.sha256, sigJson);
+                Log(LogLevel::Info, "[EVR.CDN] %s: existing pack verified in place (0 bytes redownloaded)", w.path.c_str());
+            }
+        } else {
+            Log(LogLevel::Warning, "[EVR.CDN] %s: local pack failed signed verification (%s): redownloading", w.path.c_str(), vErr.c_str());
+            RemoveTree(PackPath(s.dir, w.sha256));
+            missing.push_back(w);
+        }
+    }
+
     const auto list = [&] {  // for the loader, at the next start: what will be in use then
         std::lock_guard<std::mutex> lock(g_stateMutex);
-        st.inUse = ListInUse(s, ForNextStart(s, st));
+        st.inUse = ListInUse(s, ForNextStart(s, st), st.manifestSerial);
         SaveState(s.dir, st);
     };
     list();
-    std::vector<QuestFile> missing;
-    for (const QuestFile& w : files)
-        if (!IsDir(PackPath(s.dir, w.sha256))) missing.push_back(w);
-    Log(LogLevel::Info, "[EVR.CDN] %s: %zu files, %zu to download", folder.c_str(), files.size(), missing.size());
+    Log(LogLevel::Info, "[EVR.CDN] %s (serial %llu): %zu files, %zu to download", folder.c_str(),
+        static_cast<ull>(st.manifestSerial), files.size(), missing.size());
     std::set<std::string> told;
     evr_cdn::Shortage shortage;  // cdn_room.h
     unsigned waits = 0;
@@ -644,6 +803,15 @@ void Work(const Settings& s, int passes) {
         };
         const std::uint64_t room = Room(s);
         for (const QuestFile& w : missing) {
+            if (verifiedSigs.count(w.path) == 0) {
+                evr_cdn::PackageSig pkgSig;
+                std::string sigJson, sigErr;
+                if (!FetchPackageSig(s, &servers, w, &sigJson, &pkgSig, &sigErr)) {
+                    later.push_back(w);
+                    continue;
+                }
+                verifiedSigs[w.path] = {pkgSig, sigJson};
+            }
             if (shortage.Still(w.sha256, room)) {
                 later.push_back(w);
                 continue;
@@ -663,7 +831,8 @@ void Work(const Settings& s, int passes) {
             int got = 0, refused = 0;
             for (std::size_t i = 0; i < ready.size(); ++i) {
                 StartFile(i);
-                const Got g = Fetch(s, &servers, ready[i], &st, list);
+                const auto& [pkgSig, sigJson] = verifiedSigs.at(ready[i].path);
+                const Got g = Fetch(s, &servers, ready[i], pkgSig, sigJson, &st, list);
                 if (g == Got::Later) later.push_back(ready[i]);
                 if (g == Got::Old) old(ready[i]);
                 if (g == Got::Yes) list(), ++got;

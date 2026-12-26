@@ -23,7 +23,8 @@
 
 namespace evr_cdn {
 
-inline constexpr const char* kManifestUrl = "https://raw.githubusercontent.com/echo-vrce/cdn-manifest/main/manifest.json";
+inline constexpr const char* kManifestUrl = "https://raw.githubusercontent.com/echo-vrce/cdn-manifest/signed/manifest.json";
+inline constexpr const char* kManifestSigUrl = "https://raw.githubusercontent.com/echo-vrce/cdn-manifest/signed/manifest.json.sig";
 inline constexpr const char* kCdnUrl = "https://cdn.readyatdusk.com/";
 inline constexpr const char* kBackupCdnUrl = "https://cdn2.readyatdusk.com/";
 

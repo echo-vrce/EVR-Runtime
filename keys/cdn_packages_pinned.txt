@@ -1,0 +1,6 @@
+# Public CDN manifest & package signing keys: LABEL BASE64_ED25519_PUBKEY.
+# Private key lives exclusively in the `cdn-signing` GitHub Environment on echo-vrce/cdn-manifest.
+# DEV is the local test key (same as keys/pinned.txt) and is stripped automatically when EVR_RELEASE_BUILD=1.
+# Before merging to DevTest/Main, add the production key line printed by `cdn-sign keygen --label CDN1`:
+# CDN1 <base64_ed25519_pubkey>
+DEV tTdtEOzuuXwMTw7/cWAX2ZeyN8W6WDl43xxtDdWwwWo=

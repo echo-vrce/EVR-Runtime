@@ -24,6 +24,7 @@
 #include "cdn/cdn_content.h"
 #include "cdn/cdn_fetch.h"
 #include "cdn/cdn_progress.h"
+#include "cdn/cdn_sig.h"
 
 namespace evr::quest::cdn {
 
@@ -52,8 +53,9 @@ struct Settings {
     std::uint64_t bytesPerSecond = 6ull << 20;  // a download must not starve the match being played
     std::uint64_t spare = 512ull << 20;         // disk space left alone
     std::function<std::string()> loaderChannel;  // "stable" or "beta"; "" while not known
-    // Tests only: free bytes for the folder, and the waits.
+    // Tests only: free bytes for the folder, pinned keys override, and the waits.
     std::function<bool(std::uint64_t*)> freeBytes;
+    std::vector<evr_cdn::PinnedKey> pinnedKeys;  // empty: use built-in keys/cdn_packages_pinned.txt
     unsigned retryMs = 60 * 1000, channelWaitMs = 3 * 60 * 1000;
 };
 
@@ -70,6 +72,7 @@ struct Listed {
 };
 
 struct State {
+    std::uint64_t manifestSerial = 0;           // highest verified manifest.json.sig serial (anti-rollback)
     std::map<std::string, std::string> wanted;  // CDN path -> sha256, as the last manifest read had it
     std::map<std::string, std::string> packs;   // CDN path -> sha256 of the pack in use
     std::vector<Listed> inUse;                  // as the loader reads it at the next start

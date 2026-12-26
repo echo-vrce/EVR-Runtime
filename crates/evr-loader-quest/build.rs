@@ -26,6 +26,26 @@ fn main() {
     }
     assert!(pinned > 0, "keys/pinned.txt has no key for this build (release builds need a non-DEV key)");
     src += "];\n";
+
+    // Pinned public CDN package signing keys (for verifying CDN packs in loose.rs before loading native .so libs).
+    let cdn_keys_txt = manifest_dir.join("../../keys/cdn_packages_pinned.txt");
+    println!("cargo:rerun-if-changed={}", cdn_keys_txt.display());
+    src += "pub static CDN_PINNED: &[(&str, &str)] = &[\n";
+    let mut cdn_pinned = 0;
+    for l in fs::read_to_string(&cdn_keys_txt).unwrap().lines() {
+        let l = l.trim();
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        let (label, key) = l.split_once(' ').expect("LABEL KEY");
+        if release && label == "DEV" {
+            continue;
+        }
+        src += &format!("    ({label:?}, {:?}),\n", key.trim());
+        cdn_pinned += 1;
+    }
+    assert!(cdn_pinned > 0, "keys/cdn_packages_pinned.txt has no key for this build (release builds need a non-DEV key)");
+    src += "];\n";
     fs::write(out.join("pinned.rs"), src).unwrap();
     // Release loaders never load an unsigned drop (lib.rs `dev_drop`).
     println!("cargo:rustc-check-cfg=cfg(evr_release)");

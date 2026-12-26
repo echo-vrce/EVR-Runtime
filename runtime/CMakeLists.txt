@@ -19,7 +19,18 @@ FetchContent_Declare(nlohmann_json URL https://github.com/nlohmann/json/releases
 set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(zlib URL https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz
   DOWNLOAD_EXTRACT_TIMESTAMP ON)
-FetchContent_MakeAvailable(zstd googletest nlohmann_json zlib)
+# Ed25519 verification for public CDN manifests & packages (same pinned version as runtime/quest/platform).
+FetchContent_Declare(monocypher URL https://monocypher.org/download/monocypher-4.0.2.tar.gz
+  URL_HASH SHA256=38d07179738c0c90677dba3ceb7a7b8496bcfea758ba1a53e803fed30ae0879c DOWNLOAD_EXTRACT_TIMESTAMP ON)
+FetchContent_MakeAvailable(zstd googletest nlohmann_json zlib monocypher)
+
+set(EVR_MONO_DIR ${monocypher_SOURCE_DIR}/src)
+add_library(evr_monocypher STATIC ${EVR_MONO_DIR}/monocypher.c ${EVR_MONO_DIR}/optional/monocypher-ed25519.c)
+target_include_directories(evr_monocypher PUBLIC ${EVR_MONO_DIR} ${EVR_MONO_DIR}/optional)
+
+include(cmake/gen_cdn_keys.cmake)
+evr_generate_cdn_pinned_keys("${CMAKE_CURRENT_SOURCE_DIR}/../keys/cdn_packages_pinned.txt"
+  "${CMAKE_CURRENT_BINARY_DIR}/generated/cdn_pinned_keys.h")
 
 # Windows 7 APIs (GetTickCount64, ...); TDM-GCC defaults to an older target.
 add_compile_definitions(_WIN32_WINNT=0x0601)
@@ -32,7 +43,7 @@ endif()
 
 # Pure logic shared by PC and Quest: canvas, level and package builders.
 add_library(evr_friends_logic INTERFACE)
-target_include_directories(evr_friends_logic INTERFACE include src ${zstd_SOURCE_DIR}/lib)
+target_include_directories(evr_friends_logic INTERFACE include src ${zstd_SOURCE_DIR}/lib ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_link_libraries(evr_friends_logic INTERFACE libzstd_static)
 
 enable_testing()
@@ -46,6 +57,7 @@ add_executable(evr_tests
   tests/cdn/test_cdn_index.cpp
   tests/cdn/test_cdn_catalog.cpp
   tests/cdn/test_cdn_manifest.cpp
+  tests/cdn/test_cdn_sig.cpp
   tests/cdn/test_cdn_fetch.cpp
   tests/cdn/test_cdn_progress.cpp
   tests/cdn/test_cdn_room.cpp
@@ -96,7 +108,7 @@ add_executable(evr_tests
   tests/core/test_launch_args.cpp
   tests/core/test_log_writer.cpp
   tests/core/test_seh.cpp src/core/seh_pc.cpp)
-target_link_libraries(evr_tests PRIVATE evr_friends_logic GTest::gtest_main nlohmann_json::nlohmann_json zlibstatic)
+target_link_libraries(evr_tests PRIVATE evr_friends_logic evr_monocypher GTest::gtest_main nlohmann_json::nlohmann_json zlibstatic)
 target_include_directories(evr_tests PRIVATE ${zlib_SOURCE_DIR} ${zlib_BINARY_DIR})
 # A stand-in for the loader, in a folder of its own: it has the name of a Windows DLL.
 add_library(evr_fake_loader SHARED tests/updates/fake_loader.cpp)
@@ -128,7 +140,7 @@ add_library(evr_core STATIC src/core/core_pc.cpp src/core/resources_pc.cpp src/c
   src/core/events_pc.cpp src/core/actors_pc.cpp src/core/crashlog_pc.cpp src/core/packages_pc.cpp
   src/core/seh_pc.cpp)
 target_include_directories(evr_core PUBLIC include)
-target_link_libraries(evr_core PUBLIC evr_minhook winhttp)
+target_link_libraries(evr_core PUBLIC evr_minhook evr_monocypher winhttp)
 
 add_library(evr_runtime SHARED src/runtime_main.cpp src/menu/create_join_pc.cpp src/menu/invite_pc.cpp src/menu/regions_pc.cpp src/menu/config_switch.cpp src/menu/config_switch_pc.cpp
   src/effects/effects_pc.cpp src/maps/maps_pc.cpp src/maps/lobby_ask_pc.cpp src/core/gpu_lost_pc.cpp
