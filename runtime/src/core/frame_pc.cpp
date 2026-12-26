@@ -89,6 +89,8 @@ void LogStats(LONGLONG now) {
       "%zu, over 50 ms %zu | runtime callbacks avg %.3f ms max %.2f ms",
       windowMs > 0 ? 1000.0 * static_cast<double>(s.total) / windowMs : 0, windowMs / 1000.0, avg, p50, p99, s.maxMs,
       s.over11, s.over20, s.over50, s.total ? s.oursSumMs / static_cast<double>(s.total) : 0, s.oursMaxMs);
+  if (const SlowChecks c = TakeSlowChecks(); c.sumMs >= 1.0)
+    Log(LogLevel::Info, "[EVR.PERF]   slow memory checks, all threads: %u, %.1f ms in all, max %.2f ms", c.count, c.sumMs, c.maxMs);
   // The costliest callbacks, offsets into evr-runtime.dll.
   HMODULE self = nullptr;
   GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,

@@ -18,6 +18,12 @@ void FinishLog();  // PC: from DllMain when the process ends
 // ---- memory ----
 bool IsReadable(const void* at, std::size_t length);
 bool IsWritable(void* at, std::size_t length);
+/// The checks that had to walk a whole memory region, on every thread, since the last call. Each can hold a thread for ms.
+struct SlowChecks {
+  unsigned count;
+  double sumMs, maxMs;
+};
+SlowChecks TakeSlowChecks();
 
 // ---- the game image ----
 inline constexpr std::uint64_t kImageBase = 0x140000000ULL;

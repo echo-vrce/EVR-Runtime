@@ -3,12 +3,14 @@
 
 #include <MinHook.h>
 
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <map>
 #include <mutex>
 
+#include "page_check.h"
 #include "evr/core.h"
 #include "evr/log_writer.h"
 
@@ -36,10 +38,9 @@ std::wstring Wide(const std::string& s) {
   return w;
 }
 
-// VirtualQuery takes the process's address-space lock: called per pointer from hot paths it cost the main thread
-// whole milliseconds a frame (sampled 2026-12-21). Each thread keeps the regions it found committed for one frame
-// (16 ms); a check inside one of them needs no query. A cached answer is no staler than an uncached one already was
-// by the time the caller read the memory.
+// Hot paths check their pointers here: page by page (core/page_check.h), VirtualQuery only where that says no. Each
+// thread keeps the ranges it found committed for one frame (16 ms); a check inside one of them needs no query. A cached
+// answer is no staler than an uncached one already was by the time the caller read the memory.
 struct RegionSeen {
   std::uintptr_t lo = 0, hi = 0;
   DWORD protect = 0;
@@ -48,6 +49,29 @@ struct RegionSeen {
 constexpr int kRegionsKept = 8;
 thread_local RegionSeen t_regions[kRegionsKept];
 thread_local int t_regionNext = 0;
+
+void Keep(std::uintptr_t lo, std::uintptr_t hi, DWORD protect, ULONGLONG now) {
+  t_regions[t_regionNext] = {lo, hi, protect, now};
+  t_regionNext = (t_regionNext + 1) % kRegionsKept;
+}
+
+// VirtualQuery calls on every thread, for the log's frame statistics (frame_pc.cpp).
+std::atomic<unsigned> g_slowChecks{0};
+std::atomic<std::uint64_t> g_slowTicks{0}, g_slowMost{0};
+
+bool Query(std::uintptr_t p, MEMORY_BASIC_INFORMATION* mbi) {
+  LARGE_INTEGER a, b;
+  QueryPerformanceCounter(&a);
+  const bool ok = VirtualQuery(reinterpret_cast<const void*>(p), mbi, sizeof(*mbi)) != 0;
+  QueryPerformanceCounter(&b);
+  const auto ticks = static_cast<std::uint64_t>(b.QuadPart - a.QuadPart);
+  g_slowChecks.fetch_add(1, std::memory_order_relaxed);
+  g_slowTicks.fetch_add(ticks, std::memory_order_relaxed);
+  std::uint64_t most = g_slowMost.load(std::memory_order_relaxed);
+  while (ticks > most && !g_slowMost.compare_exchange_weak(most, ticks, std::memory_order_relaxed)) {
+  }
+  return ok;
+}
 
 bool Region(const void* at, std::size_t length, DWORD wantMask) {
   if (at == nullptr) return false;
@@ -64,13 +88,19 @@ bool Region(const void* at, std::size_t length, DWORD wantMask) {
         break;
       }
     if (known) continue;
+#ifndef EVR_OLD_CHECKS
+    DWORD protect = 0;
+    if (const std::uintptr_t until = ResidentUntil(p, end, wantMask, &protect); until > p) {
+      Keep(p & ~(kPage - 1), until, protect, now);
+      p = until;
+      continue;
+    }
+#endif
     MEMORY_BASIC_INFORMATION mbi{};
-    if (VirtualQuery(reinterpret_cast<const void*>(p), &mbi, sizeof(mbi)) == 0) return false;
+    if (!Query(p, &mbi)) return false;
     if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) || !(mbi.Protect & wantMask)) return false;
     const std::uintptr_t lo = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress);
-    RegionSeen& slot = t_regions[t_regionNext];
-    t_regionNext = (t_regionNext + 1) % kRegionsKept;
-    slot = {lo, lo + mbi.RegionSize, mbi.Protect, now};
+    Keep(lo, lo + mbi.RegionSize, mbi.Protect, now);
     p = lo + mbi.RegionSize;
   }
   return true;
@@ -137,6 +167,13 @@ bool IsReadable(const void* at, std::size_t length) {
 
 bool IsWritable(void* at, std::size_t length) {
   return Region(at, length, PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY);
+}
+
+SlowChecks TakeSlowChecks() {
+  LARGE_INTEGER f;
+  QueryPerformanceFrequency(&f);
+  const double ms = static_cast<double>(f.QuadPart) / 1000.0;
+  return {g_slowChecks.exchange(0), static_cast<double>(g_slowTicks.exchange(0)) / ms, static_cast<double>(g_slowMost.exchange(0)) / ms};
 }
 
 std::uintptr_t GameBase() { return reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)); }

@@ -1362,7 +1362,9 @@ void __fastcall HookedSetAlpha(uint64_t cs, uint32_t index, uint64_t key, float 
     g_real_setalpha(cs, index, key, alpha);
     int kind = GearKind(key);
     if (kind >= 0) {
+#ifdef ECHOCOMBAT_LOG_EVENTS                             // every step of every fade: thousands of lines a minute
         Log("gear icon %016llx alpha %.2f in %llx/%u (kind %d)", key, alpha, cs, index & 0xffff, kind);
+#endif
         PlainGearShown(cs, index, key, alpha, kind);
         return;
     }
