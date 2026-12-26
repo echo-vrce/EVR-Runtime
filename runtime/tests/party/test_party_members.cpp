@@ -122,3 +122,37 @@ TEST(PartyMembers, AskingAgainRaisesThePopupAgain) {
   run(10000);
   EXPECT_EQ(popups, 2);
 }
+
+TEST(PartyMembers, ThePlaceSaidLastCounts) {
+  constexpr std::uint64_t kLobby = evr::Symbol64("social_2.0"), kArena = evr::Symbol64("echo_arena");
+  MemberPlaces p;
+  EXPECT_EQ(p.Said(1, kLobby, kLobby), kLobby);
+  EXPECT_EQ(p.Said(1, kArena, kLobby), kArena);  // the server first: the match loads
+  EXPECT_EQ(p.Said(1, kArena, kArena), kArena);
+  EXPECT_FALSE(p.TakeBack());
+  EXPECT_EQ(p.Said(1, kArena, kLobby), kLobby);  // the server is behind
+  EXPECT_TRUE(p.TakeBack());
+  EXPECT_FALSE(p.TakeBack());
+  EXPECT_EQ(p.Said(1, kArena, kLobby), kLobby);  // said again: nothing new
+  EXPECT_EQ(p.Said(1, kLobby, kLobby), kLobby);
+  EXPECT_FALSE(p.TakeBack());
+}
+
+TEST(PartyMembers, EveryMemberBackFromAMatchIsTold) {
+  constexpr std::uint64_t kLobby = evr::Symbol64("social_2.0"), kArena = evr::Symbol64("echo_arena");
+  MemberPlaces p;
+  for (std::uint64_t m = 1; m <= 3; ++m) p.Said(m, kArena, kArena);
+  for (std::uint64_t m = 1; m <= 3; ++m) {
+    p.Said(m, kLobby, kArena);
+    EXPECT_TRUE(p.TakeBack()) << m;
+    p.Said(m, kLobby, kLobby);
+    EXPECT_FALSE(p.TakeBack()) << m;
+  }
+  p.Said(4, kArena, kPlaceUnknown);  // an older version: only the server says it
+  p.Said(4, kNowhere, kPlaceUnknown);
+  EXPECT_TRUE(p.TakeBack());
+  p.Said(5, kArena, kArena);
+  p.Keep([](std::uint64_t) { return false; });
+  EXPECT_EQ(p.Said(5, kLobby, kPlaceUnknown), kLobby);
+  EXPECT_FALSE(p.TakeBack());
+}

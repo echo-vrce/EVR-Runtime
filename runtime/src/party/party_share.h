@@ -89,11 +89,37 @@ struct Received {
   int download = -1;          // how far the member's download of assets is, 0..100; -1: none
   std::uint64_t platform = 0;  // the account's platform code; 0: not said
   std::uint64_t place = 0;     // the match type the member is in, ~0: the main menu; 0: not said
+  std::uint64_t server = 0;    // the same as the server says it, and
+  std::uint64_t own = 0;       // as the member's runtime does (MemberPlaces)
 };
+
+/// A member's data with the match type that counts (MemberPlaces) where the server's stood: the game keeps the leader
+/// from searching while any member's is a match.
+inline std::string WithPlace(const std::string& json, std::uint64_t place) {
+  if (place == kPlaceUnknown) return json;
+  nlohmann::json j = nlohmann::json::parse(json, nullptr, false);
+  if (j.is_discarded() || !j.is_object()) return json;
+  const auto at = j.find(kServerPlaceKey);
+  if (at == j.end() || !at->is_number()) return json;
+  *at = static_cast<std::int64_t>(place);
+  return DumpShared(j);
+}
+
+/// The old leader's party data as the new leader goes on with it: that leader's search is over.
+inline std::string TakenOver(const std::string& json) {
+  nlohmann::json j = nlohmann::json::parse(json, nullptr, false);
+  if (j.is_discarded() || !j.is_object()) return "{}";
+  const auto status = j.find(kStatusKey);
+  if (status != j.end() && status->is_number()) {
+    const double s = status->get<double>();
+    if (s >= kSearchFirst && s <= kSearchLast) *status = kNoSearch;
+  }
+  return DumpShared(j);
+}
 
 /// What another member shared, as the game gets it (see the top of this file).
 inline Received FromParty(const std::string& json) {
-  Received out{json, 0, -1, 0, 0};
+  Received out{json, 0, -1, 0, 0, 0, 0};
   nlohmann::json j = nlohmann::json::parse(json, nullptr, false);
   if (j.is_discarded() || !j.is_object()) return out;
 
@@ -122,11 +148,12 @@ inline Received FromParty(const std::string& json) {
       if (static_cast<double>(static_cast<std::int64_t>(t)) == got) out.place = t;
     for (const std::uint64_t t : kMatchTypes)
       if (static_cast<double>(static_cast<std::int64_t>(t)) == got) out.place = t;
+    out.server = out.place;
   }
   if (const auto s = j.find(kPlaceKey); s != j.end()) {
     if (s->is_string()) {
       const nlohmann::json type = nlohmann::json::parse(s->get<std::string>(), nullptr, false);
-      if (type.is_number_integer()) out.place = static_cast<std::uint64_t>(type.get<std::int64_t>());
+      if (type.is_number_integer()) out.place = out.own = static_cast<std::uint64_t>(type.get<std::int64_t>());
     }
     j.erase(s);
   }

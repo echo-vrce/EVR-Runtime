@@ -79,6 +79,46 @@ inline const char* PlaceText(std::uint64_t matchType) {
   return "In a Match";
 }
 
+/// A match, not a social lobby or the main menu: the terminals say "Party Member In Match" and the leader cannot search.
+inline constexpr bool IsMatchPlace(std::uint64_t place) {
+  return place != kPlaceUnknown && place != kNowhere && place != evr::Symbol64("social_2.0") &&
+         place != evr::Symbol64("social_2.0_private") && place != evr::Symbol64("social_2.0_npe");
+}
+
+/// Where each member is, by member id. Two say it: the server when a match is joined, the member's runtime once it is
+/// there. Either can be behind, so the one that changed last counts.
+class MemberPlaces {
+ public:
+  std::uint64_t Said(std::uint64_t member, std::uint64_t server, std::uint64_t own) {
+    Entry& e = at_[member];
+    const std::uint64_t before = e.now;
+    if (own != kPlaceUnknown && own != e.own) e.now = own;
+    else if (server != kPlaceUnknown && server != e.server) e.now = server;
+    e.own = own;
+    e.server = server;
+    if (IsMatchPlace(before) && !IsMatchPlace(e.now)) back_ = true;
+    return e.now;
+  }
+  /// The members now: nothing is remembered of who left.
+  template <typename Present>
+  void Keep(const Present& present) {
+    for (auto it = at_.begin(); it != at_.end();) it = present(it->first) ? std::next(it) : at_.erase(it);
+  }
+  /// Once after a member came back from a match: a terminal keeps "Party Member In Match" until it is taken off.
+  bool TakeBack() {
+    const bool back = back_;
+    back_ = false;
+    return back;
+  }
+
+ private:
+  struct Entry {
+    std::uint64_t server = kPlaceUnknown, own = kPlaceUnknown, now = kPlaceUnknown;
+  };
+  std::map<std::uint64_t, Entry> at_;
+  bool back_ = false;
+};
+
 /// Our own place, from the net game's state and its lobby's match type. While a level loads the last one stays.
 class OwnPlace {
  public:

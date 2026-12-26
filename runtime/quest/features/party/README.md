@@ -131,3 +131,13 @@ Run 2026-12-20T05:35:37Z:
 
 ## Could not port
 - Proof in the game: waits for the headset lane (check list). The delegate layout: waits for line 4.
+
+## Leader changes and coming back from a match
+
+- The game keeps the leader from searching ("Party Member In Match") while any member's `matchtype` is a match
+  (echovr.exe 0xd9dd00, 0x1b63b0). Atlas writes that key and the member's runtime says `evr|matchtype`; the one that
+  changed last counts (`MemberPlaces`). A terminal never takes the text off by itself: it is taken off when a member is
+  back, and when the leader changes.
+- A leader who hands over drops their own party data and whatever they held from an earlier time as a member: the game
+  follows the `lobbyid` in it. A new leader shares theirs at once, so Atlas sends everyone the new leader's lobby.
+- The game tries a lobby once: after a refused join (`LobbyJoinRejectedCB`) that member waits for the leader's next lobby.

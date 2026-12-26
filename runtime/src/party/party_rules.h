@@ -526,8 +526,16 @@ class Party {
       case sym::kPassNotify:
         if (!two) return false;
         if (a != partyId_ || partyId_ == 0 || b == owner_) return true;
-        owner_ = b;
-        if (!LearnSelf(b) && !HasMember(b)) AddMember(b, nullptr);
+        {
+          const bool led = IsHost();
+          owner_ = b;
+          if (!LearnSelf(b) && !HasMember(b)) AddMember(b, nullptr);
+          // What we hold as party data is from an earlier time as a member: its lobby is long left, and the game would
+          // go there. The new leader's own data may have overtaken this notice.
+          if (led) partyData_ = early_ != nullptr && now - earlyAt_ <= kEarlyDataSeconds ? early_ : nullptr;
+          if (IsHost()) partyData_.reset();
+          early_.reset();
+        }
         Push(EventKind::kHostChanged);
         return true;
       case sym::kLockNotify:
@@ -577,6 +585,9 @@ class Party {
           if (!IsHost()) {
             partyData_ = json;
             Push(EventKind::kUpdated);
+          } else {
+            early_ = json;
+            earlyAt_ = now;
           }
           return true;
         }
@@ -611,6 +622,7 @@ class Party {
 
  private:
   static constexpr std::uint64_t kReplyWaitMs = 10000;
+  static constexpr std::uint64_t kEarlyDataSeconds = 3;  // Feed's clock is in seconds
   /// While our own id is unknown, a kick or a new leader that is none of the members is us.
   bool LearnSelf(std::uint64_t id) {
     if (self_ != 0 || id == 0 || FindMember(id) >= 0) return false;
@@ -653,6 +665,7 @@ class Party {
     leaving_ = false;
     members_.clear();
     partyData_.reset();
+    early_.reset();
     EndJoin();
   }
 
@@ -676,6 +689,8 @@ class Party {
   JsonText joinPartyData_;
   std::vector<Member> members_;  // everyone but us
   JsonText partyData_;           // the leader's party data, as a member holds it
+  JsonText early_;               // party data that came while we led: ours echoed, or the next leader's ahead of the notice
+  std::uint64_t earlyAt_ = 0;
   std::vector<Invite> invites_;  // arrival order
   std::vector<std::string> pendingInvites_;
   std::vector<std::uint64_t> pendingAccounts_;

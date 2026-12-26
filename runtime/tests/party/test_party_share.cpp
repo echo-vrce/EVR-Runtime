@@ -95,3 +95,25 @@ TEST(PartyShare, BadInputPassesThrough) {
   const std::string big = R"({"k":")" + std::string(kMaxShared - 12, 'x') + "\"}";
   EXPECT_EQ(ForSending(big, 7), big);  // no room for our key: the game's data goes as it is
 }
+
+TEST(PartyShare, TheGameGetsThePlaceThatCounts) {
+  const auto arena = static_cast<std::int64_t>(kMatchTypes[0]);
+  const std::string sent = json{{"matchtype", arena}, {"evr|matchtype", std::to_string(kSocialTypes[1])}, {"a", 1}}.dump();
+  const Received got = FromParty(sent);
+  EXPECT_EQ(got.server, kMatchTypes[0]);
+  EXPECT_EQ(got.own, kSocialTypes[1]);
+  const json out = json::parse(WithPlace(got.json, kSocialTypes[1]));
+  EXPECT_EQ(out["matchtype"].get<std::int64_t>(), static_cast<std::int64_t>(kSocialTypes[1]));
+  EXPECT_EQ(out["a"], 1);
+  EXPECT_EQ(json::parse(WithPlace(got.json, kNowhere))["matchtype"], -1);
+  EXPECT_EQ(WithPlace(got.json, kPlaceUnknown), got.json);
+  EXPECT_EQ(WithPlace(R"({"a":1})", kNowhere), R"({"a":1})");
+  EXPECT_EQ(WithPlace("{", kNowhere), "{");
+}
+
+TEST(PartyShare, ANewLeaderDoesNotGoOnWithTheOldSearch) {
+  for (int s = 0; s <= 14; ++s)
+    EXPECT_EQ(json::parse(TakenOver(Party(kArena, s).dump()))["mm|status"], s >= 4 && s <= 6 ? 11 : s);
+  EXPECT_EQ(json::parse(TakenOver(R"({"lobby|locked":true})")), json::parse(R"({"lobby|locked":true})"));
+  EXPECT_EQ(TakenOver("nope"), "{}");
+}

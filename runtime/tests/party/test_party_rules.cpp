@@ -400,6 +400,53 @@ TEST(PartyRules, LockFollowsServer) {
   EXPECT_EQ(p.SetLocked(false)[0].symbol, sym::kUnlock);
 }
 
+std::vector<std::uint8_t> LeaderData(const std::string& json) {
+  std::vector<std::uint8_t> v = Two(kParty, 0);
+  Append32(v, 1);
+  Append32(v, static_cast<std::uint32_t>(json.size()));
+  v.insert(v.end(), json.begin(), json.end());
+  return v;
+}
+
+TEST(PartyRules, WhoLedBeforeKeepsNoOldLeaderData) {
+  Party p = Leading();
+  Feed(p, sym::kJoinNotify, Two(kParty, kAlice));
+  Feed(p, sym::kPassNotify, Two(kParty, kAlice));
+  EXPECT_FALSE(p.IsHost());
+  EXPECT_EQ(p.PartyData(), nullptr);
+  Feed(p, sym::kDataNotify, LeaderData(R"({"lobbyid":"OLD"})"));
+  ASSERT_NE(p.PartyData(), nullptr);
+  Feed(p, sym::kPassNotify, Two(kParty, kMe));  // and back again
+  EXPECT_TRUE(p.IsHost());
+  EXPECT_EQ(p.PartyData(), nullptr);
+  Feed(p, sym::kPassNotify, Two(kParty, kAlice));
+  EXPECT_EQ(p.PartyData(), nullptr);  // not OLD: the game would go to that lobby
+}
+
+TEST(PartyRules, NewLeadersDataMayOvertakeTheNotice) {
+  for (const std::uint64_t late : {1, 60}) {
+    Party p = Leading();
+    Feed(p, sym::kJoinNotify, Two(kParty, kAlice));
+    const auto data = LeaderData(R"({"lobbyid":"NEW"})");
+    p.Feed(sym::kDataNotify, data.data(), data.size(), 1000);
+    EXPECT_EQ(p.PartyData(), nullptr);
+    const auto pass = Two(kParty, kAlice);
+    p.Feed(sym::kPassNotify, pass.data(), pass.size(), 1000 + late);
+    EXPECT_EQ(p.PartyData() != nullptr, late == 1);
+  }
+}
+
+TEST(PartyRules, OtherMembersKeepTheDataWhenTheLeaderChanges) {
+  constexpr std::uint64_t kBob = 0xB0B;
+  Party p = Leading();
+  Feed(p, sym::kJoinNotify, Two(kParty, kAlice));
+  Feed(p, sym::kJoinNotify, Two(kParty, kBob));
+  Feed(p, sym::kPassNotify, Two(kParty, kAlice));
+  Feed(p, sym::kDataNotify, LeaderData(R"({"lobbyid":"A"})"));
+  Feed(p, sym::kPassNotify, Two(kParty, kBob));
+  EXPECT_NE(p.PartyData(), nullptr);
+}
+
 TEST(PartyRules, UnknownSymbolsAreNotConsumed) {
   Party p;
   EXPECT_FALSE(p.Feed(kLoginSuccess, nullptr, 0));

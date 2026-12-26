@@ -230,11 +230,14 @@ std::uint64_t g_sharedPlace = 0;
 std::atomic<std::uint64_t> g_ownPlatform{0};     // our account's platform code, read with its number
 MemberBook g_book;
 OwnPlace g_ownPlace;
+MemberPlaces g_places;
 JoinHold g_joins;
 ProfileAsks g_profiles;
 DownloadShare g_downloadShare;                   // our download of assets, as the party hears it (party_download.h)
 DownloadWait g_downloadWait;                     // theirs
 JsonText g_partyLoaded;
+bool g_partyJsonOurs = true;                     // the party JSON is what we wrote as the leader, not what a leader sent
+bool g_tookOver = false;                         // we became the leader: the members get our data without waiting for a change
 std::uint64_t g_sharedParty = 0;
 bool g_memberWritten = false;
 std::string g_lastShared[2];
@@ -296,12 +299,13 @@ void LoadReceived(void* self, const std::vector<Member>& members) {
     if (data != nullptr) {
       const Received got = FromParty(*data);
       if (got.download >= 0) g_downloadWait.Said(i, got.download, GetTickCount64());
-      Load(MemberJson(i), got.json, "member");
+      const std::uint64_t at = g_places.Said(id, got.server, got.own);
+      Load(MemberJson(i), WithPlace(got.json, at), "member");
       g_slotAccount[i] = got.account;
-      g_slotPlace[i] = got.place;
+      g_slotPlace[i] = at;
       g_book.Learn(id, {got.platform, got.account});
       g_profiles.Known(id, {got.platform, got.account});
-      const char* place = PlaceText(got.place);
+      const char* place = PlaceText(at);
       Log(LogLevel::Info, "[EVR.PARTY] member %zu: game account %s, platform %d, %s", i,
           got.account != 0 ? "known" : "not said (an older version)", static_cast<int>(got.platform),
           place != nullptr ? place : "place not said");
@@ -310,13 +314,24 @@ void LoadReceived(void* self, const std::vector<Member>& members) {
     g_slotMember[i] = id;
     g_slotData[i] = data;
   }
-  const JsonText party = g_party.IsHost() ? nullptr : g_party.PartyData();
-  if (!g_party.IsHost() && party != g_partyLoaded) {
+  if (g_party.IsHost()) {
+    if (!g_partyJsonOurs) {  // we were a member: the old leader's data goes on as ours, without their search
+      std::string text;
+      if (Serialize(Obj(self) + kPartyJson, &text)) Load(Obj(self) + kPartyJson, TakenOver(text), "party");
+      g_partyLoaded.reset();
+      g_tookOver = g_party.InParty();
+    }
+    g_partyJsonOurs = true;
+    return;
+  }
+  const JsonText party = g_party.PartyData();
+  if (g_partyJsonOurs || party != g_partyLoaded) {  // no longer the leader: nothing of ours stays, the game follows what is here
     if (party != nullptr)
       Load(Obj(self) + kPartyJson, FromParty(*party).json, "party");
     else
       g_json.clear(Obj(self) + kPartyJson);
     g_partyLoaded = party;
+    g_partyJsonOurs = false;
   }
 }
 
@@ -335,7 +350,12 @@ void ShareLocal(void* self) {
   }
   std::string text;
   const std::uint32_t flags = Get32(self, kFlags);
-  if (g_party.IsHost() && ((flags & 1U) != 0 || fresh)) {
+  if (g_party.IsHost() && ((flags & 1U) != 0 || fresh || g_tookOver)) {
+    if (g_tookOver) {
+      g_lastShared[0].clear();
+      Log(LogLevel::Info, "[EVR.PARTY] we lead now: the members get our data");
+    }
+    g_tookOver = false;
     Put32(self, kFlags, flags & ~1U);
     if (Serialize(Obj(self) + kPartyJson, &text) && (text = ForSending(text, 0)) != g_lastShared[0]) {
       g_lastShared[0] = text;
@@ -952,13 +972,16 @@ void S_Update(void* self, const void*) {
     const std::vector<Member> members = g_party.Members();
     SyncObject(self, members);
     LoadReceived(self, members);
-    g_profiles.Keep([&members](std::uint64_t id) {
+    const auto still = [&members](std::uint64_t id) {
       for (const Member& m : members)
         if (m.id == id) return true;
       return false;
-    });
+    };
+    g_profiles.Keep(still);
+    g_places.Keep(still);
     profiles = g_profiles.Take();
     reasons = g_profiles.ReasonsDue(GetTickCount64());
+    if (g_places.TakeBack()) reasons = true;  // "Party Member In Match" may stand there
     static std::uint64_t placeAt = 0;
     if (const std::uint64_t now = GetTickCount64(); now - placeAt >= 500) {  // the reads check their memory: not every frame
       placeAt = now;
@@ -1029,7 +1052,8 @@ void S_Update(void* self, const void*) {
     if (e.kind != EventKind::kInviteReceived || e.value != 0)
       Log(LogLevel::Info, "[EVR.PARTY] %s%s (value %u)", EventName(e.kind),
           e.kind == EventKind::kInviteReceived ? ", popup shown" : "", e.value);
-    if (e.kind == EventKind::kLeft || e.kind == EventKind::kKicked || e.kind == EventKind::kMemberLeft)
+    if (e.kind == EventKind::kLeft || e.kind == EventKind::kKicked || e.kind == EventKind::kMemberLeft ||
+        e.kind == EventKind::kHostChanged)
       evr_cdn::g_partySmaller.store(true);
     switch (e.kind) {
       case EventKind::kCreated: Call(kCbCreated); break;

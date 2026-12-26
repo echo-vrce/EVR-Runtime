@@ -612,6 +612,73 @@ TEST(PartyObject, TheLeaderWaitsForAMembersDownload) {
     EXPECT_EQ(evr_cdn::g_partyWait.load(), -1);
 }
 
+// The game reads "matchtype" of every member (echovr.exe 0xd9dd00): one match and the leader cannot search.
+TEST(PartyObject, FourComeBackFromArenaAndTheLeaderChanges) {
+    Fresh();
+    Login();
+    const std::uint64_t lobby = evr::Symbol64("social_2.0"), arena = evr::Symbol64("echo_arena");
+    const std::uint64_t others[3] = {0xA11CE, 0xB0B, 0xCA7};
+    constexpr std::size_t kPartyJson = 0x1F0, kMemberJsonPtr = 0x248;  // the game's fields (party_object.cpp)
+    std::uint8_t* const obj = static_cast<std::uint8_t*>(Object());
+    const auto partyJson = [obj] { std::string* s = Text(obj + kPartyJson); return s == nullptr ? std::string() : *s; };
+    const auto type = [obj](std::size_t i) {
+        std::uint8_t* members;
+        std::memcpy(&members, obj + kMemberJsonPtr, 8);
+        return static_cast<std::uint64_t>(nlohmann::json::parse(*Text(members + 16 * i))["matchtype"].get<std::int64_t>());
+    };
+    std::uint32_t seq = 0;
+    const auto say = [&](std::uint64_t who, std::uint64_t server, std::uint64_t own) {
+        nlohmann::json j = nlohmann::json::parse(ForSending("{}", who, -1, 4, own));
+        j["matchtype"] = static_cast<std::int64_t>(server);
+        const auto m = DataMsg(who, ++seq, j.dump());
+        Dispatch(g_broadcaster, sym::kDataNotify, kPeer, m.data(), m.size());
+        Update();
+    };
+    const auto party = [&](const char* json) {
+        const auto m = DataMsg(0, ++seq, json);
+        Dispatch(g_broadcaster, sym::kDataNotify, kPeer, m.data(), m.size());
+        Update();
+    };
+    Slot<void (*)(void*, std::uint64_t)>(8)(obj, kAliceKey);
+    Frame();
+    Dispatch(g_broadcaster, sym::kCreateSuccess, kPeer, Two(kParty, kMe).data(), 16);
+    for (const std::uint64_t who : others) {
+        Dispatch(g_broadcaster, sym::kJoinNotify, kPeer, Two(kParty, who).data(), 16);
+        say(who, arena, arena);
+    }
+    for (int i = 0; i < 3; ++i) {  // back in the lobby one after the other; the server is behind with the last
+        evr_cdn::g_partySmaller = false;
+        say(others[i], i == 2 ? arena : lobby, lobby);
+        EXPECT_TRUE(evr_cdn::g_partySmaller.load()) << i;  // the terminals look again
+        EXPECT_EQ(type(static_cast<std::size_t>(i) + 1), lobby) << i;
+    }
+
+    if (std::string* own = Text(obj + kPartyJson)) *own = R"({"lobby|locked":true})";
+    evr_cdn::g_partySmaller = false;
+    Dispatch(g_broadcaster, sym::kPassNotify, kPeer, Two(kParty, others[0]).data(), 16);
+    Update();
+    EXPECT_EQ(partyJson(), "");  // nothing of ours holds us back
+    EXPECT_TRUE(evr_cdn::g_partySmaller.load());
+    party(R"({"lobbyid":"ARENA-1","mm|status":5})");
+    EXPECT_NE(partyJson().find("ARENA-1"), std::string::npos);
+
+    g_sent.clear();
+    Dispatch(g_broadcaster, sym::kPassNotify, kPeer, Two(kParty, kMe).data(), 16);
+    Update();
+    Frame();
+    const std::string shared = LastShared(kScopeParty);  // at once, with no change by the game
+    ASSERT_FALSE(shared.empty());
+    EXPECT_EQ(nlohmann::json::parse(shared)["mm|status"], 11);
+    g_sent.clear();
+    Update();
+    Frame();
+    EXPECT_TRUE(LastShared(kScopeParty).empty());  // once
+
+    Dispatch(g_broadcaster, sym::kPassNotify, kPeer, Two(kParty, others[1]).data(), 16);
+    Update();
+    EXPECT_EQ(partyJson(), "");  // not ARENA-1 again: the game would go there
+}
+
 TEST(PartyObject, TheTerminalsHearThatSomeoneLeft) {
     Fresh();
     Login();
