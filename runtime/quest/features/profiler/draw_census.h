@@ -35,7 +35,7 @@ struct Sum {
     const Range* first = nullptr;
 };
 
-inline std::string Report(double at, std::vector<Range> ranges, const std::vector<Draw>& draws, unsigned lost, std::size_t most = 14) {
+inline std::string Report(double at, std::vector<Range> ranges, const std::vector<Draw>& draws, unsigned lost, std::size_t most = 64) {
     if (draws.empty()) return {};
     std::sort(ranges.begin(), ranges.end(), [](const Range& a, const Range& b) { return a.from < b.from; });
     std::map<std::pair<char, std::uint64_t>, Sum> models;

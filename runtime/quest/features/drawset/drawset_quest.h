@@ -1,4 +1,4 @@
-// Asks for the resources all draws of a frame share once, not once per draw. README.md.
+// Looks up the resources many draws share once, not once per draw and frame. README.md.
 #pragma once
 
 #include <cstddef>
@@ -12,6 +12,7 @@ void Install(void* libr15, std::uint64_t bias, const std::string& root);
 
 // READ in libr15 (CGStateCache::GetDescriptorSet, CGDrawData::RenderPS). Seven words an input.
 constexpr std::size_t kInputs = 8, kInputWords = 7;
+constexpr std::uint64_t kKeep = 3;  // frames a set is known without a draw; Echo keeps it for six
 struct Input {
     std::uint64_t handle, offset, offset2, type, more, resource, last;  // of `type` the low half; 8 = a buffer with an offset per draw
 };

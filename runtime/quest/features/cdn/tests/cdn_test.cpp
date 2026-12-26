@@ -23,7 +23,10 @@
 #include "features/cdn/cdn_net.h"
 #include "features/cdn/cdn_quest.h"
 #include "features/cdn/cdn_redirect.h"
+#include "features/cdn/cdn_sight.h"
 #include "features/cosmetics/cosmetics_quest.h"
+#include "features/fullview/blocks.h"
+#include "features/fullview/movers.h"
 #include "features/maps/lobby_swap.h"
 #include "features/maps/maps_quest.h"
 #include "features/resources/resources_core.h"
@@ -582,7 +585,7 @@ void Content(const std::string& libs) {
     const std::vector<Pack> packs = StartOf(s);
     const std::string served = s.privateDir + "/served";
     InUse u = BuildInUse(packs, data, served, 12, 24);
-    EXPECT(u.packs.size() == 5 && u.names.size() == 2);
+    EXPECT(u.packs.size() == 5 && u.names.size() == 3);  // two are always there: the lobby poster and the update poster
     EXPECT(u.chassis);  // the cosmetics pack has the set of that name
     const auto read = [&](std::uint64_t type, std::uint64_t name) {
         const auto package = [&](std::uint32_t n) {
@@ -620,8 +623,9 @@ void Content(const std::string& libs) {
     EXPECT(read(fp::kAndroid.payload_type, 0xabcde).size() > 1000);
     EXPECT(u.data.count("manifests/f1125a8b2192945f") == 1);  // content-other's own set, as it is
     EXPECT(u.side.count("season.xmas") == 0 && u.side.count("xmasfx.on") == 1);  // never the marker, only its effects
-    EXPECT(u.side.size() == 7 && Text(u.side["decals.bin"]) == "decals of xmas");
+    EXPECT(u.side.size() == 9 && Text(u.side["decals.bin"]) == "decals of xmas");
     EXPECT(Text(u.side["evr_sight.bin"]) == "seen with combat" && u.side.count("evr_sight_movers.bin") == 0);
+    EXPECT(Text(u.side["evr_sight_pieces.bin"]) == "combat's pieces");
     EXPECT(HashFile(data + "/" + stock) == before);
 
     std::vector<Pack> one;
@@ -633,6 +637,30 @@ void Content(const std::string& libs) {
     std::vector<Pack> snow = packs;  // combat is removed, its pack is there for the snow: its rooms are not
     for (Pack& p : snow) p.part = p.content == "combat" ? Part::kEffects : Part::kAll;
     EXPECT(Text(BuildInUse(snow, data, served, 12, 24).side["evr_sight.bin"]) == "seen");
+    EXPECT(BuildInUse(snow, data, served, 12, 24).side.count("evr_sight_pieces.bin") == 0);
+    {   // the runtime's own tables: only with the very packs they were made for, and all of combat's
+        std::vector<Pack> live = packs;
+        for (Pack& p : live)
+            if (p.content == "combat") p.sha256 = kSightCombat;
+            else if (p.content == "xmas") p.sha256 = kSightChristmas;
+        EXPECT(!BuildInUse(packs, data, served, 12, 24).ownSight && BuildInUse(live, data, served, 12, 24).ownSight);
+        for (const Part part : {Part::kEffects, Part::kNoLobby}) {
+            std::vector<Pack> less = live;
+            for (Pack& p : less) p.part = p.content == "combat" ? part : Part::kAll;
+            EXPECT(!BuildInUse(less, data, served, 12, 24).ownSight);
+        }
+        for (Pack& p : live)
+            if (p.content == "xmas") p.sha256[0] = '0';
+        EXPECT(!BuildInUse(live, data, served, 12, 24).ownSight);
+        fullview::Sight wall, pieces;
+        fullview::Movers movers;
+        fullview::Blocks blocks;
+        EXPECT(wall.Read(OwnSight("evr_sight.bin")) && wall.Pieces() == 950);
+        EXPECT(pieces.Read(OwnSight("evr_sight_pieces.bin")) && pieces.Pieces() == 974);
+        EXPECT(movers.Read(OwnSight("evr_sight_movers.bin")) && movers.Parts() == 82);
+        EXPECT(blocks.Read(OwnSight("evr_sight_blocks.bin")) && blocks.Count() == 2030);
+        EXPECT(OwnSight("evr_sight_plain_movers.bin").empty() && OwnSight("decals.bin").empty());
+    }
     // Without the lobby's section: Combat's own and what it changes elsewhere are there, the lobby is the game's.
     std::vector<Pack> section = packs;
     for (Pack& p : section) p.part = p.content == "combat" ? Part::kNoLobby : Part::kAll;
@@ -646,7 +674,7 @@ void Content(const std::string& libs) {
     EXPECT(none.packs.empty() && none.data.empty() && none.side.empty());
     ::truncate((one[0].dir + "/data/rad15/android/packages/48037dc70b0ecab2_1").c_str(), 3);
     none = BuildInUse(one, data, served, 1, 1);  // a file cut short: all of the pack is off
-    EXPECT(none.packs.empty() && none.side.empty() && none.names.size() == 1);
+    EXPECT(none.packs.empty() && none.side.empty() && none.names.size() == 2);
 
     EXPECT(none.christmas.plan.empty());
 

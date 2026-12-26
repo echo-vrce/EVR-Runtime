@@ -12,6 +12,7 @@
 #include "cdn/quest_manifest.h"
 #include "cosmetics/cosmetics_items.h"
 #include "features/cdn/cdn_net.h"
+#include "features/cdn/cdn_sight.h"
 #include "features/maps/lobby_swap.h"
 #include "platform/platform.h"
 
@@ -268,11 +269,11 @@ bool AddChristmas(const Pack& p, const evr_cdn::Content& c, const std::set<std::
 /// there only with all of combat's content. Its tables for that take the place of the others, each by itself.
 void UseCombatSight(std::map<std::string, std::string>* side) {
     int n = 0;
-    for (const char* rest : {".bin", "_movers.bin", "_blocks.bin"}) {
+    for (const char* rest : {".bin", "_movers.bin", "_blocks.bin", "_pieces.bin"}) {
         const auto it = side->find(std::string("evr_sight_combat") + rest);
         if (it != side->end()) (*side)[std::string("evr_sight") + rest] = it->second, ++n;
     }
-    if (n != 0) Log(LogLevel::Info, "[EVR.CDN] the Christmas lobby as seen with combat's rooms: %d of 3 tables", n);
+    if (n != 0) Log(LogLevel::Info, "[EVR.CDN] the Christmas lobby as seen with combat's rooms: %d of 4 tables", n);
 }
 
 }  // namespace
@@ -320,7 +321,14 @@ InUse BuildInUse(const std::vector<Pack>& packs, const std::string& dataDir, con
                 : p.part == Part::kNoLobby ? "in use, without the lobby's Combat section" : "in use",
             why.c_str());
     }
-    if (used.count("combat") != 0) UseCombatSight(&u.side);
+    if (used.count("combat") != 0) {
+        UseCombatSight(&u.side);
+        const auto has = [&u](const char* id, const char* sha) {
+            return std::any_of(u.packs.begin(), u.packs.end(), [&](const UsedPack& p) { return p.id == id && p.sha256 == sha; });
+        };
+        u.ownSight = has("combat", kSightCombat) && has(kChristmasId, kSightChristmas);
+        if (u.ownSight) Log(LogLevel::Info, "[EVR.CDN] what can be seen of the Christmas lobby: the runtime's own tables");
+    }
     for (const auto& [hash, l] : base.sets()) {
         if (l.files.empty()) continue;
         evr_cdn::Bytes m;

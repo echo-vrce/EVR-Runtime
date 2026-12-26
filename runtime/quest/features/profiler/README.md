@@ -26,7 +26,7 @@ These are rules, not proof: a compile on another thread counts in full although 
   feature, the busiest threads, the profiler's own cost, which sources worked. `summary.previous.txt` is the last run's.
 - In `frames.log`, `G` lines: what the images, buffers and Vulkan memory made since the menu take, by kind, again whenever the sum
   has moved by 64 MB (`gpu_memory.h`).
-- `frames.log`, `frames.1.log` ...: 6 files of 2 MB at most. `S` a second's totals, `F` its longest frames, `E` events (loads, joins,
+- `frames.log`, `frames.1.log` ...: 6 files of 2 MB at most. `S` a second's totals (`players`: the other players the game moves, `bodies`: those its physics holds together, both a frame), `F` its longest frames, `E` events (loads, joins,
   low memory, thermal, no frame for 2 s), `V` Meta's statistics line, `M` memory, disk, clock, resolution, `T` threads, `O` downloads and
   hashing.
   `W` and `w` lines, every 2 s: what one frame draws (`draw_census.h`). `W` all draws and the time they took the threads that made them;

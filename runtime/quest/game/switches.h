@@ -67,6 +67,7 @@ inline constexpr Feature kTable[] = {
     {"gameheap", true, "evr-on-gameheap", "evr-off-gameheap", "evr-look-gameheap"},  // features/gameheap: room in the game's own memory pool
     {"fullview", true, "evr-on-fullview", "evr-off-fullview", "evr-look-fullview"},  // features/fullview: models that vanish in view
     {"drawset", true, "evr-on-drawset", "evr-off-drawset", "evr-look-drawset"},  // features/drawset: less work for each draw
+    {"vkheap", true, "evr-on-vkheap", "evr-off-vkheap", "evr-look-vkheap"},  // features/vkheap: the graphics driver's memory without a lock
     {"sharpmenu", true, "evr-on-sharpmenu", "evr-off-sharpmenu", "evr-look-sharpmenu"},  // features/sharpmenu: the headset sharpens the menu's image
     {"settingspage", true, "evr-on-settingspage", "evr-off-settingspage", "evr-look-settingspage"},  // features/settingspage: the page EVR-Runtime in the settings menu
     {"quit", true, "evr-on-quit", "evr-off-quit", "evr-look-quit"},  // features/quit: the menu's QUIT closes the game

@@ -50,6 +50,7 @@
 #include "features/drawset/drawset_quest.h"
 #include "features/fullview/fullview_quest.h"
 #include "features/gameheap/gameheap_quest.h"
+#include "features/vkheap/vkheap_quest.h"
 #include "features/nullbuffers/nullbuffers_quest.h"
 #include "features/pipelines/pipelines_quest.h"
 #include "features/profiler/profiler_quest.h"
@@ -603,12 +604,14 @@ void SetUp(const std::string& root) {
     evr::quest::pipelines::Install(h, m.bias, root);  // before the game starts Vulkan (evr-on-pipelines)
     evr::quest::nullbuffers::Install(h, m.bias, root);
     evr::quest::fullview::SetSightSource([] { return evr::quest::cdn::SideBytes("evr_sight.bin"); });
+    evr::quest::fullview::SetCombatSource([] { return evr::quest::cdn::SideBytes("evr_sight_pieces.bin"); });
     evr::quest::fullview::SetMoversSource([] { return evr::quest::cdn::SideBytes("evr_sight_movers.bin"); });
     evr::quest::fullview::SetBlocksSource([] { return evr::quest::cdn::SideBytes("evr_sight_blocks.bin"); });
     evr::quest::fullview::SetPlainSources([] { return evr::quest::cdn::SideBytes("evr_sight_plain_movers.bin"); },
                                           [] { return evr::quest::cdn::SideBytes("evr_sight_plain_blocks.bin"); }, &evr::quest::maps::ChristmasLobby);
     evr::quest::fullview::Install(h, m.bias, root);
     evr::quest::drawset::Install(h, m.bias, root);
+    evr::quest::vkheap::Install(m.bias, root);
     evr::quest::settingspage::Install(h, m.bias);     // before VR starts and the menu loads (evr-on-settingspage)
     evr::quest::foveation::Install(h);                // Echo's own, in Echo Arena; before VR starts
     evr::quest::quit::Install(h, m.bias, root);       // the menu's QUIT closes the game

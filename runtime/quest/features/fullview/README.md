@@ -51,7 +51,7 @@ of what Echo draws for nothing.
    the spawn, about 340 draws and 1,040,000 triangles, of which 182 pieces, 4 lights, no bulb, about 160 draws and 400,000 triangles
    are in the line of sight (by the new tables: 215 pieces, 4 lights, no bulb, about 170 draws and 450,000 triangles). The Christmas pack has a second set, `evr_sight_combat*.bin`, cast with those walls and with the wall
    between open. `features/cdn` puts it in place of the first when all of the combat pack is in use, not when it is there for the snow
-   only (log: `the Christmas lobby as seen with combat's rooms: 3 of 3 tables`). **Not measured on a headset yet.**
+   only (log: `the Christmas lobby as seen with combat's rooms: 4 of 4 tables`).
 
 8. **The Christmas lobby's slow views** (Quest 3, Medium, 100 Hz, 2026-12-25): 50 to 75 FPS with 330 to 370 draws where other views
    have 150 to 170 and hold 100. Ray casting from those places found two kinds of draws for nothing. The Christmas pieces' cells were
@@ -59,6 +59,17 @@ of what Echo draws for nothing.
    were in no table: Echo tests each of its 78 meshes as one box, and most reach across a room. They are in the blocks' table (5) now,
    in the order their triangles have, so no resource changes. 11 of them are things taken out of the lobby, triangles without a surface
    that Echo still drew; their block lies far below the level, in no view.
+
+9. **What pieces hide of each other, and combat's part** (2026-12-25). Until now only walls hid things, and combat's own 869 placed pieces
+   were in no table. From the middle of the lobby towards combat about 510 draws were made and about 210 can be seen; most of the
+   rest were combat's pieces behind walls, and the hologram's 117 parts, of which 66 show no pixel from there. The tables for use
+   with combat are now made by drawing the lobby on a PC from every place (`runtime/tools/quest_packs/see.py`): a piece counts as seen
+   where it shows 16 pixels or more (of an eye's 5 million), and the runtime adds the cells within 12 cm of the eye, not 35. A fourth table, `evr_sight_combat_pieces.bin`, holds combat's pieces and is used only while the
+   Christmas lobby stands beside them (`features/cdn` offers it only with all of combat's content, as `evr_sight_pieces.bin`). The tables also hold what comes after the placed pieces in the game's lists: 209 loose models
+   of the lobby, and combat's 28 models and 77 decals. Such things hide nothing, and are shown whenever they are not in their place.
+   Quest 3, 2026-12-26, at the same heavy places: 56 FPS before, 66 with these tables. They are in no pack: the runtime has
+   them itself (`features/cdn/cdn_sight.h`) and uses them only with the two packs they were made for. When either pack changes, make them again
+   (`see.py`), pack them (`features/cdn/sight/make.py`) and put the new hashes in. Log: `N of M pieces of combat's part cannot be seen and were not drawn`.
 
 Not a cause: solid models are not drawn twice on Quest. 0.11.7 and 0.11.8 had a part that made each draw write its own depth so that the
 depth draw before it could go. It never changed a draw: Echo's Quest device makes only `CGRenderPassMainAndroid`, and

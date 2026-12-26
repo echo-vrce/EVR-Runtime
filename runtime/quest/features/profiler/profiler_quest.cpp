@@ -322,6 +322,19 @@ void VKAPI_CALL DEndMemory(VkDevice d, VkDeviceMemory m, const VkAllocationCallb
     }
     Vk<PFN_vkFreeMemory>(kEndMemory, d, m, a);
 }
+/// What the lobby's load goes with: the other players the game moves, and the bodies its physics holds together, a frame.
+std::atomic<u32> g_players{0}, g_bodies{0};
+void* g_remoteBody = nullptr;
+void* g_holdBody = nullptr;
+void DRemoteBody(void* players, u64 which, u32 a) {
+    g_players.fetch_add(1, std::memory_order_relaxed);
+    reinterpret_cast<void (*)(void*, u64, u32)>(g_remoteBody)(players, which, a);
+}
+void DHoldBody(void* body) {
+    g_bodies.fetch_add(1, std::memory_order_relaxed);
+    reinterpret_cast<void (*)(void*)>(g_holdBody)(body);
+}
+
 /// Again whenever the sum has moved by 64 MB.
 std::string MemoryReport(double at) {
     static u64 last = 0;  // the writer's thread only
@@ -763,7 +776,7 @@ void Drain(std::string* out, const R::VrApi& vr, bool vrFresh) {
     float eye[3];
     if (const int hidden = g_view != nullptr ? g_view(eye) : -1; hidden >= 0)
         AddF(out, " at=%.1f,%.1f,%.1f hidden=%d", eye[0], eye[1], eye[2], hidden);
-    out->push_back('\n');
+    AddF(out, " players=%.1f bodies=%.1f\n", g_players.exchange(0) / n, g_bodies.exchange(0) / n);
     std::sort(late.begin(), late.end(), [](const Late& a, const Late& b) { return a.r->p.dur > b.r->p.dur; });
     for (std::size_t i = 0; i < late.size() && i < 3; ++i) {
         const R::Pass& p = late[i].r->p;
@@ -984,6 +997,17 @@ void Install(void* libr15, std::uint64_t bias, const std::string& root) {
     import("read", reinterpret_cast<void*>(DRead), &g_read);
     import("AAsset_read", reinterpret_cast<void*>(DAssetRead), &g_assetRead);
     if (!switches::FileIn(root, "evr-nocensus")) census::Install(libr15);
+    const struct {
+        const char* symbol;
+        void* ours;
+        void** next;
+    } counted[] = {{"_ZN10NRadEngine8NRadGame18CR15RemotePlayerCS18UpdateRemoteBodyCIENS_18SCompactPoolHandleEj", reinterpret_cast<void*>(DRemoteBody), &g_remoteBody},
+                   {"_ZN10NRadEngine7CPhBody28ProjectSimpleSkinConstraintsEv", reinterpret_cast<void*>(DHoldBody), &g_holdBody}};
+    for (const auto& c : counted) {
+        void* at = dlsym(libr15, c.symbol);
+        const hook::Result r = at == nullptr ? hook::Result{false, "not found"} : hook::Install(at, c.ours, c.next);
+        if (!r.ok) log::Log("profiler: not counted: %s: %s", c.symbol, r.reason.c_str());
+    }
     u32 first = 0;
     // Off unless asked for: with EchoCombat's content in use the game died about 2 s into every start it was on (SIGSEGV,
     // nothing logged; Quest 3, 2026-12-22, why is not known). Without the content it is fine.

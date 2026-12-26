@@ -12,6 +12,8 @@ class Sight;
 
 /// Before Install: where the bytes of the level's table (sight.h) come from; empty: there is none.
 void SetSightSource(std::string (*source)());
+/// The same for the pieces of combat's part of the Christmas lobby.
+void SetCombatSource(std::string (*source)());
 /// The same for the table of models drawn whole or not at all (movers.h).
 void SetMoversSource(std::string (*source)());
 /// Once, after game/'s identity check.
@@ -42,6 +44,8 @@ void SetPlainForTest(const Movers* movers, const Blocks* blocks, bool (*isChrist
 struct Matrix;
 void LookForTest(const Matrix& view, float x, float y, float z);
 void SetForTest(const Movers* movers, std::vector<Look> looks, bool level);
+
+bool HideCombatForTest(void* system, std::string (*source)(), float x, float y, float z, bool lobby, void (*place)(std::uint32_t handle, float* sphere));
 
 /// Tests: the occlusion system's update, on a stand-in object.
 void ShowAll(void* system);

@@ -14,14 +14,19 @@ namespace evr::quest::earlyquit::pins {
 
 using evr::quest::game::Pin;
 
-enum Id : int { kSetter, kExpression, kFlagsCallback, kPinCount };
+enum Id : int { kUpdate, kLoad, kExpression, kFlagsCallback, kPinCount };
 
 constexpr Pin kPins[kPinCount] = {
-    // CR15NetGame::SetEarlyQuitPenaltyLevel(long stamp, long expiry, u32 quits, u32 steady, u32 steadyQuits, u8 level,
-    // u8 steadyLevel): x0 this, x1 stamp, x2 expiry (never read by the stock body), w3..w5, w6, w7.
-    // First word: mov w8,#0x4820 (then movk #6,lsl#16: the field 0x64820).
-    {"EqSetter", "_ZN10NRadEngine8NRadGame11CR15NetGame24SetEarlyQuitPenaltyLevelElljjjhh", 0x0126ad54, 204,
-     0x52890408},
+    // The PC hooks SetEarlyQuitPenaltyLevel. Quest has it too (0x126ad54), but nothing calls it: the compiler put its body
+    // into its two callers, so those are hooked (2026-12-25: until then no lockout ever showed on Quest).
+    // CR15NetGame::EarlyQuitUpdateCB(STcpMsg<SNSEarlyQuitUpdateNotification> const&): x0 this, x1 msg; [x1+8] -> the
+    // update (lockout_rules.h, ReadUpdate). First word: str x20,[sp,#-0x20]!
+    {"EqUpdateCB",
+     "_ZN10NRadEngine8NRadGame11CR15NetGame17EarlyQuitUpdateCBERKNS_7STcpMsgINS_30SNSEarlyQuitUpdateNotificationEEE",
+     0x0126ac50, 260, 0xf81e0ff4},
+    // CR15NetGame::LoadEarlyQuitPenalty(): x0 this. The same from the player's profile, at login; it knows no expiry (-1).
+    // First word: stp x27,x26,[sp,#-0x50]!
+    {"EqLoad", "_ZN10NRadEngine8NRadGame11CR15NetGame20LoadEarlyQuitPenaltyEv", 0x0126c958, 456, 0xa9bb6bfb},
     // CR15NetEarlyQuitPenaltyExpression::operator()(SOutput&, SScriptThread&) const: x0 this, x1 out, x2 thread.
     // First word: stp x27,x26,[sp,#-0x50]!
     {"EqExpression",

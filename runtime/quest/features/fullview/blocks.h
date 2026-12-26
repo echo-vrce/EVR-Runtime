@@ -66,6 +66,7 @@ public:
         draws_ = std::move(draws), sizes_ = std::move(sizes);
         return true;
     }
+    void SetNear(float metres) { sight_.SetNear(metres); }
     std::size_t Draws() const { return draws_.size(); }
     std::size_t Count() const { return sizes_.size(); }
 

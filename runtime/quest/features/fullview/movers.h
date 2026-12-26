@@ -61,6 +61,7 @@ public:
         parts_ = std::move(parts);
         return true;
     }
+    void SetNear(float metres) { sight_.SetNear(metres); }
     std::size_t Parts() const { return parts_.size(); }
 
     /// Fills look->seen for this eye; empty when the table does not know the place.

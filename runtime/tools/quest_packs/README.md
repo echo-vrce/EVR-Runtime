@@ -8,7 +8,8 @@ is made from the game's files: it never goes to git, GitHub or a release.
     python -I combat_sound.py   --work <work> --line runtime/combatpack/circuit_breaker.wav
     python -I build_content.py  --work <work> --out <out> --slim <slim.cpp, built with -O2>
     python -I sight.py ...           # its own text says how: puts afk/evr_sight.bin, _movers.bin and _blocks.bin into content-xmas.zip (minutes of ray casting)
-                                     # and again with --combat <content-combat.zip>: afk/evr_sight_combat*.bin
+    python see.py ...                # the tables for use with combat, afk/evr_sight_combat*.bin, by drawing the lobby on a graphics card;
+                                     # its own text says how. Pieces hide each other in these, and combat's own pieces are in them
     python -I build_chassis.py  --pc <PC cosmetics.zip, unpacked> --base <work>/base/_data/5932408047/rad15/android
                                 --astcenc astcenc.exe --decimate <decimate.cpp, built with -O2> --tmp <folder> --out <models>   # minutes
     python -I build_textures.py --work <work> --pc <PC packs> --cosmetics cosmetics.zip --astcenc astcenc.exe --frost <the Christmas overlay, a picture> --models <models> --out <out>

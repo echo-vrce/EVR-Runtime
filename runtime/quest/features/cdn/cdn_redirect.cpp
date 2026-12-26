@@ -17,6 +17,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "features/cdn/cdn_sight.h"
 #include "hook/import_hook.h"
 #include "platform/platform.h"
 #include "platform/private_dir.h"
@@ -249,6 +250,8 @@ std::string Resolve(const char* path) {
 
 std::string SideBytes(const std::string& name) {
     if (g_state.load(std::memory_order_acquire) != kReady) return {};
+    if (g_use.ownSight)
+        if (std::string own = OwnSight(name); !own.empty()) return own;
     const auto it = g_use.side.find(name);
     return it == g_use.side.end() ? std::string() : evr::ReadFile(it->second);
 }

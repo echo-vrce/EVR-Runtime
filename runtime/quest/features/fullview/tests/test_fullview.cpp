@@ -196,6 +196,39 @@ TEST(Sight, AnotherLevelIsLeftAlone) {
     for (std::uint16_t v : m) EXPECT_EQ(v, 0xffff);
 }
 
+// Combat's part: a list and a table of its own, used only beside the Christmas lobby.
+TEST(Sight, CombatsPartHasATableOfItsOwn) {
+    std::vector<unsigned char> self(0x280), entries(12 * 16);
+    std::vector<std::uint16_t> masks(12, 0x55);
+    for (std::uint32_t i = 0; i < 12; ++i) {  // three more than the table has, as the lights of the real list
+        const std::uint16_t piece = std::uint16_t(i), flags = 1;
+        std::memcpy(&entries[i * 16], &piece, 2), std::memcpy(&entries[i * 16 + 2], &flags, 2), std::memcpy(&entries[i * 16 + 8], &i, 4);
+    }
+    const std::uint16_t n = 12;
+    void *m = masks.data(), *e = entries.data(), *f = &entries;
+    std::memcpy(&self[0xf4], &n, 2), std::memcpy(&self[0x150], &m, 8), std::memcpy(&self[0xf8], &e, 8), std::memcpy(&self[0x140], &f, 8);
+    const auto place = [](std::uint32_t h, float* o) { o[0] = h * 10.f + 1, o[1] = o[2] = 1, o[3] = 1.7f; };
+    const auto ask = [&](float x, bool lobby) { return HideCombatForTest(self.data(), [] { return Table(); }, x, 1, 1, lobby, place); };
+    const std::vector<std::uint16_t> before = masks;
+    EXPECT_FALSE(ask(1, true));  // reads the table
+    EXPECT_FALSE(ask(1, false));
+    EXPECT_FALSE(ask(5000, true));  // a place it does not know
+    EXPECT_EQ(masks, before);
+    EXPECT_TRUE(ask(1, true));
+    int hidden = 0;
+    for (int i = 0; i < 12; ++i) {
+        EXPECT_TRUE(masks[i] == 0 || masks[i] == 0xffff) << i;
+        if (i >= 9) EXPECT_EQ(masks[i], 0xffff) << i;
+        hidden += masks[i] == 0;
+    }
+    EXPECT_GT(hidden, 0);
+    masks.assign(12, 0x55);
+    const std::uint16_t few = 4;  // another level's
+    std::memcpy(&self[0xf4], &few, 2);
+    EXPECT_FALSE(ask(1, true));
+    EXPECT_EQ(masks, before);
+}
+
 // Models drawn whole or not at all: two parts of model 7 at the origin (the second is seen from no cell of row 1), and model 8.
 namespace {
 std::string MoversTable() {

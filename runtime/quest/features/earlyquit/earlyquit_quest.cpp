@@ -1,4 +1,4 @@
-// The early-quit lockout on Quest: install, the three detours, the frame step. Logic: earlyquit_core.cpp.
+// The early-quit lockout on Quest: install, the four detours, the frame step. Logic: earlyquit_core.cpp.
 #include "features/earlyquit/earlyquit_quest.h"
 
 #include <dlfcn.h>
@@ -97,31 +97,22 @@ uint64_t* FlagsOf(void* netGame) {
     return SafeRead(p, &probe, 8) ? reinterpret_cast<uint64_t*>(p) : nullptr;
 }
 
-// SetEarlyQuitPenaltyLevel(this, stamp, expiry, quits, steady, steadyQuits, level, steadyLevel).
-Ret DSetter(EVR_EQ_ARGS) {
-    const uint64_t n = ++g_calls[P::kSetter];
-    auto* netGame = reinterpret_cast<uint8_t*>(a0);
-    if (netGame == nullptr) return Orig(P::kSetter, EVR_EQ_PASS);
-    // Guard (lane CS1): ReadBefore reads this+kHeldStamp (8) and this+kEarlyQuits (4); unreadable = pass through.
-    static guard::Site s_site("SetEarlyQuitPenaltyLevel");
-    if (!guard::Probe(s_site, a0 + field::kHeldStamp, field::kEarlyQuits + 4 - field::kHeldStamp))
-        return Orig(P::kSetter, EVR_EQ_PASS);
-    const Before before = ReadBefore(netGame);
-    const Ret r = Orig(P::kSetter, EVR_EQ_PASS);
-    const int64_t stamp = static_cast<int64_t>(a1), expiry = static_cast<int64_t>(a2);
-    const int32_t quits = static_cast<int32_t>(a3);
+// What the PC's setter hook does, after the game took (or dropped) an update.
+void AfterStock(uint8_t* netGame, const Before& before, const Update& u, const char* from) {
+    static std::atomic<uint64_t> s_updates{0};
     const int64_t now = static_cast<int64_t>(std::time(nullptr));
-    const Outcome o = Decide(before, stamp, expiry, quits, now);
+    const Outcome o = Decide(before, u.stamp, u.expiry, u.earlyQuits, now);
     g_netGame.store(netGame);
     const bool b = g_stageB.load();
+    const uint64_t n = ++s_updates;
     if (n <= 64)
-        log::Log("earlyquit setter #%llu stamp=%lld held=%lld expiry=%lld now=%lld level=%u early_quits=%d taken=%d "
+        log::Log("earlyquit %s #%llu stamp=%lld held=%lld expiry=%lld now=%lld level=%u early_quits=%d taken=%d "
                  "lockout_s=%lld new_quit=%d stage=%s",
-                 static_cast<ull>(n), static_cast<long long>(stamp), static_cast<long long>(before.held),
-                 static_cast<long long>(expiry), static_cast<long long>(now), static_cast<unsigned>(a6 & 0xff), quits,
-                 o.lockout.take ? 1 : 0, static_cast<long long>(o.lockout.running ? o.lockout.expiry - now : 0),
-                 o.newQuit ? 1 : 0, b ? "B" : "A");
-    if (!b || !o.lockout.take) return r;
+                 from, static_cast<ull>(n), static_cast<long long>(u.stamp), static_cast<long long>(before.held),
+                 static_cast<long long>(u.expiry), static_cast<long long>(now), static_cast<unsigned>(u.penaltyLevel),
+                 u.earlyQuits, o.lockout.take ? 1 : 0,
+                 static_cast<long long>(o.lockout.running ? o.lockout.expiry - now : 0), o.newQuit ? 1 : 0, b ? "B" : "A");
+    if (!b || !o.lockout.take) return;
     uint64_t* flags = FlagsOf(netGame);
     ApplyOutcome(netGame, flags, o);
     if (o.noticeDue && scriptpatches::On() && !g_noticePending.exchange(true)) {
@@ -130,10 +121,52 @@ Ret DSetter(EVR_EQ_ARGS) {
     }
     if (o.newQuit && flags != nullptr) {
         g_atlasReported.store(true);
-        log::Log("earlyquit warning from Atlas (%d -> %d)", before.quitsBefore, quits);
+        log::Log("earlyquit warning from Atlas (%d -> %d)", before.quitsBefore, u.earlyQuits);
     }
-    // The stock setter raised the event (when the counters changed) before the expiry was in place: raise it again.
+    // The game raised the event before the expiry was in place: raise it again.
     if (DispatchFn d = g_dispatch.load()) d(netGame, P::kPenaltyEvent);
+}
+
+// The fields ReadBefore needs, readable.
+bool Readable(guard::Site& site, uint64_t netGame) {
+    return netGame != 0 &&
+           guard::Probe(site, netGame + field::kHeldStamp, field::kEarlyQuits + 4 - field::kHeldStamp);
+}
+
+// EarlyQuitUpdateCB(this, msg): msg+8 -> the update.
+Ret DUpdate(EVR_EQ_ARGS) {
+    ++g_calls[P::kUpdate];
+    static guard::Site s_site("EarlyQuitUpdateCB");
+    uint64_t payload = 0;
+    uint8_t bytes[kUpdateBytes];
+    Update u;
+    // Read before the game's code: the message is not ours to keep.
+    const bool ok = Readable(s_site, a0) && SafeRead(a1 + 8, &payload, 8) && SafeRead(payload, bytes, sizeof bytes) &&
+                    ReadUpdate(bytes, sizeof bytes, u);
+    if (!ok) return Orig(P::kUpdate, EVR_EQ_PASS);
+    auto* netGame = reinterpret_cast<uint8_t*>(a0);
+    const Before before = ReadBefore(netGame);
+    const Ret r = Orig(P::kUpdate, EVR_EQ_PASS);
+    AfterStock(netGame, before, u, "update");
+    return r;
+}
+
+// LoadEarlyQuitPenalty(this): the counters come from the profile, so they are read back from the game's fields.
+Ret DLoad(EVR_EQ_ARGS) {
+    ++g_calls[P::kLoad];
+    static guard::Site s_site("LoadEarlyQuitPenalty");
+    if (!Readable(s_site, a0)) return Orig(P::kLoad, EVR_EQ_PASS);
+    auto* netGame = reinterpret_cast<uint8_t*>(a0);
+    const Before before = ReadBefore(netGame);
+    const Ret r = Orig(P::kLoad, EVR_EQ_PASS);
+    const Before after = ReadBefore(netGame);
+    g_netGame.store(netGame);
+    if (after.held == before.held) return r;  // the profile has nothing newer: the game kept its state, so do we
+    Update u;
+    u.stamp = after.held;
+    u.expiry = -1;
+    u.earlyQuits = after.quitsBefore;
+    AfterStock(netGame, before, u, "profile");
     return r;
 }
 
@@ -170,7 +203,7 @@ Ret DFlagsCallback(EVR_EQ_ARGS) {
     return r;
 }
 
-constexpr Fn kDetours[P::kPinCount] = {DSetter, DExpression, DFlagsCallback};
+constexpr Fn kDetours[P::kPinCount] = {DUpdate, DLoad, DExpression, DFlagsCallback};
 
 bool Hook(int id, void* target) {
     const hook::Result r = hook::Install(target, reinterpret_cast<void*>(kDetours[id]), const_cast<void**>(&g_orig[id]));
@@ -207,7 +240,7 @@ void PatchMask(uint32_t* word, InstallResult& out) {
 
 InstallResult InstallAt(const Targets& t, bool stageB) {
     InstallResult out;
-    void* targets[P::kPinCount] = {t.setter, t.expression, t.flagsCallback};
+    void* targets[P::kPinCount] = {t.update, t.load, t.expression, t.flagsCallback};
     for (int i = 0; i < P::kPinCount; ++i)
         if (targets[i] != nullptr && Hook(i, targets[i])) ++out.observers;
     uint64_t ev = 0;
@@ -225,14 +258,14 @@ InstallResult InstallAt(const Targets& t, bool stageB) {
         evr::OnComponentEvent(&OnButton);
         evr::OnActorEnabled(&OnBarActor);
     }
-    log::Log("earlyquit installed observers=%d/3 stage=%s flags_mask=%d redispatch=%d", out.observers,
-             stageB ? "B" : "A", out.flagsPatched ? 1 : 0, out.redispatch ? 1 : 0);
+    log::Log("earlyquit installed observers=%d/%d stage=%s flags_mask=%d redispatch=%d", out.observers,
+             static_cast<int>(P::kPinCount), stageB ? "B" : "A", out.flagsPatched ? 1 : 0, out.redispatch ? 1 : 0);
     return out;
 }
 
 InstallResult Install(void* libr15, uint64_t bias, const std::string& root) {
     Targets t;
-    void** slots[P::kPinCount] = {&t.setter, &t.expression, &t.flagsCallback};
+    void** slots[P::kPinCount] = {&t.update, &t.load, &t.expression, &t.flagsCallback};
     for (int i = 0; i < P::kPinCount; ++i) {
         const auto& pin = P::kPins[i];
         void* p = libr15 ? dlsym(libr15, pin.mangled) : nullptr;

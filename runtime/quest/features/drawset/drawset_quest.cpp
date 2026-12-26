@@ -3,8 +3,8 @@
 #include <dlfcn.h>
 
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
-#include <iterator>
 
 #include "features/arena/in_arena.h"
 #include "game/switches.h"
@@ -38,18 +38,20 @@ constexpr u64 kGraphicsSlot = 0x370f360, kFrame = 0xb70;  // the frame's number,
 
 // CGDescriptorSetRef: the set, then two tables of offsets (their data first, their count at 0x30), then the key's hash.
 constexpr u64 kFirst = 0x8, kSecond = 0x40, kRoom = 0x8, kSize = 0x30, kHash = 0x78, kRefSize = 0x80;
-constexpr u64 kSetCount = 0x1c, kSetFree = 0x30;  // CGDescriptorSet
+constexpr u64 kSetCount = 0x1c, kSetUsed = 0x28, kSetFree = 0x30;  // CGDescriptorSet; Used: the frame it was last drawn with
 constexpr u64 kOurs = 0x7e55e7d0e5e7ca11ull;      // stands where the hash does while a reference is ours
 static_assert(kFirst + kRoom + kInputs * 4 <= kFirst + kSize && kSecond + kSize < kHash);
 
+// What a thread asked for in the last frames. A draw's place is its key's hash, two sets to a place.
+constexpr u32 kPlaces = 512, kWays = 2;
 struct Known {
-    u64 frame;
+    u64 hash, frame;
     void *cache, *layout, *set;
     Input in[kInputs];
 };
 struct Memo {
-    Known known[4];
-    u32 next, last;
+    Known* known;  // kPlaces * kWays, made at the first draw and kept: the threads that draw live as long as the game
+    Known* last;   // the draw before often asks for the same
     u64 frame, draws, reused;
 };
 thread_local Memo t_memo;
@@ -82,13 +84,31 @@ void Tell(u64 frame) {
     every.store(9000);
     const u64 draws = g_draws.exchange(0), reused = g_reused.exchange(0), frames = frame - told;
     if (draws != 0)
-        log::Log("drawset: %llu draws a frame, %llu of them with the set of the draw before (%llu frames)", static_cast<unsigned long long>(draws / frames),
+        log::Log("drawset: %llu draws a frame, %llu of them with a set known here (%llu frames)", static_cast<unsigned long long>(draws / frames),
                  static_cast<unsigned long long>(reused / frames), static_cast<unsigned long long>(frames));
 }
 
 void Differs() {
     g_wrong.fetch_add(1);
     if (g_on.exchange(false)) log::Log("drawset: off: the game's offsets are not the ones worked out here");
+}
+
+u64 Hash(const void* layout, const Input* in) {
+    u64 h = reinterpret_cast<u64>(layout);
+    const auto mix = [&h](u64 v) { h = (h ^ v) * 0x9e3779b97f4a7c15ull, h ^= h >> 32; };
+    for (std::size_t i = 0; i < kInputs; ++i) {
+        mix(in[i].handle), mix(in[i].resource), mix(in[i].type ^ in[i].more << 32);
+        if (static_cast<u32>(in[i].type) != 8) mix(in[i].offset), mix(in[i].offset2);
+    }
+    return h;
+}
+
+// InvalidateDescriptorSets (once a frame) drops a set nobody holds after six frames without a draw. One drawn with here at most three
+// frames ago is there still, and carries that frame or a later one.
+bool Lives(const Known& k, u64 frame) {
+    if (k.frame == frame) return true;
+    const u64 used = __atomic_load_n(&At<u64>(k.set, kSetUsed), __ATOMIC_ACQUIRE);
+    return frame - k.frame <= kKeep && used >= k.frame && used <= frame;
 }
 
 const u64* Frame() { return reinterpret_cast<const u64*>(*reinterpret_cast<const u64*>(g_bias + kGraphicsSlot) + kFrame); }
@@ -155,15 +175,19 @@ void Get(void* cache, void* layout, const Input* in, std::size_t n, void* ref) {
     u32 *first = &At<u32>(ref, kFirst + kRoom), *second = &At<u32>(ref, kSecond + kRoom);
     const u32 count = Offsets(in, n, first, second);
     At<u64>(ref, kFirst + kSize) = At<u64>(ref, kSecond + kSize) = count;
-    // Within a frame a set that was drawn with stays: InvalidateDescriptorSets drops those not drawn with for six.
-    for (u32 i = 0; i < std::size(m.known); ++i) {
-        const u32 at = (m.last + i) % std::size(m.known);
-        Known& k = m.known[at];
-        if (k.set == nullptr || k.frame != frame || k.cache != cache || k.layout != layout || !SameKey(k.in, in)) continue;
-        m.last = at, ++m.reused;
+    if (m.known == nullptr) m.known = static_cast<Known*>(std::calloc(kPlaces * kWays, sizeof(Known)));
+    const auto use = [&](Known& k) {
+        k.frame = frame, m.last = &k, ++m.reused;
         Hold(k.set);
         At<void*>(ref, 0) = k.set;
-        return;
+    };
+    if (Known* k = m.last; k != nullptr && k->frame == frame && k->cache == cache && k->layout == layout && SameKey(k->in, in)) return use(*k);
+    const u64 hash = Hash(layout, in);
+    Known* const place = m.known != nullptr ? m.known + (hash >> 20) % kPlaces * kWays : nullptr;
+    for (u32 i = 0; place != nullptr && i < kWays; ++i) {
+        Known& k = place[i];
+        if (k.set == nullptr || k.hash != hash || k.cache != cache || k.layout != layout || !Lives(k, frame) || !SameKey(k.in, in)) continue;
+        return use(k);
     }
     alignas(16) u8 whole[kRefSize];
     g_call.make(whole, nullptr);
@@ -177,10 +201,10 @@ void Get(void* cache, void* layout, const Input* in, std::size_t n, void* ref) {
                 std::memcpy(first, At<void*>(whole, kFirst), a * 4), std::memcpy(second, At<void*>(whole, kSecond), b * 4);
                 At<u64>(ref, kFirst + kSize) = a, At<u64>(ref, kSecond + kSize) = b;
             }
-        } else {
-            m.last = m.next, m.next = (m.next + 1) % std::size(m.known);
-            Known& k = m.known[m.last];
-            k.frame = frame, k.cache = cache, k.layout = layout, k.set = set;
+        } else if (place != nullptr) {
+            Known& k = place[place[1].frame < place[0].frame];  // the one unused for longer
+            m.last = &k;
+            k.hash = hash, k.frame = frame, k.cache = cache, k.layout = layout, k.set = set;
             std::memcpy(k.in, in, sizeof k.in);
         }
         Hold(set);
@@ -191,6 +215,7 @@ void Get(void* cache, void* layout, const Input* in, std::size_t n, void* ref) {
 
 void SetForTest(const Calls& calls) {
     g_call = calls;
+    std::free(t_memo.known);
     t_memo = {};
     g_draws = g_reused = g_wrong = g_told = 0;
 }
@@ -221,7 +246,7 @@ void Install(void* lib, u64 bias, const std::string& root) {
         *h.next = before;
     }
     g_on.store(true, std::memory_order_release);
-    log::Log("drawset: on: draws of a frame share the set of the draw before");
+    log::Log("drawset: on: a set asked for in the last frames is not looked up again");
 }
 
 }  // namespace evr::quest::drawset

@@ -41,6 +41,7 @@ struct InUse {
     std::vector<std::uint64_t> names;         // new texture names the merged manifest lists
     bool chassis = false;                     // the light Delta-13 and Jack models are in the merged manifest
     bool friends = false;                     // the FRIENDS panel's pictures are in the merged manifest
+    bool ownSight = false;                    // the runtime's own evr_sight tables fit these packs (cdn_sight.h)
 };
 
 /// Decides what is used and writes the merged manifest to `servedDir`. `month`, `day`: today. `friends`: with the FRIENDS

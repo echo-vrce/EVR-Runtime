@@ -75,7 +75,9 @@ add_library(evr_quest_zstd STATIC ${EVRQ_ZSTD_SRC})
 target_include_directories(evr_quest_zstd PUBLIC ${evrq_zstd_SOURCE_DIR}/lib)
 target_compile_options(evr_quest_zstd PRIVATE -w)
 add_library(evr_quest_cdn_store STATIC features/cdn/cdn_net.cpp features/cdn/cdn_store_quest.cpp
-    features/cdn/cdn_content_quest.cpp features/cdn/cdn_redirect.cpp)
+    features/cdn/cdn_content_quest.cpp features/cdn/cdn_redirect.cpp
+    features/cdn/cdn_sight.cpp features/cdn/cdn_sight_data.S)
+set_property(SOURCE features/cdn/cdn_sight_data.S PROPERTY INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}/features/cdn)
 target_include_directories(evr_quest_cdn_store PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../include
     ${CMAKE_CURRENT_SOURCE_DIR}/../src)
 target_link_libraries(evr_quest_cdn_store PUBLIC evr_quest_core evr_quest_platform evr_quest_zstd nlohmann_json::nlohmann_json z)
@@ -120,7 +122,7 @@ target_sources(evr-runtime PRIVATE features/combat/combat_quest.cpp features/map
 target_sources(evr-runtime PRIVATE features/profiler/profiler_quest.cpp features/profiler/draw_census.cpp features/pipelines/pipelines_quest.cpp
     features/sharpmenu/sharpmenu_quest.cpp features/nullbuffers/nullbuffers_quest.cpp
     features/gameheap/gameheap_quest.cpp
-    features/fullview/fullview_quest.cpp features/drawset/drawset_quest.cpp features/settingspage/settingspage_quest.cpp
+    features/fullview/fullview_quest.cpp features/drawset/drawset_quest.cpp features/vkheap/vkheap_quest.cpp features/settingspage/settingspage_quest.cpp
     features/quit/quit_quest.cpp features/effects/effects_quest.cpp features/arena/arena_quest.cpp
     features/foveation/foveation_quest.cpp
     features/permissions/permissions_quest.cpp)

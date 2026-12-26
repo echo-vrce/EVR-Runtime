@@ -90,7 +90,8 @@ def make(out):
     xmas = content("xmas", {**set_files(STOCK, [(1, 20, b"xmas twenty"), (3, 2, b"xmas new"), (4, LOBBY, b"xmas lobby")], 1),
                             **set_files(SECOND, [(3, 1, b"xmas over combat")], 1),
                             "afk/season.xmas": b"", "afk/decals.bin": b"decals of xmas",
-                            "afk/evr_sight.bin": b"seen", "afk/evr_sight_combat.bin": b"seen with combat"}, base,
+                            "afk/evr_sight.bin": b"seen", "afk/evr_sight_combat.bin": b"seen with combat",
+                            "afk/evr_sight_combat_pieces.bin": b"combat's pieces"}, base,
                    order=5,  # below combat: it must come last all the same
                    season={"from": "12-01", "to": "01-07"},
                    **{"with": {"combat": [SECOND]}})

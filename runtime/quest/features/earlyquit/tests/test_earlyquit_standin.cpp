@@ -41,7 +41,7 @@ extern "C" __attribute__((noinline)) void eq_standin_dispatch(void* /*netGame*/,
 }
 
 // Stock SetEarlyQuitPenaltyLevel on Quest (0x126ad54..0x126ae1c), in C++.
-extern "C" __attribute__((noinline)) void eq_standin_setter(std::uint8_t* ng, std::int64_t stamp, std::int64_t /*expiry*/,
+static inline __attribute__((always_inline)) void eq_standin_setter(std::uint8_t* ng, std::int64_t stamp, std::int64_t /*expiry*/,
                                                            std::uint32_t q, std::uint32_t s, std::uint32_t sq,
                                                            std::uint8_t lvl, std::uint8_t slvl) {
     std::int64_t held;
@@ -67,6 +67,26 @@ extern "C" __attribute__((noinline)) void eq_standin_setter(std::uint8_t* ng, st
     eq_standin_dispatch(ng, P::kPenaltyEvent);
 }
 
+// As in the game: nothing calls the setter itself, its body is inside these two (always_inline above).
+// Stock EarlyQuitUpdateCB (0x126ac50): the update without its expiry, then the event once more in any case.
+extern "C" __attribute__((noinline)) void eq_standin_update_cb(std::uint8_t* ng, const void* msg) {
+    const std::uint8_t* p;
+    std::memcpy(&p, static_cast<const std::uint8_t*>(msg) + 8, 8);
+    std::int64_t stamp;
+    std::uint32_t c[3];
+    std::memcpy(&stamp, p + 0x18, 8);
+    std::memcpy(c, p + 0x28, 12);
+    eq_standin_setter(ng, stamp, -1, c[0], c[1], c[2], p[0x34], p[0x35]);
+    eq_standin_dispatch(ng, P::kPenaltyEvent);
+}
+
+// Stock LoadEarlyQuitPenalty (0x126c958): stamp and counters of the player's profile.
+std::int64_t g_profileStamp = -1;
+std::uint32_t g_profileQuits = 0;
+extern "C" __attribute__((noinline)) void eq_standin_load(std::uint8_t* ng) {
+    eq_standin_setter(ng, g_profileStamp, -1, g_profileQuits, 0, 0, 0, 0);
+}
+
 // Stock CR15NetEarlyQuitPenaltyExpression::operator() on Quest (0x2321ba0..0x2321d1c), the fields it writes.
 extern "C" __attribute__((noinline)) void eq_standin_expression(void* /*self*/, std::uint8_t* out, void* /*thread*/) {
     const std::int64_t expiry = Get64(0x64828), now = static_cast<std::int64_t>(std::time(nullptr));
@@ -78,14 +98,32 @@ extern "C" __attribute__((noinline)) void eq_standin_expression(void* /*self*/, 
 }
 
 namespace {
-using SetterFn = void (*)(std::uint8_t*, std::int64_t, std::int64_t, std::uint32_t, std::uint32_t, std::uint32_t,
-                          std::uint8_t, std::uint8_t);
+using UpdateFn = void (*)(std::uint8_t*, const void*);
+using LoadFn = void (*)(std::uint8_t*);
 using ExprFn = void (*)(void*, std::uint8_t*, void*);
 using FlagsFn = void (*)(void*, const void*);
-SetterFn volatile g_setter = eq_standin_setter;
+UpdateFn volatile g_updateCb = eq_standin_update_cb;
+LoadFn volatile g_load = eq_standin_load;
 ExprFn volatile g_expr = eq_standin_expression;
 FlagsFn volatile g_flagsCb = eq_standin_flags_cb;
 
+// One message as Atlas sends it, 0x38 bytes.
+void Send(std::int64_t stamp, std::int64_t expiry, std::uint32_t quits) {
+    std::uint8_t p[0x38] = {};
+    std::memcpy(p + 0x18, &stamp, 8);
+    std::memcpy(p + 0x20, &expiry, 8);
+    std::memcpy(p + 0x28, &quits, 4);
+    struct {
+        std::uint64_t pad;
+        std::uint8_t* p;
+    } msg{0, p};
+    g_updateCb(g_ng.data(), &msg);
+}
+void LoadProfile(std::int64_t stamp, std::uint32_t quits) {
+    g_profileStamp = stamp;
+    g_profileQuits = quits;
+    g_load(g_ng.data());
+}
 std::uint8_t RunExpression(std::int64_t* secs) {
     std::uint8_t out[0x30] = {};
     g_expr(nullptr, out, nullptr);
@@ -112,22 +150,23 @@ TEST(EarlyQuitStandIn, StageAObservesAndChangesNothing) {
     Put64(0x64820, -1);
     ASSERT_EQ(*MaskWord(), P::kFlagsMaskStock);  // positive control: the stand-in carries the game's mask word
     eq::Targets t;
-    t.setter = reinterpret_cast<void*>(&eq_standin_setter);
+    t.update = reinterpret_cast<void*>(&eq_standin_update_cb);
+    t.load = reinterpret_cast<void*>(&eq_standin_load);
     t.expression = reinterpret_cast<void*>(&eq_standin_expression);
     t.flagsCallback = reinterpret_cast<void*>(&eq_standin_flags_cb);
     t.dispatch = reinterpret_cast<void*>(&eq_standin_dispatch);
     t.eventWord = &g_eventWord;
     t.maskWord = MaskWord();
     const eq::InstallResult r = eq::InstallAt(t, false);
-    EXPECT_EQ(r.observers, 3);
+    EXPECT_EQ(r.observers, 4);
     EXPECT_TRUE(r.redispatch);
     EXPECT_FALSE(r.flagsPatched);
     const std::int64_t now = std::time(nullptr);
-    g_setter(g_ng.data(), 100, now + 600, 0, 0, 0, 0, 0);
+    Send(100, now + 600, 0);
     EXPECT_EQ(Get64(0x64820), 100);
     EXPECT_EQ(Get64(0x64828), -1);  // stock: no countdown
     EXPECT_EQ(g_flags, 0u);
-    EXPECT_EQ(g_dispatches, 0);
+    EXPECT_EQ(g_dispatches, 1);  // the callback's own
     std::int64_t secs = -1;
     EXPECT_EQ(RunExpression(&secs), 0);
     EXPECT_EQ(secs, 0);
@@ -145,10 +184,10 @@ TEST(EarlyQuitStandIn, StageBCountdownRedispatchAndMask) {
     EXPECT_TRUE(r.flagsPatched);
     EXPECT_EQ(*MaskWord(), P::kFlagsMaskOurs);
     const std::int64_t now = std::time(nullptr);
-    g_setter(g_ng.data(), 200, now + 600, 0, 0, 0, 0, 0);
+    Send(200, now + 600, 0);
     EXPECT_GE(Get64(0x64828), now + 600);
     EXPECT_NE(g_flags & eq::field::kRunningBit, 0u);
-    EXPECT_EQ(g_dispatches, 1);  // ours only: the counters did not change, so the stock setter raised nothing
+    EXPECT_EQ(g_dispatches, 3);  // one of stage A's update, the callback's own, ours
     EXPECT_EQ(g_lastHash, P::kPenaltyEvent);
     std::int64_t secs = 0;
     EXPECT_EQ(RunExpression(&secs), 1);
@@ -160,23 +199,23 @@ TEST(EarlyQuitStandIn, StageBCountdownRedispatchAndMask) {
 }
 
 TEST(EarlyQuitStandIn, StageBClearAndDroppedUpdate) {
-    g_setter(g_ng.data(), 300, 0, 0, 0, 0, 0, 0);
+    Send(300, 0, 0);
     EXPECT_EQ(Get64(0x64828), -1);
     EXPECT_EQ(g_flags & eq::field::kRunningBit, 0u);
     std::int64_t secs = 1;
     EXPECT_EQ(RunExpression(&secs), 0);
     const int before = g_dispatches;
     Put64(0x64828, 12345);
-    g_setter(g_ng.data(), 250, std::time(nullptr) + 600, 3, 0, 0, 0, 0);  // older stamp: the game drops it
+    Send(250, std::time(nullptr) + 600, 3);  // older stamp: the game drops it
     EXPECT_EQ(Get64(0x64828), 12345);
-    EXPECT_EQ(g_dispatches, before);
+    EXPECT_EQ(g_dispatches, before + 1);  // the callback's own, none of ours
     Put64(0x64828, -1);
 }
 
 TEST(EarlyQuitStandIn, NewQuitKeepsTheWarningUntilContinue) {
     const int before = g_dispatches;
-    g_setter(g_ng.data(), 400, 0, 1, 0, 0, 0, 0);  // 0 -> 1, held 300: a new early quit
-    EXPECT_EQ(g_dispatches, before + 2);         // the stock raise (counters changed) and ours
+    Send(400, 0, 1);  // 0 -> 1, held 300: a new early quit
+    EXPECT_EQ(g_dispatches, before + 3);         // the counters changed, the callback's own, ours
     EXPECT_NE(g_flags & evr_earlyquit::kWarningBit, 0u);
     eq::OnFrame();
     EXPECT_NE(g_flags & evr_earlyquit::kWarningBit, 0u);  // reported: stays
@@ -189,8 +228,27 @@ TEST(EarlyQuitStandIn, NewQuitKeepsTheWarningUntilContinue) {
 
 TEST(EarlyQuitStandIn, LoginCountIsNotANewQuit) {
     Put64(0x64820, -1);
-    g_setter(g_ng.data(), 500, 0, 10, 0, 0, 0, 0);
+    Send(500, 0, 10);
     EXPECT_EQ(g_flags & evr_earlyquit::kWarningBit, 0u);
+}
+
+// The login: the profile first (no expiry), then the message with the lockout still running.
+TEST(EarlyQuitStandIn, ALockoutRunningAtLoginShows) {
+    Put64(0x64820, -1);
+    Put64(0x64828, -1);
+    g_flags = 0;
+    LoadProfile(600, 79);
+    std::int64_t secs = 1;
+    EXPECT_EQ(RunExpression(&secs), 0);
+    EXPECT_EQ(g_flags & evr_earlyquit::kWarningBit, 0u);  // 79 old quits are no new one
+    Send(601, std::time(nullptr) + 619, 79);
+    EXPECT_EQ(RunExpression(&secs), 1);
+    EXPECT_GT(secs, 609);
+    EXPECT_LE(secs, 619);
+    LoadProfile(600, 79);  // the profile again, older than what is held: the countdown stays
+    EXPECT_EQ(RunExpression(&secs), 1);
+    Send(602, 0, 79);  // over
+    EXPECT_EQ(RunExpression(&secs), 0);
 }
 
 TEST(EarlyQuitStandIn, InstallGateFollowsTheSwitchFile) {

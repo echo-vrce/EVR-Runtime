@@ -35,7 +35,10 @@ inline bool EyeOf(const Matrix& m, Point* eye) {
 
 class Sight {
 public:
-    static constexpr float kNear = 0.35f;  // metres around the eye whose cells count too: both eyes, and a frame of movement
+    /// Metres around the eye whose cells count too: both eyes, and a frame of movement. Less for a table made by drawing (see.py),
+    /// whose cells were looked at from their corners.
+    static constexpr float kNear = 0.35f, kNearDrawn = 0.12f;
+    void SetNear(float metres) { near_ = metres; }
 
     bool Read(std::string bytes) {
         pieces_ = 0;
@@ -82,7 +85,7 @@ public:
         seen->resize(stride_);
         int done[8], n = 0;
         for (int k = 0; k < 8; ++k) {
-            const int r = Row({eye.x + (k & 1 ? kNear : -kNear), eye.y + (k & 2 ? kNear : -kNear), eye.z + (k & 4 ? kNear : -kNear)});
+            const int r = Row({eye.x + (k & 1 ? near_ : -near_), eye.y + (k & 2 ? near_ : -near_), eye.z + (k & 4 ? near_ : -near_)});
             bool had = r < 0;
             for (int i = 0; i < n; ++i) had |= done[i] == r;
             if (had) continue;
@@ -127,7 +130,7 @@ private:
     }
 
     std::string bytes_;
-    float lo_[3] = {}, cell_ = 1;
+    float lo_[3] = {}, cell_ = 1, near_ = kNear;
     std::size_t n_[3] = {}, boxes_ = 0, index_ = 0, rows_ = 0, stride_ = 0;
     std::uint32_t pieces_ = 0;
 };
