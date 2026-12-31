@@ -21,6 +21,7 @@ enum class Where : std::uint8_t { kUnknown, kMenu, kLobby, kMatch };
 
 struct Friend {
   std::uint64_t id = 0;   // Symbol64 of the Nakama user id: the panel's key for a friend
+  std::uint64_t account = 0;  // Discord id, 0 while not known (social/friend_accounts.h)
   std::string userId;     // Nakama user id
   std::string name;       // display name, else username
   std::string avatarUrl;
@@ -47,6 +48,15 @@ class Roster {
   bool IdAt(std::uint32_t row, std::uint64_t* id) const;
   std::uint64_t PartyIdAt(std::uint32_t) const { return 0; }
   const Friend* Find(std::uint64_t id) const;
+  /// The number the game itself gets for a friend: it asks Atlas for their profile by it. The key while it is not known.
+  std::uint64_t GameIdAt(std::uint32_t row) const {
+    return row >= Count() ? 0 : friends_[row].account != 0 ? friends_[row].account : friends_[row].id;
+  }
+  const Friend* FindGameId(std::uint64_t id) const {
+    for (const Friend& f : friends_)
+      if (id != 0 && (f.account == id || f.id == id)) return &f;
+    return nullptr;
+  }
 
   std::vector<Friend> friends_;
 };

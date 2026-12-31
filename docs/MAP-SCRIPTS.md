@@ -52,7 +52,7 @@ This is no promise that every map is harmless: the game itself still reads a map
 
 - Open the project in a version of EchoConstruct that writes script programs, and export it again. There is nothing to compile.
 - PC: the scripts are in the `.kfclvl` as `overlay/scripts/<hash>.ecsp`. `runtime/tools/add_map_scripts.py` puts programs into a map that is
-  already packed. Such a map needs EVR-Runtime 1.0.11. An older one shows the game's own level if the map replaces one; a map with a level
+  already packed. Such a map needs EVR-Runtime 1.0.14. An older one shows the game's own level if the map replaces one; a map with a level
   of its own makes the game crash there.
 - Quest: a content pack holds them as `scripts/<hash>.ecsp`, listed in `pack.json`. The Quest game has fewer steps than the PC game; a
   script that uses a missing one is refused, and the message names the step.

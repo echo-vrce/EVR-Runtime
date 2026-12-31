@@ -112,6 +112,8 @@ The runtime logs it once at start: `features stage B: <name> (default|on-file), 
 | nullbuffers | B | `evr-off-nullbuffers` (off entirely) | `evr-on-nullbuffers` (no change) | zeros in the buffer slots a draw leaves empty (GPU page faults) |
 | fullview | B | `evr-off-fullview` (off entirely) | `evr-on-fullview` (no change) | models that vanish in view: the culling view holds both eyes |
 | drawset | B | `evr-off-drawset` (off entirely) | `evr-on-drawset` (no change) | less work for each draw (`features/drawset`) |
+| leandraw | B | `evr-off-leandraw` (off entirely) | `evr-on-leandraw` (no change) | no unused tables for each draw (`features/leandraw`) |
+| framewait | B | `evr-off-framewait` (off entirely) | `evr-on-framewait` (no change) | a slow frame does not wait for the display on top (`features/framewait`) |
 | sharpmenu | B | `evr-off-sharpmenu` (off entirely) | `evr-on-sharpmenu` (no change) | the headset sharpens the menu's image |
 | foveation | B | `evr-off-foveation` (off entirely) | `evr-on-foveation` (no change) | Echo's own foveation, in Echo Arena only; `evr-test-foveation`: everywhere, for a test |
 | settingspage | B | `evr-off-settingspage` (off entirely) | `evr-on-settingspage` (no change) | the page EVR-Runtime in the settings menu |

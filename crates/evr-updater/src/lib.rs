@@ -4,6 +4,7 @@
 //! ```text
 //! state.json               installed / skipped / pending / last_good / boot_fails
 //! versions/<ver>/...       one fully verified tree per version (the loose folder)
+//! versions/<ver>/feed.json where it came from (`Origin`)
 //! staging/<ver>/...        download in progress, never loaded
 //! ```
 
@@ -21,6 +22,9 @@ pub use session::{Phase, Session, Status};
 pub const LOADER_ABI: u32 = 1;
 /// Boots that fail to reach the menu before the loader reverts to `last_good`.
 pub const MAX_BOOT_FAILS: u32 = 2;
+/// The first version offered below the app's own (Quest) after a channel switch. An earlier one brings its own old
+/// loader, which would never offer the way back.
+const LOADS_OLDER: Version = Version(1, 0, 14);
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -46,6 +50,18 @@ pub struct State {
     /// Versions that have reached the menu at least once; only these become `last_good`.
     #[serde(default)]
     pub ok: Vec<Version>,
+}
+
+/// Where a version came from. A file beside the version, not in state.json: a loader from before 1.0.14 writes that anew
+/// at every start and would drop it.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Origin {
+    /// Empty: not known.
+    #[serde(default)]
+    feed: String,
+    /// The app's own version when the player accepted this one.
+    #[serde(default)]
+    baseline: Option<Version>,
 }
 
 pub struct Config {
@@ -79,8 +95,11 @@ pub enum Decision {
 
 pub struct Updater {
     pub cfg: Config,
-    /// The version built into the app itself (Quest: the APK's baseline). Nothing up to it is offered or loaded. PC: none.
+    /// The version built into the app itself (Quest: the APK's baseline). Nothing up to it is offered or loaded,
+    /// unless a channel switch brought it under this very app. PC: none.
     pub baseline: Option<Version>,
+    /// The feed the baseline belongs to; empty: not known.
+    pub app_feed: String,
 }
 
 fn now() -> u64 {
@@ -116,7 +135,7 @@ use std::io::Read as _;
 
 impl Updater {
     pub fn new(cfg: Config) -> Self {
-        Self { cfg, baseline: None }
+        Self { cfg, baseline: None, app_feed: String::new() }
     }
 
     pub fn with_baseline(mut self, v: Option<Version>) -> Self {
@@ -140,9 +159,23 @@ impl Updater {
         Ok(())
     }
 
+    fn version_dir(&self, v: Version) -> PathBuf {
+        self.cfg.root.join("versions").join(v.to_string())
+    }
+
     /// The loose folder the game should read from this boot, if any.
     pub fn active_dir(&self) -> Option<PathBuf> {
-        self.state().installed.map(|v| self.cfg.root.join("versions").join(v.to_string()))
+        self.state().installed.map(|v| self.version_dir(v))
+    }
+
+    fn origin(&self, v: Version) -> Origin {
+        let file = self.version_dir(v).join("feed.json");
+        fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    /// Whether `v` goes before the app's own version: a newer one, or one accepted under this very app.
+    fn beats_app(&self, v: Version) -> bool {
+        !self.baseline.is_some_and(|b| v <= b && self.origin(v).baseline != Some(b))
     }
 
     pub fn check(&self) -> Result<Decision, Error> {
@@ -150,6 +183,7 @@ impl Updater {
         self.decide(env, now())
     }
 
+    /// On the channel the installed version came from only a higher number is offered, on another one any other number.
     pub fn decide(&self, envelope: Vec<u8>, now: u64) -> Result<Decision, Error> {
         let p = Policy {
             keys: self.cfg.keys,
@@ -162,8 +196,21 @@ impl Updater {
         let (manifest, build) = m::verify(&envelope, &p)?;
         let st = self.state();
         let v = manifest.version;
-        let have = st.pending.or(st.installed).max(self.baseline);
-        if have.is_some_and(|h| v <= h) || st.bad.contains(&v) {
+        let loose = st.pending.or(st.installed).filter(|h| self.beats_app(*h));
+        let have = loose.or(self.baseline);
+        let mut from = match loose {
+            Some(h) => self.origin(h),
+            None => Origin { feed: self.app_feed.clone(), baseline: None },
+        };
+        let switched = !from.feed.is_empty() && from.feed != self.cfg.feed;
+        // A version without a noted feed counts as this one's; the same number on another channel changes over.
+        if let Some(h) = loose.filter(|h| from.feed.is_empty() || (switched && *h == v)) {
+            from.feed = self.cfg.feed.clone();
+            let _ = fs::write(self.version_dir(h).join("feed.json"), serde_json::to_vec(&from).unwrap());
+        }
+        let settled = if switched { have == Some(v) } else { have.is_some_and(|h| v <= h) };
+        let no_way_back = self.baseline.is_some_and(|b| v <= b && v < LOADS_OLDER);
+        if settled || no_way_back || st.bad.contains(&v) {
             return Ok(Decision::UpToDate);
         }
         let offer = Offer { manifest, build, envelope };
@@ -205,7 +252,7 @@ impl Updater {
     ) -> Result<PathBuf, Error> {
         let ver = o.manifest.version.to_string();
         let staging = self.cfg.root.join("staging").join(&ver);
-        let dest = self.cfg.root.join("versions").join(&ver);
+        let dest = self.version_dir(o.manifest.version);
         let _ = fs::remove_dir_all(&staging);
         let files: Vec<&FileEntry> = o.build.files.iter().chain(&o.manifest.changelog.images).collect();
         let total: u64 = files.iter().map(|f| f.size).sum();
@@ -217,7 +264,7 @@ impl Updater {
             .into_iter()
             .flatten()
             .filter(|v| *v != o.manifest.version)
-            .map(|v| self.cfg.root.join("versions").join(v.to_string()))
+            .map(|v| self.version_dir(v))
             .collect();
         for f in files {
             m::check_path(&f.path)?;
@@ -238,6 +285,8 @@ impl Updater {
             progress(done, total);
         }
         fs::write(staging.join("manifest.signed.json"), &o.envelope)?;
+        let from = Origin { feed: self.cfg.feed.clone(), baseline: self.baseline };
+        fs::write(staging.join("feed.json"), serde_json::to_vec(&from).unwrap())?;
         let _ = fs::remove_dir_all(&dest);
         fs::create_dir_all(dest.parent().unwrap())?;
         fs::rename(&staging, &dest)?;

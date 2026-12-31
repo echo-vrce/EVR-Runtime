@@ -268,6 +268,9 @@ class Party {
   bool Joining() const { return joiningParty_ != 0; }
   bool Busy() const { return creating_ || joiningParty_ != 0 || leaving_; }
   bool IsHost() const { return partyId_ == 0 || owner_ == self_; }
+  /// What the game hears as "host": outside a party and from the moment it asks to leave. A match that ends says Leave,
+  /// deletes its lobby and goes on at once; still told of a host to follow, it compares with the deleted lobby and crashes.
+  bool HostForGame() const { return leaving_ || IsHost(); }
   bool Locked() const { return locked_; }
   /// Members, the local player first (the game writes its own data to member 0). Outside a party, just us.
   std::vector<Member> Members() const {

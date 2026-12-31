@@ -22,6 +22,7 @@
 
 #include "evr/core.h"
 #include "social/login_key.h"
+#include "updates/channel_after_login.h"
 
 #ifndef EVR_BUILD
 #define EVR_BUILD "dev"
@@ -65,16 +66,20 @@ bool Matches(std::uint64_t va, const std::uint8_t (&prologue)[16]) {
   return at != nullptr && evr::IsReadable(at, 16) && std::memcmp(at, prologue, 16) == 0;
 }
 
-// plugins\config.json "channel" (the updater's), "stable" when absent.
-std::string ChannelSetting() {
+std::string PluginsText(const char* name) {
   std::string text;
-  if (FILE* f = std::fopen((evr::PluginsDir() + "\\config.json").c_str(), "rb")) {
+  if (FILE* f = std::fopen((evr::PluginsDir() + "\\" + name).c_str(), "rb")) {
     char buf[4096];
     std::size_t n;
     while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) text.append(buf, n);
     std::fclose(f);
   }
-  const nlohmann::json c = nlohmann::json::parse(text, nullptr, false);
+  return text;
+}
+
+// plugins\config.json "channel" (the updater's), "stable" when absent.
+std::string ChannelSetting() {
+  const nlohmann::json c = nlohmann::json::parse(PluginsText("config.json"), nullptr, false);
   if (c.is_object() && c.contains("channel") && c["channel"].is_string() && !c["channel"].get<std::string>().empty())
     return c["channel"].get<std::string>();
   return "stable";
@@ -170,7 +175,10 @@ std::string UpdateChannel() {
   if (fn == nullptr) return ChannelSetting();  // a loader from before channels
   char buf[32] = {};
   const std::size_t n = fn(buf, sizeof(buf));
-  return n < sizeof(buf) ? std::string(buf, n) : std::string();
+  const std::string channel = n < sizeof(buf) ? std::string(buf, n) : std::string();
+  if (channel != "beta") return channel;
+  static const std::string kept = PluginsText("channel.json");  // once: a later answer is the next start's
+  return evr_updates::ShownChannel(channel, kept);
 }
 
 bool Install() {

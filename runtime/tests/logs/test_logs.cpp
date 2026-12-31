@@ -365,6 +365,11 @@ HttpReply Http(const char* method, const std::string& url, const std::string& be
 }
 std::vector<std::array<std::uint64_t, 5>> g_events;
 int ActorIndex(std::uint64_t, std::uint64_t actor) { return actor == 0x08324E714B4A21AAULL ? 16 : -1; }  // the page of the cards
+std::vector<std::uint64_t> g_turnedOn;
+bool SetActorEnabled(std::uint64_t, std::uint64_t actor, bool on) {
+  if (on) g_turnedOn.push_back(actor);
+  return true;
+}
 bool SendComponentEvent(std::uint64_t, const void* event) {
   g_events.emplace_back();
   std::memcpy(g_events.back().data(), event, 40);
@@ -437,6 +442,12 @@ TEST(SendLogs, FromTheClickToTheAnswer) {
   MenuShows();
   OnFrame();
   EXPECT_FALSE(PageIn());
+  // The page of joining may have left the BACK of the settings off: SETTINGS turns it on, and stays the game's click.
+  EXPECT_TRUE(evr::g_turnedOn.empty());
+  EXPECT_EQ(Click("evt_btn_clicked", 0x05CE113632359CE3ULL, &ours), evr::Symbol64("evt_btn_clicked"));
+  EXPECT_FALSE(ours);
+  OnFrame(), OnFrame();
+  EXPECT_EQ(evr::g_turnedOn, std::vector<std::uint64_t>{kOtherBack});
   // Clicks of the profile are the profile's while our page is not there.
   Click("evt_left_btn_clicked", kPopup, &ours);
   EXPECT_FALSE(ours);

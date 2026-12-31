@@ -514,6 +514,9 @@ TEST(PartyObject, FriendSlotsReadTheRoster) {
     EXPECT_EQ(Slot<std::uint32_t (*)(void*, std::uint32_t)>(52)(Object(), 0), 2u);     // online
     const auto status = Slot<const char* (*)(void*, std::uint32_t)>(53);               // the line under the name
     EXPECT_STREQ(status(Object(), 0), "Online");
+    evr_social::g_roster.friends_[0].account = 223456789012345678ULL;
+    EXPECT_EQ(Slot<std::uint64_t (*)(void*, std::uint32_t)>(50)(Object(), 0), 223456789012345678ULL) << "the number Atlas knows";
+    evr_social::g_roster.friends_[0].account = 0;
     evr_social::g_roster.friends_[0].online = false;
     EXPECT_STREQ(status(Object(), 0), "Offline");
     evr_social::g_roster.friends_[0].online = true;
@@ -707,6 +710,22 @@ TEST(PartyObject, FourComeBackFromArenaAndTheLeaderChanges) {
     Dispatch(g_broadcaster, sym::kPassNotify, kPeer, Two(kParty, others[1]).data(), 16);
     Update();
     EXPECT_EQ(partyJson(), "");  // not ARENA-1 again: the game would go there
+}
+
+// As CR15NetGame::EndMultiplayer and FollowParty: Leave (18), the lobby is gone, then IsHost (25) decides about following.
+TEST(PartyObject, AMemberWhoLeavesHasNobodyToFollow) {
+    Fresh();
+    Login();
+    Slot<void (*)(void*, std::uint64_t)>(8)(Object(), kAliceKey);
+    Frame();
+    Dispatch(g_broadcaster, sym::kCreateSuccess, kPeer, Two(kParty, kMe).data(), 16);
+    Dispatch(g_broadcaster, sym::kJoinNotify, kPeer, Two(kParty, 0xA11CE).data(), 16);
+    Dispatch(g_broadcaster, sym::kPassNotify, kPeer, Two(kParty, 0xA11CE).data(), 16);
+    Update();
+    const auto host = Slot<std::uint32_t (*)(void*)>(25);
+    EXPECT_EQ(host(Object()), 0u);
+    Slot<void (*)(void*)>(18)(Object());
+    EXPECT_EQ(host(Object()), 1u);
 }
 
 TEST(PartyObject, TheTerminalsHearThatSomeoneLeft) {

@@ -21,6 +21,7 @@ std::string File(const std::string& path, const std::string& sha = kSha) {
 TEST(CdnManifest, TakesOnlyTheChannelsFolder) {
   EXPECT_EQ(ChannelFolder("pc", "stable"), "pc/prod/");
   EXPECT_EQ(ChannelFolder("quest", "beta"), "quest/dev/");
+  for (const char* test : {"alpha", "testing123"}) EXPECT_EQ(ChannelFolder("pc", test), "pc/dev/") << test;
   std::vector<WantedFile> f;
   std::vector<std::string> ignored;
   ASSERT_TRUE(ParseManifest(Manifest(File("pc/dev/xmas.kfclvl", std::string(64, 'A')) + "," + File("pc/prod/xmas.kfclvl") + "," +

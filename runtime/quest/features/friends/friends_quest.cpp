@@ -25,6 +25,7 @@
 #include "game/switches.h"
 #include "platform/platform.h"
 #include "social/login_key.h"
+#include "social/friend_accounts.h"
 #include "social/presence.h"
 #include "social/roster_cell.h"
 #include "social/social.h"
@@ -208,7 +209,11 @@ void Worker() {
     for (;;) {
         auto roster = std::make_shared<evr_social::Roster>();
         const FetchResult r = FetchRoster(evr_social::ServiceBase(), evr_social::Token(), QuestHttp, roster.get());
-        if (r.status == FetchStatus::kOk) evr_social::FetchPresence(roster.get());
+        if (r.status == FetchStatus::kOk) {
+            evr_social::FetchPresence(roster.get());
+            if (const int known = evr_social::FetchAccounts(roster.get()); known >= 0)
+                log::Log("friends the game can ask about: %d of %u", known, roster->Count());
+        }
         if (first || r.status != last || (r.status == FetchStatus::kOk && roster->friends_.size() != lastCount)) {
             log::Log("friends roster %s requests=%d status=%ld bytes=%zu friends=%zu online=%u skipped=%zu",
                      FetchStatusName(r.status), r.requests, r.httpStatus, r.bytes, roster->friends_.size(),

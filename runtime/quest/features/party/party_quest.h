@@ -34,6 +34,8 @@ std::uint64_t OnSocialAccessor(std::uint64_t stock);
 /// game.cpp DTcpRaise, BEFORE the original: `if (evr::quest::party::OnTcpRaise(a0, a1, a2, a3, a4)) return Ret{0, 0};`
 /// True = a party reply taken by stage B (the game has no listener for it).
 bool OnTcpRaise(std::uint64_t self, std::uint64_t symbol, std::uint64_t peer, std::uint64_t data, std::uint64_t size);
+/// Then the data the original gets: a message we changed, else `data` itself.
+std::uint64_t ForTheGame(std::uint64_t symbol, std::uint64_t data, std::uint64_t size);
 
 /// Game-loop thread, once per frame (the frame detour's x1 == 0 pass), with x0 (the CR15Game).
 void OnFrame(void* r15game);

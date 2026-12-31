@@ -200,7 +200,9 @@ fn feed_and_channel(lc: &LocalConfig, resolved: Option<&(String, String)>) -> (S
 
 fn updater_for(lc: &LocalConfig, baseline: Option<Version>) -> Updater {
     let (feed, channel) = feed_and_channel(lc, RESOLVED.get());
-    Updater::new(Config { root: root(), feed, channel, keys: keys() }).with_baseline(baseline)
+    let mut u = Updater::new(Config { root: root(), feed, channel, keys: keys() }).with_baseline(baseline);
+    u.app_feed = channel::build_feed(DEFAULT_FEED);
+    u
 }
 
 fn updater(lc: &LocalConfig) -> Updater {

@@ -65,9 +65,14 @@ t drawset $F/drawset/tests/test_drawset.cpp $F/drawset/drawset_quest.cpp runtime
 t vkheap $F/vkheap/tests/test_vkheap.cpp $F/vkheap/vkheap_quest.cpp $HOOK
 t effects $F/effects/tests/test_effects.cpp $F/effects/effects_quest.cpp runtime/quest/hook/import_hook.cpp $HOOK
 t gunvent $F/gunvent/tests/test_gunvent.cpp $F/gunvent/gunvent_quest.cpp runtime/quest/hook/import_hook.cpp $HOOK
+t voice runtime/tests/voice/test_voice.cpp runtime/src/voice/receiver.cpp
+t volume runtime/tests/tablet/test_volume.cpp runtime/src/tablet/volume_panel.cpp runtime/src/tablet/volume_page.cpp
+t moderator runtime/tests/tablet/test_moderator.cpp runtime/src/tablet/moderator.cpp runtime/src/tablet/moderator_page.cpp runtime/src/tablet/moderator_panel.cpp runtime/src/tablet/volume_panel.cpp runtime/src/tablet/volume_page.cpp
+t moderator_site runtime/tests/tablet/test_moderator_site.cpp runtime/src/tablet/moderator_site.cpp runtime/src/tablet/moderator.cpp
 t arena $F/arena/tests/test_arena.cpp $F/arena/arena_quest.cpp $LOG
 t foveation $F/foveation/tests/test_foveation.cpp $F/foveation/foveation_quest.cpp runtime/quest/hook/import_hook.cpp $HOOK
 t xr_layers $F/sharpmenu/tests/test_xr_layers.cpp
+t framewait $F/framewait/tests/test_framewait.cpp
 t settingspage $F/settingspage/tests/test_settingspage.cpp $F/settingspage/settingspage_quest.cpp $LOG
 t quit $F/quit/tests/test_quit.cpp $F/quit/quit_quest.cpp $HOOK -landroid
 t profile_rules $F/profiler/tests/test_profile_rules.cpp

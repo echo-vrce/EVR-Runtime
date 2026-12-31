@@ -42,6 +42,10 @@ constexpr std::uint64_t kOpenPopup = evr::Symbol64("evt_discord_btn_clicked");
 constexpr std::uint64_t kSocialCardElement = 0x2FD3868C5D7B458EULL;
 constexpr std::uint64_t kCloseClicked = evr::Symbol64("evt_middle_btn_clicked");
 constexpr std::uint64_t kLeftClicked = evr::Symbol64("evt_left_btn_clicked"), kRightClicked = evr::Symbol64("evt_right_btn_clicked");
+// The page of joining a game had the BACK that is our button now, and its script turns the actor off while nobody may leave, and
+// when it is done. With the BACK of settings, legal and credits in its place (logs_button.h), that one stayed off: those pages
+// had no way back. They are opened from the home page only, by its buttons: with such a click it is turned on again.
+constexpr std::uint64_t kHomeButton = evr::Symbol64("evt_btn_clicked"), kHomeCard = evr::Symbol64("evt_card_clicked");
 constexpr std::uint64_t kSwallowed = evr::Symbol64("evt_evr_logs_handled");  // no script handles it
 
 constexpr std::size_t kReadMost = 16u << 20;  // of a log's end: more than there is (log_trim.h)
@@ -62,6 +66,7 @@ struct State {
   std::string found;
   std::atomic<bool> offered{false};
   std::atomic<std::uint64_t> space{0};   // the menu's, for the test click
+  std::atomic<std::uint64_t> backIn{0};  // the space where a home button was clicked: the next frame turns BACK on
   std::atomic<std::uint64_t> openIn{0};  // the space where the button was clicked: the next frame opens the pop-up
   // The game loop's own:
   std::map<std::uint64_t, std::string> texts;
@@ -239,6 +244,7 @@ bool OnEvent(std::uint64_t space, std::uint64_t event, std::uint64_t symbol, std
   const bool popup = sender == kPopup;
   if (sender == kButton) s.space = space;
   const auto rewrite = [event](std::uint64_t to) { nevr_friends_platform::RewriteWord(event + nevr_invite_choices::kEventSymbolOffset, to); };
+  if (symbol == kHomeButton || symbol == kHomeCard) s.backIn = space;
   if (symbol == kOpenClicked) {
     {
       std::lock_guard<std::mutex> lock(s.mutex);
@@ -287,6 +293,7 @@ void MenuShows() {
 void OnFrame() {
   State& s = S();
   if (!s.offered.load()) return;
+  if (const std::uint64_t space = s.backIn.exchange(0); space != 0) evr::SetActorEnabled(space, kOtherBack, true);
   if (const std::uint64_t space = s.openIn.exchange(0); space != 0) {
     const bool sent = SendAs(space, kCardsPage, kOpenPopup, kSocialCardElement);
     evr::Log(sent ? evr::LogLevel::Info : evr::LogLevel::Warning, "[EVR.LOGS] popup %s", sent ? "opens" : "NOT opened");

@@ -302,7 +302,7 @@ impl Updater {
         let (mut s, start): (State, _) = (s.clone(), s);
         let got = loop {
             let Some(v) = s.installed else { break None };
-            let r = if self.baseline.is_some_and(|b| v <= b) {
+            let r = if !self.beats_app(v) {
                 Err("not newer than the installed app".to_string())
             } else {
                 Loose::open(&self.cfg.root, v, self.cfg.keys).and_then(|l| {

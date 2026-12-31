@@ -55,6 +55,20 @@ TEST(ChannelAfterLogin, FileRulesAreTheLoaders) {
     EXPECT_EQ(keep(bad, "s1", stable), kept("s1", "", false)) << bad;
 }
 
+TEST(ChannelAfterLogin, ATestChannelsNameIsKeptAndShown) {
+  Fake f;
+  f.file = R"({"server":"aaaaaaaaaaaaaaaa","feed":")" + kFeed + R"("})";  // from before names
+  EXPECT_EQ(ShownChannel("beta", f.file), "beta");
+  f.reply.body = R"({"channel":"beta","feed":")" + kFeed + R"(","name":"testing123"})";
+  EXPECT_EQ(f.At(1000), "channel after login: testing123, saved for the next start");
+  EXPECT_EQ(ShownChannel("beta", f.file), "testing123");
+  EXPECT_EQ(ShownChannel("beta", R"({"name":"alpha"})"), "alpha") << "a build no server has said anything about";
+  EXPECT_EQ(ShownChannel("stable", f.file), "stable");
+  EXPECT_EQ(ShownChannel("", f.file), "") << "not known yet";
+  for (const char* bad : {"", "not json", R"({"name":5})", R"({"name":""})", R"({"name":"Bad_Name"})", R"({"name":"stable"})"})
+    EXPECT_EQ(ShownChannel("beta", bad), "beta") << bad;
+}
+
 TEST(ChannelAfterLogin, AsksOnceLoggedInAndAgainLater) {
   Fake f;
   EXPECT_EQ(f.c.Step(0, "http://A/api", "", f.Io()), "");

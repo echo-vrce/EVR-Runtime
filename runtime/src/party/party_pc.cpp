@@ -41,6 +41,7 @@
 #include "evr/frame.h"
 #include "evr/ui_text.h"
 #include "login/held_loss.h"
+#include "party/full_lobby.h"
 #include "party/login_line.h"
 #include "party/party_download.h"
 #include "party/party_invite.h"
@@ -48,6 +49,7 @@
 #include "party/party_request.h"
 #include "party/party_rules.h"
 #include "party/party_share.h"
+#include "party/tablet_friend.h"
 #include "social/social.h"
 
 namespace evr_party {
@@ -468,11 +470,11 @@ void S_SetJoinableInternal(void*, std::uint32_t joinable) {
   Queue(g_party.SetLocked(joinable == 0), joinable != 0 ? "unlock" : "lock");
 }
 
-// SendInvite and the invite UI's target: a friend's id from the FriendId slot (Symbol64 of their Nakama user id), or the
+// SendInvite and the invite UI's target: a friend's id from the FriendId slot (Roster::GameIdAt), or the
 // account number of a player in the lobby who is no friend.
 void InviteFriend(std::uint64_t target) {
   const auto friends = evr_social::Friends();
-  const evr_social::Friend* f = friends->Find(target);
+  const evr_social::Friend* f = friends->FindGameId(target);
   std::lock_guard<std::mutex> lock(g_mutex);
   EnsureSelf();
   if (g_party.Self() == 0) {
@@ -609,7 +611,7 @@ std::uint64_t* S_Host(void*, std::uint64_t* out) {
 
 std::uint32_t S_IsHost(void*) {
   std::lock_guard<std::mutex> lock(g_mutex);
-  return g_party.IsHost() ? 1U : 0U;
+  return g_party.HostForGame() ? 1U : 0U;
 }
 
 std::uint64_t S_Id(void*) {
@@ -742,9 +744,7 @@ std::uint32_t S_FriendOffline(void*) {
   return friends->Count() - friends->Online();
 }
 std::uint64_t* S_FriendId(void*, std::uint64_t* out, std::uint32_t index) {
-  std::uint64_t id = 0;
-  evr_social::Friends()->IdAt(index, &id);
-  if (out != nullptr) *out = id;
+  if (out != nullptr) *out = evr_social::Friends()->GameIdAt(index);
   return out;
 }
 // The game may keep the pointer after the friend is gone.
@@ -1238,6 +1238,27 @@ bool HoldsLoss(void* self, std::uint64_t symbol, std::uint64_t peer, const void*
   return what == HeldLosses::Do::kHold || what == HeldLosses::Do::kSwallow;
 }
 
+// The leader's match is full (full_lobby.h). CR15NetClientLobby::JoinLobby (this, game type, lobby ID, team), and the lobby's state.
+constexpr std::uint64_t kJoinLobbyVA = 0x140178700;
+constexpr std::uint8_t kJoinLobbyBytes[] = {0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C, 0x24, 0x18, 0x66, 0x44, 0x89, 0x4C,
+                                            0x24, 0x20, 0x56, 0x57, 0x41, 0x56, 0x48, 0x81, 0xEC, 0xB0, 0x00, 0x00, 0x00};
+constexpr std::size_t kLobbyInNetGame = 0x40, kStateInLobby = 0x448;
+using JoinLobbyFn = void* (*)(void*, std::uint64_t, const void*, std::uint16_t);
+JoinLobbyFn g_joinLobby = nullptr;
+FullLobby g_fullLobby;
+
+void* JoinLobbyHook(void* lobby, std::uint64_t type, const void* id, std::uint16_t team) {
+  if (id != nullptr) g_fullLobby.Asked(id);
+  return g_joinLobby(lobby, type, id, team);
+}
+
+int LobbyState() {
+  const char* const game = static_cast<const char*>(evr_earlyquit::NetGame());
+  if (game == nullptr || !evr::IsReadable(game + kLobbyInNetGame, 8)) return -1;
+  const char* const lobby = *reinterpret_cast<const char* const*>(game + kLobbyInNetGame);
+  return lobby != nullptr && evr::IsReadable(lobby + kStateInLobby, 4) ? *reinterpret_cast<const std::int32_t*>(lobby + kStateInLobby) : -1;
+}
+
 std::uint64_t DispatchHook(void* self, std::uint64_t symbol, std::uint64_t peer, const void* data,
                            std::uint64_t size) {
   if (symbol == kLoginSuccess) {
@@ -1287,6 +1308,14 @@ std::uint64_t DispatchHook(void* self, std::uint64_t symbol, std::uint64_t peer,
     }
   }
   if (HoldsLoss(self, symbol, peer, data, size)) return 0;
+  if (symbol == FullLobby::kFailure) {
+    FullLobby::Message told;
+    if (g_fullLobby.Refused(symbol, data, size, LobbyState(), &told)) {
+      Log(LogLevel::Info, "[EVR.PARTY] the lobby we asked for is %s: not asked again while the leader stays there",
+          told[FullLobby::kReasonAt] == FullLobby::kFull ? "full" : "closed");
+      return g_dispatch(self, symbol, peer, told.data(), size);
+    }
+  }
   return g_dispatch(self, symbol, peer, data, size);
 }
 
@@ -1559,15 +1588,20 @@ void Install() {
   if (!evr::HookVA(kAccountIndexVA, kAccountIndexBytes, reinterpret_cast<void*>(&AccountIndexHook),
                    reinterpret_cast<void**>(&g_accountIndex), "party member by account"))
     Log(LogLevel::Warning, "[EVR.PARTY] members in a lobby are not recognised: they stay hidden in the staging area");
-  if (!evr::HookVA(kOpenFriendVA, kOpenFriendBytes, reinterpret_cast<void*>(&OpenFriendHook),
-                   reinterpret_cast<void**>(&g_openFriend), "add friend button"))
-    Log(LogLevel::Warning, "[EVR.PARTY] add friend works for players on our own platform only");
+  if (evr::HookVA(kOpenFriendVA, kOpenFriendBytes, reinterpret_cast<void*>(&OpenFriendHook),
+                  reinterpret_cast<void**>(&g_openFriend), "add friend button"))
+    evr::OnFrame(&TabletFriendFrame);  // the button itself, which the stock PC tablet hides
+  else
+    Log(LogLevel::Warning, "[EVR.PARTY] no ADD FRIEND on the tablet: its press cannot be answered");
   if (!evr::HookVA(kPartyMemberIdVA, kPartyMemberIdBytes, reinterpret_cast<void*>(&PartyMemberIdHook),
                    reinterpret_cast<void**>(&g_partyMemberId), "party member id"))
     Log(LogLevel::Warning, "[EVR.PARTY] members on another platform are not recognised");
   if (!evr::HookVA(kPartyMemberStatusVA, kPartyMemberStatusBytes, reinterpret_cast<void*>(&PartyMemberStatusHook),
                    reinterpret_cast<void**>(&g_partyMemberStatus), "party member status"))
     Log(LogLevel::Warning, "[EVR.PARTY] the party tab does not say where members are");
+  if (!evr::HookVA(kJoinLobbyVA, kJoinLobbyBytes, reinterpret_cast<void*>(&JoinLobbyHook),
+                   reinterpret_cast<void**>(&g_joinLobby), "join lobby"))
+    Log(LogLevel::Warning, "[EVR.PARTY] a full match of the leader is asked for again and again");
   FindLoginLine();
   evr::OnFrame(&Frame);
   std::thread(Worker).detach();

@@ -99,6 +99,16 @@ TEST(CdnProgress, OnlyReasonsAboutThePartyGoWithAMember) {
   EXPECT_FALSE(IsPartyReason(nullptr));
 }
 
+// The second visit to the lobby: the first one's terminal was still told, in a level that was gone (PC crash 0x4d9ed1).
+TEST(CdnProgress, ATerminalGoesWithItsLevel) {
+  std::set<std::pair<std::uint64_t, std::uint64_t>> terminals = {{0x1000, 7}, {0x2000, 7}, {0x2000, 8}, {0x3000, 7}};
+  const auto alive = [](std::uint64_t space) { return space == 0x2000; };
+  EXPECT_EQ(LiveSpaces(terminals, alive), std::set<std::uint64_t>{0x2000});
+  EXPECT_EQ(terminals.size(), 2u);
+  EXPECT_TRUE(LiveSpaces(terminals, [](std::uint64_t) { return false; }).empty());
+  EXPECT_TRUE(terminals.empty());
+}
+
 TEST(CdnProgress, TerminalsToldOnlyWhenTheLabelMoves) {
   const Progress a = Downloading(100, 1000, 1, 2), b = Downloading(105, 1000, 1, 2), c = Downloading(200, 1000, 1, 2);
   EXPECT_FALSE(LabelChanged(a, b));

@@ -738,7 +738,7 @@ void Install(void* lib, std::uint64_t bias, const std::string& root) {
     r = hook::HookImport("libr15.so", kCollect, reinterpret_cast<void*>(&DCollect), &before);
     if (!r.ok) return log::Log("fullview: large models are drawn whole: %s", r.reason.c_str());
     g_collect = before, g_draw = draw;  // g_draw is what turns the blocks on
-    r = hook::HookImport("libr15.so", kDraw, reinterpret_cast<void*>(&DDraw), &before);
+    r = hook::ChainImport("libr15.so", kDraw, reinterpret_cast<void*>(&DDraw), &before);
     if (r.ok) g_draw = before;
     else g_blocksSource[kChristmas] = g_blocksSource[kPlain] = nullptr, log::Log("fullview: large models are drawn whole: %s", r.reason.c_str());
 }

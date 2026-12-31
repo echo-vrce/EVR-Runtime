@@ -19,6 +19,7 @@
 #include "features/mapscripts/mapscripts_quest.h"
 #include "game/switches.h"
 #include "platform/platform.h"
+#include "updates/channel_after_login.h"
 
 namespace evr::quest::cdn {
 namespace {
@@ -81,9 +82,7 @@ void Prepare(const std::string& root) {
             files, side, n.textures, n.items, n.chassis, n.fixes);
 }
 
-}  // namespace
-
-std::string LoaderChannel() {
+std::string ContentChannel() {
     using Fn = std::size_t (*)(unsigned char*, std::size_t);
     void* loader = ::dlopen("libevr_loader.so", RTLD_NOW | RTLD_NOLOAD);
     const auto fn = loader == nullptr ? nullptr : reinterpret_cast<Fn>(::dlsym(loader, "EvrUpdateChannel"));
@@ -93,11 +92,21 @@ std::string LoaderChannel() {
     return n > 0 && n <= sizeof b ? std::string(reinterpret_cast<char*>(b), n) : std::string();
 }
 
+}  // namespace
+
+std::string LoaderChannel() {
+    const std::string channel = ContentChannel();
+    if (channel != "beta") return channel;
+    // The loader's file, one above the runtime's data. Read once: a later answer is the next start's.
+    static const std::string kept = evr::ReadFile(evr::DataDir() + "/../channel.json");
+    return evr_updates::ShownChannel(channel, kept);
+}
+
 void Start(const std::string& root) {
     const std::string data = evr::DataDir();
     if (data.empty() || root.rfind('/') == std::string::npos) return Log(LogLevel::Warning, "[EVR.CDN] off: no data folder");
     g_settings = ReadSettings(root, data);
-    g_settings.loaderChannel = &LoaderChannel;
+    g_settings.loaderChannel = &ContentChannel;
     if (!combat::Wanted(root, "combat")) g_settings.unwanted.insert("combat");
     if (!combat::LobbyWanted(root)) g_settings.unwanted.insert(kCombatLobby);
     if (!combat::Wanted(root, "maps")) g_settings.unwanted.insert(kChristmasId);

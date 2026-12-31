@@ -3,7 +3,7 @@
 Every release of EVR-Runtime, newest first. "Beta" is the DevTest channel, "stable" is Main. The current stable release is
 1.0.1: everything above it is new for stable players.
 
-## 1.0.11 beta (unreleased)
+## 1.0.14 alpha (unreleased)
 
 **Maps**
 - A map's own scripts are data that is checked before the game sees it. Map files with programs (DLLs) don't load any more;
@@ -13,6 +13,55 @@ Every release of EVR-Runtime, newest first. "Beta" is the DevTest channel, "stab
 - Quest: content packs bring only compiled scripts that are on a fixed list, and may hold scripts as checked data. Tried
   on a Quest 3 with an earlier build, not yet with this one.
 - What a script can and can't do: docs/MAP-SCRIPTS.md.
+
+**Test channels (PC and Quest)**
+- The line at the bottom right of the main menu names the channel you are really on, for example ALPHA. It said BETA for every
+  test channel.
+- A test build installed by hand gets the updates of its own channel, not beta's, until a server names another one.
+- When you are moved to another channel, or back to stable, the game offers that channel's version, also when its number is
+  lower than yours. As always, you choose whether to install it. Quest: versions before 1.0.14 are not offered when they are
+  older than the app you installed.
+
+## 1.0.13 beta (2026-12-31)
+
+**Fixes (PC and Quest)**
+- MOD tab: STREAMER no longer takes the tab off the tablet. It still hides history and Discord names, and MOD stays where it is.
+- MOD tab: moderators whose game connects to global.echovrce.com get the tab too. It only worked with g.echovrce.com.
+- PC: tabs that other mods add to the tablet can be pressed again. The MOD parts on the tablet's page, there for everyone, switched
+  them off.
+- The BACK button no longer goes missing in SETTINGS, LEGAL and CREDITS after joining a game failed or was cancelled. Since 1.0.8, with
+  SEND LOGS (PC and Quest).
+
+## 1.0.12 beta (2026-12-31)
+
+**New**
+- PC and Quest: a MOD tab on the tablet, for moderators only: who is in the lobby, who left in the last hour, INFO, kick, server mute and suspend. It shows once
+  the website's server answers it. Seen in VR on PC with invented players; not yet tried in a real lobby or on a headset (Quest).
+
+**Fixes (PC and Quest)**
+- Parties: when the leader's match is full, a member waits for the leader's next lobby instead of asking for the full one again and
+  again. Not yet tried in a real party.
+- The tablet's page of a friend shows their stats again: the game asked the server with a number it does not know.
+- An empty or wrong value from the server for an invite, a region or a guild no longer crashes the game. By brysonak.
+
+**Fixes (Quest)**
+- More FPS when it is slow, with the same picture: a slow frame no longer waits for the display on top of its own work, and each
+  draw costs a little less. On a Quest 3 the lobby went from about 62 to 75 FPS (two different walks). Echo Arena is as it was.
+
+## 1.0.11 beta (2026-12-30)
+
+**New**
+- PC and Quest: how loud each player is, on the tablet. Open LOBBY or PARTY, press a player, then VOLUME: QUIETER and LOUDER, from 0
+  to 200 %. Only for you, and remembered. Tested in VR on PC; not yet on a headset (Quest).
+- PC: ADD FRIEND on the tablet, as on Quest. Tested in VR.
+
+**Fixes (PC and Quest)**
+- Voices no longer cut out so easily when packets get lost or the FPS is low. Only what was really lost is missing, and what
+  comes late is still played. Tested with players on PC; not yet on a headset (Quest).
+- The crash when a party member leaves a match or a lobby. For a moment the game still looked for the leader's lobby after
+  its own was gone. Seen in a Quest player's log; not yet tested on a headset.
+- PC: the crash in the lobby when something changed in the party, from the second lobby visit on. The runtime still spoke to
+  the terminals of the lobby before. Seen six times in a player's log; not yet tried in a real party.
 
 ## 1.0.10 beta (2026-12-29)
 

@@ -1,24 +1,56 @@
 name: release
-# Two branches, two update channels:
+# Each branch has its update channel (job `channel`):
 #   Main    -> channel "stable": release v<version>, marked latest. Every player's loader reads
 #              releases/latest/download/manifest.signed.json.
 #   DevTest -> channel "beta": prerelease v<version>-beta, and its manifest is copied to the rolling prerelease
 #              "devtest". Only players a global operator added with Atlas's Discord command /beta get that feed
 #              (Atlas answers GET /evr/runtime/channel with it); everyone else never sees beta builds.
+#   Alpha   -> prerelease v<version>-alpha, and its manifest is copied to the rolling prerelease "alpha", a feed of its
+#              own. It is signed for channel "beta", because loaders know only the two channels: Atlas answers an alpha
+#              tester with channel "beta" and the alpha feed, and every loader already out there takes that.
+#   channel/x -> the same for any other test channel: prerelease v<version>-x, rolling prerelease "channel-x".
 # A beta manifest is signed for channel "beta", so a stable loader refuses it, and the other way round.
 # Every release is for PC and Quest together, with the one version number of Cargo.toml: also when only one of them
 # changed, both are built and get the new number. If either half is missing, fails or has another number, nothing is
 # published. Secrets, of the REPOSITORY (quest/README.md, Release): QUEST_BYTE_TABLE, and optionally EVR_QUEST_HTTP_KEY.
-# Build from source, then wait on the channel's environment (`release` for Main, `beta` for DevTest; set required
-# reviewers on them in GitHub) before the signing key (secret EVR_SIGNING_KEY) is exposed.
+# Build from source, then wait on the channel's environment (`release` for Main, `beta` for the others; each has
+# the branches it takes and its required reviewers in GitHub's settings) before the signing key (secret EVR_SIGNING_KEY) is exposed.
+# The `beta` environment must allow the branches `Alpha` and `channel/*`, or their releases stop at `publish`.
 on:
   push:
-    branches: [Main, DevTest]
+    branches: [Main, DevTest, Alpha, 'channel/**']
 permissions:
   contents: read
 
 jobs:
+  # The one place that turns the branch into names. A name it lets through is safe in a tag, an address and a script.
+  channel:
+    runs-on: ubuntu-latest
+    outputs:
+      name: ${{ steps.c.outputs.name }}
+      feed: ${{ steps.c.outputs.feed }}
+      title: ${{ steps.c.outputs.title }}
+    steps:
+      - id: c
+        shell: bash
+        run: |   # the same rule as crates/evr-updater/src/channel.rs is_name
+          export LC_ALL=C
+          case "$GITHUB_REF_NAME" in
+            Main)    name=stable feed="" title="" ;;
+            DevTest) name=beta feed=devtest title="DevTest beta feed" ;;
+            Alpha)   name=alpha feed=alpha title="Alpha feed" ;;
+            channel/*)
+              name=${GITHUB_REF_NAME#channel/}
+              if ! [[ "$name" =~ ^[a-z0-9]([a-z0-9-]{0,22}[a-z0-9])?$ ]] || [[ "$name" =~ --|^(stable|beta|alpha|main|devtest)$ ]]; then
+                echo "::error::channel/<name>: 1 to 24 of a-z, 0-9 and single '-' inside; not stable, beta, alpha, main or devtest"; exit 1
+              fi
+              feed=channel-$name title="$name feed" ;;
+            *) echo "::error::this branch has no channel"; exit 1 ;;
+          esac
+          printf '%s\n' "name=$name" "feed=$feed" "title=$title" >> "$GITHUB_OUTPUT"
+
   test:
+    needs: channel
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -28,11 +60,11 @@ jobs:
       - run: cargo test --workspace --locked
 
   build-pc:
-    needs: test
+    needs: [channel, test]
     runs-on: windows-latest
     env:
       EVR_RELEASE_BUILD: "1"   # the players' hid.dll pins only the RELEASE key (crates/evr-loader/build.rs)
-      EVR_CHANNEL: ${{ github.ref_name == 'Main' && 'stable' || 'beta' }}   # until a server says otherwise (crates/evr-updater/src/channel.rs)
+      EVR_CHANNEL: ${{ needs.channel.outputs.name }}   # until a server says otherwise (crates/evr-updater/src/channel.rs)
     steps:
       - uses: actions/checkout@v4
       - run: cargo build --release --locked --workspace
@@ -44,6 +76,7 @@ jobs:
   # The C++ runtime (evr-runtime.dll): CMake + MinGW GCC from MSYS2, static, then its unit tests.
   # Local builds use TDM-GCC 10.3; CI uses MSYS2's current mingw-w64 GCC, and the tests run on that build.
   build-runtime:
+    needs: channel
     runs-on: windows-latest
     defaults:
       run:
@@ -65,12 +98,12 @@ jobs:
 
   # The Quest libraries (quest/build.sh, no Docker), in every release.
   build-quest:
-    needs: test
+    needs: [channel, test]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
       EVR_RELEASE_BUILD: "1"   # the players' loader pins only the RELEASE key and takes no unsigned runtime
-      EVR_CHANNEL: ${{ github.ref_name == 'Main' && 'stable' || 'beta' }}   # until a server says otherwise (crates/evr-updater/src/channel.rs)
+      EVR_CHANNEL: ${{ needs.channel.outputs.name }}   # until a server says otherwise (crates/evr-updater/src/channel.rs)
       NDK: "30.0.16248370"
     steps:
       - uses: actions/checkout@v4
@@ -104,7 +137,7 @@ jobs:
         with: { name: quest-symbols, path: target/quest/symbols }
 
   publish:
-    needs: [build-pc, build-runtime, build-quest]
+    needs: [channel, build-pc, build-runtime, build-quest]
     runs-on: windows-latest
     environment: ${{ github.ref_name == 'Main' && 'release' || 'beta' }}
     permissions:
@@ -115,6 +148,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       REPO_URL: https://github.com/${{ github.repository }}
+      NAME: ${{ needs.channel.outputs.name }}
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }   # tags: was runtime/news/update.png changed since the channel's last release?
@@ -124,14 +158,14 @@ jobs:
         id: v
         run: |   # the one number of both platforms
           ver=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          if [ "$GITHUB_REF_NAME" = "Main" ]; then
-            echo "channel=stable" >> "$GITHUB_OUTPUT"; echo "tag=v$ver" >> "$GITHUB_OUTPUT"
+          if [ "$NAME" = "stable" ]; then
+            echo "channel=stable" >> "$GITHUB_OUTPUT"; echo "TAG=v$ver" >> "$GITHUB_ENV"
           else
-            echo "channel=beta" >> "$GITHUB_OUTPUT"; echo "tag=v$ver-beta" >> "$GITHUB_OUTPUT"
+            echo "channel=beta" >> "$GITHUB_OUTPUT"; echo "TAG=v$ver-$NAME" >> "$GITHUB_ENV"
           fi
           echo "version=$ver" >> "$GITHUB_OUTPUT"
       - name: Refuse existing tag
-        run: "! git ls-remote --exit-code --tags origin ${{ steps.v.outputs.tag }}"
+        run: '! git ls-remote --exit-code --tags origin "$TAG"'
       - name: Sign the manifest
         env:
           EVR_SIGNING_KEY: ${{ secrets.EVR_SIGNING_KEY }}
@@ -188,17 +222,14 @@ jobs:
           # and onto the release as update-news-<tag>.png. Otherwise the release has none and the stock UPDATE NEWS art
           # shows. The lobby poster (evr_lobby_poster, from the CDN) is a different texture and never changes with it.
           news=runtime/news/update.png
-          if [ "${{ steps.v.outputs.channel }}" = "beta" ]; then
-            prev=$(git tag --list 'v*-beta' --sort=-creatordate | head -1)
-          else
-            prev=$(git tag --list 'v*' --sort=-creatordate | grep -v -- '-beta$' | head -1)
-          fi
+          suffix=""; [ "$NAME" = "stable" ] || suffix="-$NAME"
+          prev=$(git tag --list 'v*' --sort=-creatordate | grep -E "^v[0-9.]+$suffix\$" | head -1 || true)   # none yet: empty
           if [ -f "$news" ] && { [ -z "$prev" ] || ! git diff --quiet "$prev" HEAD -- "$news"; }; then
             python -m pip install --quiet pillow numpy
             mkdir -p rel/pc/news rel/quest/news
             python -I runtime/tools/make_news_texture.py "$news" rel/pc/news/ui_mnu_news_latest.dds
             python -I runtime/tools/make_news_texture.py "$news" rel/quest/news/ui_mnu_news_latest.astc
-            cp "$news" "upload/update-news-${{ steps.v.outputs.tag }}.png"
+            cp "$news" "upload/update-news-$TAG.png"
           else
             echo "update art: unchanged since ${prev:-the first release}, the stock UPDATE NEWS shows"
           fi
@@ -212,8 +243,8 @@ jobs:
           printf '%s' "$EVR_SIGNING_KEY" > signing.key
           ./tools/evr-sign.exe build --key signing.key --label RELEASE --version "${{ steps.v.outputs.version }}" \
             --channel "${{ steps.v.outputs.channel }}" --commit "$GITHUB_SHA" --dir rel \
-            --base-url "$REPO_URL/releases/download/${{ steps.v.outputs.tag }}" \
-            --title "EVR-Runtime ${{ steps.v.outputs.tag }}" --notes notes.out --pinned keys/pinned.txt \
+            --base-url "$REPO_URL/releases/download/$TAG" \
+            --title "EVR-Runtime $TAG" --notes notes.out --pinned keys/pinned.txt \
             --kit upload/evr-runtime-quest.zip --out upload
           rm -f signing.key
       - name: Both platforms, one version
@@ -247,11 +278,14 @@ jobs:
           shopt -s nullglob
           flags="--latest"
           [ "${{ steps.v.outputs.channel }}" = "beta" ] && flags="--prerelease --latest=false"
-          gh release create "${{ steps.v.outputs.tag }}" --target "$GITHUB_SHA" --generate-notes $flags upload/* pc/*
-      - name: Point the beta feed (devtest) at this release
+          gh release create "$TAG" --target "$GITHUB_SHA" --generate-notes $flags upload/* pc/*
+      - name: Point the branch's feed at this release
         if: steps.v.outputs.channel == 'beta'
-        run: |
-          gh release view devtest >/dev/null 2>&1 || gh release create devtest --target "$GITHUB_SHA" --prerelease \
-            --latest=false --title "DevTest beta feed" --notes "Rolling beta feed. Only Atlas beta testers are pointed here."
-          gh release upload devtest upload/evr-runtime-{pc,quest}.zip upload/evr-runtime-{pc,quest}.zip.sha256 --clobber
-          gh release upload devtest upload/manifest.signed.json --clobber   # last: it is what offers the update
+        env:
+          FEED: ${{ needs.channel.outputs.feed }}
+          TITLE: ${{ needs.channel.outputs.title }}
+        run: |   # each branch has its own feed: beta testers are never offered an alpha build
+          gh release view "$FEED" >/dev/null 2>&1 || gh release create "$FEED" --target "$GITHUB_SHA" --prerelease \
+            --latest=false --title "$TITLE" --notes "Rolling $NAME feed. Only Atlas $NAME testers are pointed here."
+          gh release upload "$FEED" upload/evr-runtime-{pc,quest}.zip upload/evr-runtime-{pc,quest}.zip.sha256 --clobber
+          gh release upload "$FEED" upload/manifest.signed.json --clobber   # last: it is what offers the update

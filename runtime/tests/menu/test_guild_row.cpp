@@ -45,6 +45,13 @@ TEST(GuildRow, BadRepliesGiveNoGuilds) {
   EXPECT_TRUE(ParseGuilds(R"({"active":"x"})").empty());
 }
 
+TEST(GuildRow, WrongTypesDoNotThrow) {
+  const std::vector<Guild> g = ParseGuilds(R"({"active":null,"guilds":[{"id":"a","name":null},{"id":7}]})");
+  ASSERT_EQ(g.size(), 1u);
+  EXPECT_EQ(g[0].id, "a");
+  EXPECT_EQ(g[0].name, "");
+}
+
 TEST(GuildRow, PickRepeatsTheList) {
   const std::vector<Guild> g{{"a", "A"}, {"b", "B"}};
   EXPECT_EQ(Pick(g, 0)->id, "a");

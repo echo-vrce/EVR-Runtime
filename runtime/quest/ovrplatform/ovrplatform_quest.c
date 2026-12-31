@@ -318,6 +318,7 @@ typedef struct {
     pthread_mutex_t lock;
     int16_t ring[MIC_RING];
     size_t head, count;
+    uint64_t lastRead;                     // ms
     uint64_t captured, lastLog, dropped;   // dropped: overwritten or skipped before Echo read them
     uint64_t sent20, sent40;               // Opus frames handed to Echo (20 and 40 ms)
     int peakIn, peakOut;   // the microphone's peak, and the peak of what Echo gets
@@ -460,14 +461,25 @@ EXPORT void ovr_Microphone_Destroy(void* h) {
 // whatever had built up (667 samples an update at 72 Hz, 1333 at 36) lost most of the voice. So
 // Echo gets whole Opus frames only: 20 ms, or 40 ms when it has fallen behind (a slow frame; the
 // Frame build lets it ask for up to 2880), and nothing until 20 ms is there. 60 ms isn't used:
-// at 24 kbit/s its packets can outgrow Echo's 256 bytes. Sound older than MIC_LAG is dropped
-// after a read, so a stall doesn't leave the voice running late.
-#define MIC_LAG (MIC_RATE / 10)   // 100 ms
+// at 24 kbit/s its packets can outgrow Echo's 256 bytes. After a stall the whole ring is sent, 40 ms
+// an update: it's caught up within a few frames, and the listeners' runtime plays it (src/voice).
+// When Echo hasn't read for longer than that it wasn't recording (push to talk, a loading screen):
+// what was said before the button went down isn't sent, as on PC.
+#define MIC_FRESH (MIC_RATE / 50)   // 20 ms
+#define MIC_IDLE_MS 400
 static const size_t kOpusFrames[] = { 1920, 960, 480, 240, 120 };
 EXPORT size_t ovr_Microphone_GetPCM(void* h, int16_t* out, size_t n) {
     Mic* m = h;
     if (!m || !out) return 0;
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    uint64_t now = (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
     pthread_mutex_lock(&m->lock);
+    if (now - m->lastRead > MIC_IDLE_MS && m->count > MIC_FRESH) {
+        m->head = (m->head + m->count - MIC_FRESH) % MIC_RING;
+        m->count = MIC_FRESH;
+    }
+    m->lastRead = now;
     size_t smallest = n >= 960 ? 960 : 120;   // 20 ms packets unless Echo asks for less
     size_t got = 0;
     for (size_t i = 0; i < sizeof kOpusFrames / sizeof kOpusFrames[0] && !got; ++i)
@@ -475,12 +487,6 @@ EXPORT size_t ovr_Microphone_GetPCM(void* h, int16_t* out, size_t n) {
     for (size_t i = 0; i < got; ++i) out[i] = m->ring[(m->head + i) % MIC_RING];
     m->head = (m->head + got) % MIC_RING;
     m->count -= got;
-    if (m->count > MIC_LAG) {   // running late: keep the newest 100 ms
-        size_t skip = m->count - MIC_LAG;
-        m->head = (m->head + skip) % MIC_RING;
-        m->count = MIC_LAG;
-        m->dropped += skip;
-    }
     if (got == 1920) m->sent40++;
     else if (got) m->sent20++;
     pthread_mutex_unlock(&m->lock);

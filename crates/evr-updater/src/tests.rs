@@ -19,11 +19,15 @@ fn env(v: Version) -> Vec<u8> {
 
 /// A signed release of `files` (path, bytes), every one applied on relaunch.
 fn env_files(v: Version, files: &[(&str, &[u8])]) -> Vec<u8> {
+    env_on("stable", v, files)
+}
+
+fn env_on(channel: &str, v: Version, files: &[(&str, &[u8])]) -> Vec<u8> {
     use sha2::Digest;
     let m = Manifest {
         schema: 1,
         version: v,
-        channel: "stable".into(),
+        channel: channel.into(),
         commit: "c".into(),
         expires: u64::MAX,
         changelog: Changelog { title: "t".into(), notes: vec![], images: vec![] },
@@ -274,6 +278,123 @@ fn unchanged_files_are_copied_from_the_installed_version() {
     assert_eq!(fetched, vec!["evr-runtime.dll".to_string()]);
     let staged = d.path().join("versions/1.1.0/data/rad15/win10/packages/54b96321fb9b6ed8_0");
     assert_eq!(fs::read(staged).unwrap(), PACKAGE);
+}
+
+// ---- switching channels ----
+
+const V13: Version = Version(1, 0, 13);
+const V14: Version = Version(1, 0, 14);
+const V15: Version = Version(1, 0, 15);
+const V16: Version = Version(1, 0, 16);
+
+fn on(dir: &Path, channel: &str) -> Updater {
+    Updater::new(Config { root: dir.into(), feed: format!("https://x/{channel}"), channel: channel.into(), keys: keys() })
+}
+
+/// What a start on `u`'s channel is offered while its feed holds `v`.
+fn offered(u: &Updater, v: Version) -> Option<Offer> {
+    match u.decide(env_on(&u.cfg.channel, v, &[("evr-runtime.so", BODY)]), 0).unwrap() {
+        Decision::Prompt(o) => Some(o),
+        Decision::Skipped(_) => panic!("skipped"),
+        Decision::UpToDate => None,
+    }
+}
+
+fn accept(u: &Updater, v: Version) {
+    let o = offered(u, v).expect("an offer");
+    u.stage_with(&o, &mut |_, _| {}, |_| Ok(BODY.to_vec())).unwrap();
+}
+
+fn plays(u: &Updater, v: Version) {
+    assert_eq!(u.boot().unwrap().installed, Some(v));
+    u.boot_ok().unwrap();
+}
+
+#[test]
+fn another_channel_offers_its_version_once_also_a_lower_one() {
+    let d = tempfile::tempdir().unwrap();
+    let (stable, beta) = (on(d.path(), "stable"), on(d.path(), "beta"));
+    accept(&beta, V15);
+    assert!(offered(&beta, V14).is_none(), "the same channel, before the restart");
+    plays(&beta, V15);
+    assert!(offered(&beta, V14).is_none(), "the same channel");
+    assert!(stable.decide(env_on("beta", V14, &[("evr-runtime.so", BODY)]), 0).is_err(), "another channel's manifest");
+    for _ in 0..2 {
+        for (to, v) in [(&stable, V14), (&beta, V15)] {
+            assert!(offered(to, v).is_some());
+            accept(to, v); // not answered the first time: offered again
+            assert!(offered(to, v).is_none(), "staged");
+            plays(to, v);
+            assert!(offered(to, v).is_none(), "installed");
+        }
+    }
+    // Skipped: it stays so, also after a start on the other channel.
+    stable.skip(V14).unwrap();
+    assert!(offered(&beta, V15).is_none());
+    assert!(matches!(stable.decide(env(V14), 0).unwrap(), Decision::Skipped(_)));
+    // The same number: nothing to install, and from then on it is stable's.
+    assert!(offered(&stable, V15).is_none());
+    assert!(offered(&stable, V13).is_none());
+    assert!(offered(&beta, V13).is_some());
+}
+
+#[test]
+fn a_switch_that_never_boots_is_rolled_back_and_not_offered_again() {
+    let d = tempfile::tempdir().unwrap();
+    let (stable, beta) = (on(d.path(), "stable"), on(d.path(), "beta"));
+    accept(&beta, V15);
+    plays(&beta, V15);
+    accept(&stable, V14);
+    for _ in 0..MAX_BOOT_FAILS {
+        assert_eq!(stable.boot().unwrap().installed, Some(V14));
+    }
+    assert_eq!(stable.boot().unwrap().installed, Some(V15));
+    assert!(offered(&stable, V14).is_none());
+    assert!(offered(&beta, V15).is_none());
+    assert!(offered(&stable, V13).is_some(), "1.0.15 is still beta's");
+}
+
+#[test]
+fn a_version_without_a_noted_feed_counts_as_this_channels() {
+    let d = tempfile::tempdir().unwrap();
+    let (stable, beta) = (on(d.path(), "stable"), on(d.path(), "beta"));
+    accept(&beta, V15);
+    plays(&beta, V15);
+    fs::remove_file(d.path().join("versions/1.0.15/feed.json")).unwrap(); // as an older loader installs it
+    assert!(beta.decide(b"no manifest".to_vec(), 0).is_err());
+    assert!(offered(&beta, V14).is_none());
+    assert!(offered(&stable, V14).is_some(), "noted by the check before");
+}
+
+#[test]
+fn loose_older_version_of_another_channel_loads_until_the_app_changes() {
+    let d = tempfile::tempdir().unwrap();
+    // An app released on alpha.
+    let app = |dir: &Path, channel: &str, v| {
+        let mut u = on(dir, channel).with_baseline(Some(v));
+        u.app_feed = "https://x/alpha".into();
+        u
+    };
+    let u = app(d.path(), "stable", V16);
+    assert!(offered(&app(d.path(), "alpha", V16), V15).is_none(), "the app's own channel");
+    assert!(offered(&u, V16).is_none(), "the app's own version");
+    assert!(offered(&u, V13).is_none(), "its loader would never offer the way back");
+    accept(&u, V14);
+    for _ in 0..2 {
+        assert_eq!(boots(&u), Some(V14));
+        u.boot_ok().unwrap();
+        assert!(offered(&u, V14).is_none());
+    }
+    accept(&u, V15); // stable's next one, still below the app
+    assert_eq!(boots(&u), Some(V15));
+    let newer = Version(1, 0, 17);
+    assert_eq!(boots(&app(d.path(), "stable", newer)), None, "a newer app wins");
+    assert!(offered(&app(d.path(), "alpha", newer), V15).is_none());
+    // An app from before 1.0.14 would pass it over at every start.
+    let d = tempfile::tempdir().unwrap();
+    let old = app(d.path(), "stable", V13);
+    assert!(offered(&old, Version(1, 0, 12)).is_none());
+    assert!(offered(&old, V14).is_some());
 }
 
 // ---- the loose folder of a headset (loose.rs) ----

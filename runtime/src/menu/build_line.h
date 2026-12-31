@@ -10,9 +10,16 @@ namespace evr_build_line {
 
 inline constexpr std::uint64_t kPublisher = 0xa6fbcbfe579dd357ULL, kDate = 0x457626a49b59152aULL, kBuild = 0x8607a8176ff5bd98ULL;
 
-/// "BETA" or "RELEASE" for an update channel; nothing while the channel is not known.
+/// "RELEASE" for stable, a test channel's name in capitals ("BETA", "ALPHA"); nothing while the channel is not known. The
+/// text stays until this thread's next call.
 inline const char* ChannelText(const std::string& channel) {
-  return channel == "beta" ? "BETA" : channel == "stable" ? "RELEASE" : "";
+  if (channel == "stable") return "RELEASE";
+  thread_local char text[32];
+  std::size_t n = 0;
+  for (char c : channel)
+    if (n < sizeof(text) - 1) text[n++] = c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c;
+  text[n] = 0;
+  return text;
 }
 
 /// Our text for what the game sets in `item`, or nullptr to keep it. An empty text stays: the script clears the line with

@@ -64,6 +64,10 @@ constexpr Pin kRequestProfile = {"RequestProfile", "_ZN10NRadEngine8NRadGame11CR
                                  0x01257fa4, 0x2e8, 0xf81c0ffc};
 // CR15NetClientLobby::GameType() (0x0124786c): +0x458, or +0x6a0 while that is -1. The lobby is net game +0x40.
 constexpr std::uint64_t kLobbyInNetGame = 0x40, kGameTypeInLobby = 0x458, kGameTypeInLobby2 = 0x6a0;
+// CR15NetClientLobby::Join(game type, lobby ID, team), and that lobby's state (party/full_lobby.h).
+constexpr Pin kJoinLobby = {"JoinLobby", "_ZN10NRadEngine8NRadGame18CR15NetClientLobby4JoinENS_9CSymbol64ERKNS_5SUuidEt", 0x012462a8,
+                            0x308, 0xd102c3ff};
+constexpr std::uint64_t kStateInLobby = 0x448;
 
 // CNSProvider::LoginConnected asks the broadcaster it keeps whether the login connection, under the name it keeps, is alive;
 // CTcpBroadcaster::ConnectionPeer gives its number. Both only read, under the game's own lock.

@@ -140,4 +140,6 @@ Run 2026-12-20T05:35:37Z:
   back, and when the leader changes.
 - A leader who hands over drops their own party data and whatever they held from an earlier time as a member: the game
   follows the `lobbyid` in it. A new leader shares theirs at once, so Atlas sends everyone the new leader's lobby.
-- The game tries a lobby once: after a refused join (`LobbyJoinRejectedCB`) that member waits for the leader's next lobby.
+- The game tries a lobby once and then waits for the leader's next one: after a refusal by the game server
+  (`LobbyJoinRejectedCB`), and after one by Atlas (`LobbySessionFailureCB`) if that names the lobby. Atlas names the group
+  there, so a member asked for a full match again and again; `party/full_lobby.h` puts the lobby's ID in.

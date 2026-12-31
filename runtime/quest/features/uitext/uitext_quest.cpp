@@ -156,6 +156,16 @@ CanvasRef FindCanvas(std::uint64_t actor) {
     return {h.canvas, static_cast<std::uint32_t>(h.pool)};
 }
 
+CanvasRef FindCanvasIn(void* space, std::uint64_t actor) {
+    if (!g_ready.load() || space == nullptr) return {};
+    Handle h;
+    g_game.find(&h, space, actor, kAnyComponent);
+    return h.game != nullptr ? CanvasRef{h.canvas, static_cast<std::uint32_t>(h.pool)} : CanvasRef{};
+}
+void SetCanvasText(const CanvasRef& at, std::uint64_t item, const char* text) {
+    if (g_ready.load() && at.canvas != nullptr) g_game.setText(at.canvas, at.pool, item, text);
+}
+
 void OnFrame(void* game) {
     g_gameNow = game;
     if (!g_hasPending.load(std::memory_order_acquire) || game == nullptr) return;

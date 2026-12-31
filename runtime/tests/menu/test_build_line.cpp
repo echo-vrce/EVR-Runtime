@@ -18,6 +18,7 @@ std::string Line(const std::string& channel) {
 
 TEST(BuildLine, SaysOurBuildAndChannel) {
   EXPECT_EQ(Line("beta"), "BETA|EVR-Runtime build|0.11.16|");
+  EXPECT_EQ(Line("testing123"), "TESTING123|EVR-Runtime build|0.11.16|");
   EXPECT_EQ(Line("stable"), "RELEASE|EVR-Runtime build|0.11.16|");
   EXPECT_EQ(Line(""), "|EVR-Runtime build|0.11.16|");  // never a guess
 }

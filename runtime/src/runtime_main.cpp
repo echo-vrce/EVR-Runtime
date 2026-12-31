@@ -45,6 +45,8 @@
 #include "combat/links.h"
 #include "party/party.h"
 #include "updates/updates.h"
+#include "tablet/volume_pc.h"
+#include "voice/voice_pc.h"
 
 namespace {
 
@@ -227,6 +229,7 @@ extern "C" __declspec(dllexport) int EvrRuntimeStart(const char* version) {
     if (combat) evr_combat::InstallGear(true);
     return 0;
   }
+  evr_volume::RegisterPc();  // VOLUME on the tablet: its touch box, its press
   evr::InstallResourceHook();
   evr_earlyquit::Install();  // registers frame and event callbacks
   evr_cdn::InstallTerminal();  // the lobby terminals wait for the CDN (a text filter and a frame callback)
@@ -266,6 +269,7 @@ extern "C" __declspec(dllexport) int EvrRuntimeStart(const char* version) {
   evr::InstallEventHook();
   evr::InstallActorHooks(logEvents);
   evr_effects::Install();  // no particle effect plays on at 0,0,0 without its actor
+  evr_volume::InstallPc(evr_voice::Install());  // other players' voices at lost packets and slow frames, and how loud each is
   evr_invite::Install(logEvents > 0);
   evr_regions::Install();  // SERVER REGION shows Atlas's live regions
   evr_config_switch::Install();  // CHANGE LOBBY becomes CHANGE CONFIG

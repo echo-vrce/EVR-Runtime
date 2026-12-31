@@ -28,6 +28,7 @@
 #include "party/friend_requests.h"
 #include "party/friend_service.h"
 #include "login/held_loss.h"
+#include "party/full_lobby.h"
 #include "party/login_line.h"
 #include "party/party_download.h"
 #include "party/party_request.h"
@@ -431,6 +432,36 @@ int GameState() {
     return net != 0 && guard::Read(site, net, &state, 4) ? state : evr_party::PopupPlace::kUnknown;
 }
 
+// The leader's match is full (party/full_lobby.h).
+namespace {
+evr_party::FullLobby g_fullLobby;
+void* volatile g_joinLobby = nullptr;
+void DJoinLobby(void* lobby, std::uint64_t type, const void* id, std::uint16_t team) {
+    if (id != nullptr) g_fullLobby.Asked(id);
+    reinterpret_cast<void (*)(void*, std::uint64_t, const void*, std::uint16_t)>(g_joinLobby)(lobby, type, id, team);
+}
+int LobbyState() {
+    static guard::Site site("PartyLobbyState");
+    const std::uint64_t net = NetGame();
+    std::uint64_t lobby = 0;
+    std::int32_t state = -1;
+    return net != 0 && guard::Read(site, net + P::kLobbyInNetGame, &lobby, 8) && lobby != 0 &&
+                   guard::Read(site, lobby + P::kStateInLobby, &state, 4)
+               ? state
+               : -1;
+}
+}  // namespace
+
+std::uint64_t ForTheGame(std::uint64_t symbol, std::uint64_t data, std::uint64_t size) {
+    using evr_party::FullLobby;
+    if (symbol != FullLobby::kFailure || !g_active.load()) return data;
+    static thread_local FullLobby::Message told;  // the game reads it after we return
+    if (!g_fullLobby.Refused(symbol, reinterpret_cast<const void*>(data), size, LobbyState(), &told)) return data;
+    log::Log("party: the lobby we asked for is %s: not asked again while the leader stays there",
+             told[FullLobby::kReasonAt] == FullLobby::kFull ? "full" : "closed");
+    return reinterpret_cast<std::uint64_t>(told.data());
+}
+
 // Short drops of the login and matchmaker connection (login/held_loss.h).
 namespace {
 using RaiseFn = std::uint64_t (*)(void*, std::uint64_t, std::uint64_t, const void*, std::uint64_t);
@@ -517,6 +548,8 @@ InstallResult Install(const std::string& root, std::uint64_t libr15Bias, std::ui
     const bool places = HookPin(P::kPartyMemberStatus, reinterpret_cast<void*>(&DPartyMemberStatus), &g_memberStatus);
     log::Log("party: member platforms %s, places %s, profiles %s", ids ? "on" : "off", places ? "on" : "off",
              g_requestProfile != nullptr ? "on" : "off");
+    const bool waits = HookPin(P::kJoinLobby, reinterpret_cast<void*>(&DJoinLobby), &g_joinLobby);
+    log::Log("party: a full match of the leader is %s", waits ? "asked for once" : "asked for again and again");
     const bool marks = HookPin(P::kIsPartyMember, reinterpret_cast<void*>(&DIsPartyMember), &g_isPartyMember);
     const bool index = HookPin(P::kPartyMemberIndex, reinterpret_cast<void*>(&DPartyMemberIndex), &g_partyMemberIndex);
     log::Log("party: members in a lobby are %s", marks && index ? "recognised by game account" : "NOT all recognised (staging area)");

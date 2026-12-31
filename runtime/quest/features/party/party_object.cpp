@@ -384,7 +384,7 @@ void S_SetJoinableInternal(void*, std::uint32_t joinable) {
 // `target`: a friend's id from the FriendId slot, or the account number of a player in the lobby who is no friend.
 void InviteFriend(std::uint64_t target) {
     const auto friends = evr_social::Friends();
-    const evr_social::Friend* f = friends->Find(target);
+    const evr_social::Friend* f = friends->FindGameId(target);
     std::lock_guard<std::mutex> lock(g_mutex);
     EnsureSelf();
     if (g_party.Self() == 0) {
@@ -475,7 +475,7 @@ std::uint64_t S_Host(void*) {  // Quest: in x0
 }
 std::uint32_t S_IsHost(void*) {
     std::lock_guard<std::mutex> lock(g_mutex);
-    return g_party.IsHost() ? 1U : 0U;
+    return g_party.HostForGame() ? 1U : 0U;
 }
 std::uint64_t S_Id(void*) {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -545,9 +545,7 @@ std::uint32_t S_FriendOffline(void*) {
     return friends->Count() - friends->Online();
 }
 std::uint64_t S_FriendId(void*, std::uint32_t index) {  // Quest: in x0 (CNSISocial::FriendId is `mov x0, xzr`)
-    std::uint64_t id = 0;
-    evr_social::Friends()->IdAt(index, &id);
-    return id;
+    return evr_social::Friends()->GameIdAt(index);
 }
 // The game may keep the pointer after the friend is gone.
 const char* S_FriendName(void*, std::uint32_t index) {

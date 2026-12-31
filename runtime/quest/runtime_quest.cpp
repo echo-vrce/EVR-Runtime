@@ -21,6 +21,7 @@
 #include "features/login/login_quest.h"
 #include "features/settingspage/settingspage_quest.h"
 #include "features/sharpmenu/sharpmenu_quest.h"
+#include "features/framewait/framewait_quest.h"
 #include "game/game.h"
 #include "hook/hook.h"
 #include "log/log.h"
@@ -154,6 +155,7 @@ extern "C" __attribute__((visibility("default"))) int EvrRuntimeStart(const char
     arena::Prepare(root);
     settingspage::Prepare(root);  // before game::Start reads which content packs are wanted
     foveation::Prepare(root);
+    framewait::Prepare(root);
     sharpmenu::Prepare(root);  // before the VrApi library starts OpenXR
     gameheap::Prepare(root);
     game::Start(root);  // M2..M7 on its own thread: libr15 is not loaded yet when the loader runs
@@ -166,6 +168,7 @@ extern "C" __attribute__((visibility("default"))) void EvrRuntimeVrapiReady() {
     cdn::HookVrapi();
     settingspage::HookVrapi();
     sharpmenu::HookVrapi();
+    framewait::HookVrapi();
     foveation::HookVrapi();  // after sharpmenu's, whose imports it shares
     game::LibraryReady();
     gameheap::LibraryReady();  // this comes once more after libr15.so, before the game's thread exists

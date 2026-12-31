@@ -90,7 +90,7 @@ void ClearPartyReasons() {
   std::set<std::uint64_t> spaces;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
-    for (const Target& t : g_headers) spaces.insert(t.first);
+    spaces = LiveSpaces(g_headers, evr::IsGameSpace);
   }
   for (std::uint64_t space : spaces) Send(space, kRedraw);
   Log(LogLevel::Info, "[EVR.CDN] terminals: %d party reason(s) taken off, the party changed", cleared);
@@ -116,6 +116,7 @@ void OnFrame() {
     g_header = header;
     g_showing.store(!header.empty());
     g_holding.store(HoldsMatchmaking(p));
+    LiveSpaces(g_headers, evr::IsGameSpace);
     headers = g_headers;
   }
   for (const Target& t : headers) evr::PostUiText(t.second, kTerminalHeaderItem, header.empty() ? kStockHeader : header);
@@ -124,7 +125,7 @@ void OnFrame() {
     if (!HoldsMatchmaking(p) && dropped > 0) Log(LogLevel::Info, "[EVR.CDN] terminal presses dropped this pass: %d", dropped);
     if (!HoldsMatchmaking(p)) {
       std::set<std::uint64_t> spaces;
-      for (const Target& t : headers) spaces.insert(t.first);
+      spaces = LiveSpaces(headers, evr::IsGameSpace);
       int sent = 0;
       for (std::uint64_t space : spaces) sent += (Send(space, kCanceled) && Send(space, kRedraw)) ? 1 : 0;
       Log(LogLevel::Info, "[EVR.CDN] terminals told the find is over: %d of %zu", sent, spaces.size());

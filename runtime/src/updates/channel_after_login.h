@@ -17,9 +17,26 @@ namespace evr_updates {
 struct ChannelAnswer {
   bool valid = false;
   std::string feed;  // empty: stable
+  std::string name;  // a test channel's, for showing only; empty: none given
 };
 
 inline bool IsFeed(const std::string& s) { return s.rfind("https://", 0) == 0 || s.rfind("http://", 0) == 0; }
+
+/// A test channel's name, by the loader's rule (channel.rs `is_name`).
+inline bool IsName(const std::string& s) {
+  return !s.empty() && s.size() <= 24 && s.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") == std::string::npos &&
+         s.front() != '-' && s.back() != '-' && s.find("--") == std::string::npos && s != "stable" && s != "main" && s != "devtest";
+}
+
+/// The name to show for the loader's `channel`: a test channel's own from channel.json's text, "beta" without one.
+inline std::string ShownChannel(const std::string& channel, const std::string& kept) {
+  if (channel != "beta") return channel;
+  const nlohmann::json j = nlohmann::json::parse(kept, nullptr, false);
+  const auto it = j.is_object() ? j.find("name") : j.end();
+  if (!j.is_object() || it == j.end() || !it->is_string()) return channel;
+  const std::string name = it->get<std::string>();
+  return IsName(name) ? name : channel;
+}
 
 /// Atlas's reply. Anything but its two answers is none: another page's text must not end a player's beta.
 inline ChannelAnswer ParseChannelAnswer(const std::string& body) {
@@ -28,9 +45,9 @@ inline ChannelAnswer ParseChannelAnswer(const std::string& body) {
     const auto it = j.is_object() ? j.find(key) : j.end();
     return j.is_object() && it != j.end() && it->is_string() ? it->get<std::string>() : std::string();
   };
-  const std::string channel = text("channel"), feed = text("feed");
-  if (channel == "stable") return {true, ""};
-  if (channel == "beta" && IsFeed(feed)) return {true, feed};
+  const std::string channel = text("channel"), feed = text("feed"), name = text("name");
+  if (channel == "stable") return {true, "", ""};
+  if (channel == "beta" && IsFeed(feed)) return {true, feed, IsName(name) ? name : ""};
   return {};
 }
 
@@ -54,16 +71,19 @@ inline std::string KeepChannel(const std::string& old, const std::string& server
     *out = it->get<std::string>();
     return true;
   };
-  std::string oldServer, oldFeed;
+  std::string oldServer, oldFeed, oldName;
+  text("name", &oldName);
   const bool kept = text("server", &oldServer) && text("feed", &oldFeed) && (oldFeed.empty() || IsFeed(oldFeed));
   if (kept && a.feed.empty() && !oldFeed.empty() && oldServer != server) return "";
-  if (kept && oldServer == server && oldFeed == a.feed) return "";
+  if (kept && oldServer == server && oldFeed == a.feed && oldName == a.name) return "";
   bool changed = false;
   if (kept) {
     const auto it = j.find("changed");
     changed = (it != j.end() && it->is_boolean() && it->get<bool>()) || oldFeed.empty() != a.feed.empty();
   }
-  return nlohmann::json{{"server", server}, {"feed", a.feed}, {"changed", changed}}.dump();
+  nlohmann::json out{{"server", server}, {"feed", a.feed}, {"changed", changed}};
+  if (!a.name.empty()) out["name"] = a.name;
+  return out.dump();
 }
 
 /// Asks after the login, then now and again, so a /beta given while the player is in the game counts at their next start.
@@ -93,7 +113,7 @@ class ChannelAfterLogin {
       if (r.ok && r.status == 404) nextMs_ = now + kAgainMs;  // an Atlas without the question
       return Say("channel after login: no answer status=" + std::to_string(r.status));
     }
-    const std::string name = a.feed.empty() ? "stable" : "beta";
+    const std::string name = a.feed.empty() ? "stable" : a.name.empty() ? "beta" : a.name;
     const std::string text = KeepChannel(io.read(), io.sha256(ServerText(base)).substr(0, 16), a);
     if (!text.empty() && !io.write(text)) return Say("channel after login: " + name + ", could NOT be saved");
     nextMs_ = now + kAgainMs;

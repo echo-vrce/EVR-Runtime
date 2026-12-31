@@ -22,15 +22,41 @@ pub struct GameLogin {
     pub password: String,
 }
 
-/// Where DevTest's releases are; Atlas names the same address to its testers.
-const BETA_FEED: &str = "https://github.com/echo-vrce/EVR-Runtime/releases/download/devtest/manifest.signed.json";
-
 /// The channel of a player no server has said anything about: the one of the build they installed. release.yml sets it;
 /// a build without it is stable. (0.11.2 took stable: a new install on a server that refuses the question had no content.)
-fn built_for() -> Channel {
-    match option_env!("EVR_CHANNEL") {
-        Some("beta") => Channel::Beta { feed: BETA_FEED.into() },
-        _ => Channel::Stable,
+const BUILT_FOR: &str = match option_env!("EVR_CHANNEL") {
+    Some(name) => name,
+    None => "stable",
+};
+
+/// Whether `name` can be a test channel's: small letters, digits and single '-' inside, at most 24. release.yml has the
+/// same rule.
+fn is_name(name: &str) -> bool {
+    (1..=24).contains(&name.len())
+        && name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && !name.contains("--")
+        && !["stable", "main", "devtest"].contains(&name)
+}
+
+/// The channel called `name`, with the feed release.yml keeps for it; Atlas names the same address to its testers.
+fn channel_named(name: &str) -> Channel {
+    let release = match name {
+        "beta" => "devtest".to_string(),
+        "alpha" => "alpha".to_string(),
+        x if is_name(x) => format!("channel-{x}"),
+        _ => return Channel::Stable,
+    };
+    Channel::Beta { feed: format!("https://github.com/echo-vrce/EVR-Runtime/releases/download/{release}/manifest.signed.json") }
+}
+
+/// The feed of the channel this build was released on; empty for a local build. `stable`: that of the stable channel.
+pub fn build_feed(stable: &str) -> String {
+    match option_env!("EVR_CHANNEL").map(channel_named) {
+        Some(Channel::Beta { feed }) => feed,
+        Some(Channel::Stable) => stable.into(),
+        None => String::new(),
     }
 }
 
@@ -38,7 +64,7 @@ fn built_for() -> Channel {
 /// answers decides which updates are offered, never what the installed build contains. `own`: the player's config.json
 /// names the channel, and is taken at its word.
 pub fn content(updates: &str, own: bool) -> String {
-    content_for(&built_for(), updates, own)
+    content_for(&channel_named(BUILT_FOR), updates, own)
 }
 
 fn content_for(build: &Channel, updates: &str, own: bool) -> String {
@@ -48,18 +74,21 @@ fn content_for(build: &Channel, updates: &str, own: bool) -> String {
     }
 }
 
-/// The last answer, kept in a file of the loader's: which server gave it (hashed) and its feed, empty for stable.
+/// The last answer, kept in a file of the loader's: which server gave it (hashed) and its feed, empty for stable. `name`
+/// is what the runtime shows for a test channel ("alpha"); empty when the server gave none.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Kept {
     server: String,
     feed: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    name: String,
 }
 
 fn server_id(base: &str) -> String {
     crate::loose::sha256_hex(base.trim_end_matches('/').to_ascii_lowercase().as_bytes())[..16].to_string()
 }
 
-fn keep(file: &std::path::Path, k: &Kept) {
+fn keep(file: &std::path::Path, k: &impl serde::Serialize) {
     let tmp = file.with_extension("tmp");
     if let Ok(b) = serde_json::to_vec(k) {
         if let Some(dir) = file.parent() {
@@ -72,36 +101,42 @@ fn keep(file: &std::path::Path, k: &Kept) {
 /// This start's channel, and a line for the log. `answer`: None when nobody could ask. Only the server that made this
 /// player a beta tester can end it: CHANGE CONFIG to a server that refuses the question, or knows no testers, took every
 /// Quest pack away with the channel (0.11.1, 2026-12-22).
-pub fn settle(file: &std::path::Path, base: Option<&str>, answer: Option<Result<Channel, String>>) -> (Channel, &'static str) {
-    settle_for(built_for(), file, base, answer)
+pub fn settle(file: &std::path::Path, base: Option<&str>, answer: Option<Result<Answer, String>>) -> (Channel, String) {
+    settle_for(BUILT_FOR, file, base, answer)
 }
 
 fn settle_for(
-    build: Channel,
+    build: &str,
     file: &std::path::Path,
     base: Option<&str>,
-    answer: Option<Result<Channel, String>>,
-) -> (Channel, &'static str) {
+    answer: Option<Result<Answer, String>>,
+) -> (Channel, String) {
     let kept = std::fs::read(file).ok().and_then(|b| serde_json::from_slice::<Kept>(&b).ok());
     let kept = kept.filter(|k| k.feed.is_empty() || k.feed.starts_with("https://") || k.feed.starts_with("http://"));
     let server = server_id(base.unwrap_or(""));
+    let shown = |name: &str| if is_name(name) { name.to_string() } else { "beta".to_string() };
     match (answer, kept) {
-        (Some(Ok(Channel::Beta { feed })), _) => {
-            keep(file, &Kept { server, feed: feed.clone() });
-            (Channel::Beta { feed }, "beta (Atlas)")
+        (Some(Ok((Channel::Beta { feed }, name))), _) => {
+            let why = format!("{} (Atlas)", shown(&name));
+            keep(file, &Kept { server, feed: feed.clone(), name });
+            (Channel::Beta { feed }, why)
         }
-        (Some(Ok(Channel::Stable)), Some(k)) if k.server != server && !k.feed.is_empty() => {
-            (Channel::Beta { feed: k.feed }, "beta (kept: another server's tester)")
+        (Some(Ok((Channel::Stable, _))), Some(k)) if k.server != server && !k.feed.is_empty() => {
+            (Channel::Beta { feed: k.feed }, format!("{} (kept: another server's tester)", shown(&k.name)))
         }
-        (Some(Ok(Channel::Stable)), _) => {
-            keep(file, &Kept { server, feed: String::new() });
-            (Channel::Stable, "stable (Atlas)")
+        (Some(Ok((Channel::Stable, _))), _) => {
+            keep(file, &Kept { server, feed: String::new(), name: String::new() });
+            (Channel::Stable, "stable (Atlas)".into())
         }
-        (_, Some(k)) if k.feed.is_empty() => (Channel::Stable, "stable (kept: Atlas not asked)"),
-        (_, Some(k)) => (Channel::Beta { feed: k.feed }, "beta (kept: Atlas not asked)"),
-        (_, None) => match build {
-            Channel::Stable => (Channel::Stable, "stable (this build's: Atlas not asked)"),
-            beta => (beta, "beta (this build's: Atlas not asked)"),
+        (_, Some(k)) if k.feed.is_empty() => (Channel::Stable, "stable (kept: Atlas not asked)".into()),
+        (_, Some(k)) => (Channel::Beta { feed: k.feed }, format!("{} (kept: Atlas not asked)", shown(&k.name))),
+        (_, None) => match channel_named(build) {
+            Channel::Stable => (Channel::Stable, "stable (this build's: Atlas not asked)".into()),
+            beta => {
+                // Only the name, for the runtime to show: without a server it is nobody's answer.
+                keep(file, &serde_json::json!({ "name": build }));
+                (beta, format!("{build} (this build's: Atlas not asked)"))
+            }
         },
     }
 }
@@ -120,6 +155,9 @@ pub enum Channel {
     Stable,
     Beta { feed: String },
 }
+
+/// The channel, and its name for showing (empty: none).
+pub type Answer = (Channel, String);
 
 fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
@@ -218,12 +256,18 @@ pub fn parse_channel_reply(body: &[u8]) -> Channel {
     }
 }
 
+/// The optional `name` of that reply; empty when there is none or it is no channel's.
+fn reply_name(body: &[u8]) -> String {
+    let j = serde_json::from_slice::<serde_json::Value>(body).unwrap_or_default();
+    j.get("name").and_then(|v| v.as_str()).filter(|n| is_name(n)).unwrap_or_default().to_string()
+}
+
 fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new().timeout(Duration::from_secs(8)).user_agent("evr-runtime").build()
 }
 
 /// Asks Atlas for this player's channel (two short requests). Err when Atlas could not be asked.
-pub fn ask_atlas(login: &GameLogin) -> Result<Channel, String> {
+pub fn ask_atlas(login: &GameLogin) -> Result<Answer, String> {
     let agent = agent();
     let token: serde_json::Value = agent
         .post(&format!("{}/evr/runtime/token", login.base))
@@ -236,11 +280,11 @@ pub fn ask_atlas(login: &GameLogin) -> Result<Channel, String> {
 }
 
 /// The same with a session the player already has (sign-in by code).
-pub fn ask_atlas_with_token(base: &str, access: &str) -> Result<Channel, String> {
+pub fn ask_atlas_with_token(base: &str, access: &str) -> Result<Answer, String> {
     ask_channel(&agent(), base, access)
 }
 
-fn ask_channel(agent: &ureq::Agent, base: &str, access: &str) -> Result<Channel, String> {
+fn ask_channel(agent: &ureq::Agent, base: &str, access: &str) -> Result<Answer, String> {
     let mut body = Vec::new();
     agent
         .get(&format!("{base}/evr/runtime/channel"))
@@ -251,7 +295,7 @@ fn ask_channel(agent: &ureq::Agent, base: &str, access: &str) -> Result<Channel,
         .take(64 * 1024)
         .read_to_end(&mut body)
         .map_err(|e| format!("channel reply: {e}"))?;
-    Ok(parse_channel_reply(&body))
+    Ok((parse_channel_reply(&body), reply_name(&body)))
 }
 use std::io::Read as _;
 
@@ -311,7 +355,8 @@ mod tests {
         let f = dir.join("channel.json");
         let beta = || Channel::Beta { feed: "https://x/devtest/manifest.signed.json".into() };
         let (a, b) = (Some("http://a:1"), Some("http://b:1"));
-        let of = |base, answer| settle_for(Channel::Stable, &f, base, answer).0;
+        let named = |answer: Option<Result<Channel, String>>| answer.map(|r| r.map(|c| (c, String::new())));
+        let of = |base, answer| settle_for("stable", &f, base, named(answer)).0;
         assert_eq!(of(a, Some(Err("401".into()))), Channel::Stable, "never answered");
         assert_eq!(of(None, None), Channel::Stable);
         assert_eq!(of(a, Some(Ok(beta()))), beta());
@@ -326,9 +371,9 @@ mod tests {
         assert_eq!(of(a, None), Channel::Stable);
         // A beta build that no server has said anything about; a server's own "stable" goes before it, and stays.
         let _ = std::fs::remove_file(&f);
-        let of = |base, answer| settle_for(beta(), &f, base, answer).0;
-        assert_eq!(of(b, Some(Err("401".into()))), beta());
-        assert_eq!(of(None, None), beta());
+        let of = |base, answer| settle_for("beta", &f, base, named(answer)).0;
+        assert_eq!(of(b, Some(Err("401".into()))), channel_named("beta"));
+        assert_eq!(of(None, None), channel_named("beta"));
         assert_eq!(of(a, Some(Ok(Channel::Stable))), Channel::Stable);
         assert_eq!(of(a, Some(Err("down".into()))), Channel::Stable);
         let _ = std::fs::remove_dir_all(&dir);
@@ -341,9 +386,37 @@ mod tests {
         let f = std::env::temp_dir().join(format!("evr-channel-runtime-{}.json", std::process::id()));
         std::fs::write(&f, br#"{"changed":true,"feed":"https://x/devtest/manifest.signed.json","server":"0123456789abcdef"}"#).unwrap();
         let beta = Channel::Beta { feed: "https://x/devtest/manifest.signed.json".into() };
-        assert_eq!(settle_for(Channel::Stable, &f, None, None).0, beta, "no password in the config: Atlas not asked");
+        assert_eq!(settle_for("stable", &f, None, None).0, beta, "no password in the config: Atlas not asked");
         std::fs::write(&f, br#"{"changed":true,"feed":"","server":"0123456789abcdef"}"#).unwrap();
-        assert_eq!(settle_for(beta, &f, None, None).0, Channel::Stable);
+        assert_eq!(settle_for("beta", &f, None, None).0, Channel::Stable);
+        let _ = std::fs::remove_file(&f);
+    }
+
+    #[test]
+    fn a_test_channel_has_its_own_feed_and_name() {
+        let feed = |name| match channel_named(name) {
+            Channel::Beta { feed } => feed.rsplit('/').nth(1).unwrap().to_string(),
+            Channel::Stable => "stable".into(),
+        };
+        let want = [("beta", "devtest"), ("alpha", "alpha"), ("testing123", "channel-testing123"), ("stable", "stable")];
+        for (name, release) in want.into_iter().chain(["", "Bad_Name", "a--b", "-a", "a-", "main", "devtest"].map(|n| (n, "stable"))) {
+            assert_eq!(feed(name), release, "{name}");
+        }
+        assert_eq!(reply_name(br#"{"channel":"beta","feed":"https://x","name":"testing123"}"#), "testing123");
+        for none in [&br#"{"channel":"beta"}"#[..], br#"{"name":"Bad_Name"}"#, br#"{"name":5}"#, b"<html>"] {
+            assert_eq!(reply_name(none), "");
+        }
+
+        let f = std::env::temp_dir().join(format!("evr-channel-name-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&f);
+        let (channel, why) = settle_for("alpha", &f, None, None);
+        assert_eq!((channel, why.as_str()), (channel_named("alpha"), "alpha (this build's: Atlas not asked)"));
+        assert_eq!(std::fs::read(&f).unwrap(), br#"{"name":"alpha"}"#);
+        assert_eq!(settle_for("stable", &f, None, None).0, Channel::Stable, "the name alone is no answer");
+        let answer = (channel_named("testing123"), "testing123".to_string());
+        assert_eq!(settle_for("alpha", &f, Some("http://a:1"), Some(Ok(answer))).1, "testing123 (Atlas)");
+        let (channel, why) = settle_for("alpha", &f, None, None);
+        assert_eq!((channel, why.as_str()), (channel_named("testing123"), "testing123 (kept: Atlas not asked)"));
         let _ = std::fs::remove_file(&f);
     }
 
