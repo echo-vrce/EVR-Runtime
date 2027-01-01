@@ -275,12 +275,23 @@ TEST(ModeratorTab, TheLast30DaysAndTheClip) {
   EXPECT_EQ(recent(0), "NOTHING");
   EXPECT_EQ(recent(1), "2 SUSP., 1 KICK");
   EXPECT_EQ(recent(2), "?") << "never a clean record that nobody read";
-  for (const bool clip : {true, false}) {
+  for (const bool clip : {true, false}) {  // saved is said only when it is
     Play q;
     q.Ask(1, Action::kSuspend);
-    q.says["moderator/confirm"] = Play::Fine({{"done", true}, {"clip", clip}});
+    q.says["moderator/confirm"] = Play::Fine({{"done", true}, {"clip", clip ? "c1" : ""}});
     q.Press(Button::kYes), q.Press(Button::kYes);
-    EXPECT_EQ(q.Look().detail, clip ? "FOR 7 DAYS, CLIP SAVED" : "FOR 7 DAYS, NO CLIP");
+    EXPECT_EQ(q.Look().detail, clip ? "FOR 7 DAYS, SENDING CLIP: STAY IN ECHO" : "FOR 7 DAYS, NO CLIP");
+    for (const auto& [state, words] : {std::pair{"sending", "SENDING CLIP: STAY IN ECHO"}, std::pair{"saved", "CLIP SAVED"}, std::pair{"failed", "CLIP NOT SENT"}}) {
+      q.room["clip_states"] = {{"c1", state}, {"other", "saved"}};
+      q.Run(6000);
+      EXPECT_EQ(q.Look().detail, clip ? std::string("FOR 7 DAYS, ") + words : "FOR 7 DAYS, NO CLIP");
+      EXPECT_LE(q.Look().detail.size(), 55u);
+    }
+    q.Press(Button::kYes);
+    EXPECT_EQ(q.Look().hint, "A CLIP WAS NOT SENT: ITS LINK IS EMPTY");
+    q.room["clip_states"] = {{"c1", "saved"}};
+    q.Run(6000);
+    EXPECT_EQ(q.Look().hint, "");
   }
 }
 

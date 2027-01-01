@@ -148,6 +148,9 @@ bool ParseLobby(std::string_view text, Lobby* out) {
     l.closed = Yes(j, "private");
     l.historyComing = Yes(j, "history_coming");
     l.clips = Yes(j, "clips");
+    if (const auto states = j.find("clip_states"); states != j.end() && states->is_object())
+      for (const auto& [id, state] : states->items())
+        if (state.is_string()) l.clipStates[id] = state.get<std::string>();
     if (l.match.empty() || !People(j, "players", &l.players) || !People(j, "left", &l.left)) return false;
   }
   *out = std::move(l);
@@ -325,9 +328,11 @@ void Tab::Answer(std::uint32_t number, const Reply& r, std::uint64_t ms) {
       const char* const did = action_ == Action::kKick ? "WAS KICKED" : action_ == Action::kMute ? "IS MUTED" : action_ == Action::kUnmute ? "IS NOT MUTED ANY MORE" : action_ == Action::kRename ? "HAS A NEW NAME" : "IS SUSPENDED";
       std::string more = prepared_.duration.empty() ? "" : "FOR " + prepared_.duration;
       if (action_ == Action::kMute && Yes(j, "unsupported")) more = "THIS GAME SERVER CANNOT MUTE: FROM THE NEXT LOBBY";
-      if (action_ == Action::kSuspend) more += Yes(j, "clip") ? ", CLIP SAVED" : ", NO CLIP";
+      const std::string clip = action_ == Action::kSuspend ? Text(j, "clip") : "";
+      if (action_ == Action::kSuspend && clip.empty()) more += ", NO CLIP";
       if (action_ == Action::kRename) more = prepared_.newName + ", FROM THE NEXT LOBBY";
       Finish(did, more, ms);
+      clip_ = clip;
     } else if (r.status == 0) {
       Finish("NO ANSWER", "IT MAY HAVE WORKED: CHECK DISCORD", ms);
     } else {
@@ -345,9 +350,18 @@ bool Tab::Same(const Prepared& p) const {
   return (p.duration == duration_.label && !p.reason.empty());
 }
 
+/// Saved only when the replay site has it: the link in the notes is there before.
+std::string Tab::ClipWords() const {
+  const auto it = lobby_.clipStates.find(clip_);
+  if (it != lobby_.clipStates.end() && it->second == "saved") return ", CLIP SAVED";
+  if (it != lobby_.clipStates.end() && it->second == "failed") return ", CLIP NOT SENT";
+  return ", SENDING CLIP: STAY IN ECHO";
+}
+
 void Tab::Finish(std::string says, std::string detail, std::uint64_t ms) {
   says_ = std::move(says);
   detail_ = std::move(detail);
+  clip_.clear();
   act_ = 0;
   ready_ = false;
   Go(Screen::kDone, ms);
@@ -563,6 +577,7 @@ View Tab::Look(std::uint64_t ms, std::int64_t utc) const {
       else if (!loaded_) v.status = "LOADING...";
       else if (v.cards.empty() && left_) v.status = "NOBODY LEFT IN THE LAST HOUR";
       else if (v.cards.empty() && lobby_.closed) v.status = "NOT IN PRIVATE MATCHES";
+      else if (std::any_of(lobby_.clipStates.begin(), lobby_.clipStates.end(), [](const auto& c) { return c.second == "failed"; })) v.hint = "A CLIP WAS NOT SENT: ITS LINK IS EMPTY";
       else if (streamer_) v.hint = "HISTORY AND DISCORD NAMES ARE HIDDEN";
       return v;
     }
@@ -650,7 +665,7 @@ View Tab::Look(std::uint64_t ms, std::int64_t utc) const {
       return v;
     case Screen::kWait: v.ask = "PLEASE WAIT..."; return v;
     default:
-      v.ask = says_, v.detail = detail_;
+      v.ask = says_, v.detail = clip_.empty() ? detail_ : detail_ + ClipWords();
       v.yes = true;
       return v;
   }

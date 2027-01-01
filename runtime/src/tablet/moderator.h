@@ -18,6 +18,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -43,6 +44,7 @@ struct Lobby {
   bool closed = false;         // a private match: Atlas does not say who is in it
   bool historyComing = false;
   bool clips = false;          // a suspension takes its clip to the replay site, which also shows who reported
+  std::map<std::string, std::string> clipStates;  // by clip: "sending", "saved", "failed"
   std::string match, guild;
   std::vector<Player> players;
   std::vector<Player> left;    // who left in the last hour, the latest first
@@ -172,6 +174,7 @@ class Tab {
   Action Deed(unsigned index) const { return index == 1 && chosen_.mutedUntil != 0 ? Action::kUnmute : static_cast<Action>(index); }
   bool Can(Action a, std::int64_t utc) const;
   bool Same(const Prepared& p) const;
+  std::string ClipWords() const;
 
   bool up_ = false, known_ = false, streamer_ = false;
   Screen screen_ = Screen::kClosed;
@@ -194,6 +197,7 @@ class Tab {
   bool ready_ = false;                     // Atlas has said what it will do
   std::uint64_t readyAt_ = 0;
   std::string says_, detail_;              // kDone
+  std::string clip_;                       // kDone: the clip that is being sent
 
   std::vector<Call> calls_;
   std::uint32_t numbers_ = 0, list_ = 0, act_ = 0, ask_ = 0;  // the calls whose answer is awaited, 0: none

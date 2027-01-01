@@ -39,6 +39,8 @@ class Site {
     std::function<std::string(const std::string& name, const std::string& about)> cut = nullptr;
     /// The replay site's address, "" when there is none for this server: then there are no clips.
     std::function<std::string()> replays = nullptr;
+    /// Waits between two tries to send a clip. Null: sleeps.
+    std::function<void(std::uint64_t ms)> wait = nullptr;
   };
   explicit Site(Io io) : io_(std::move(io)) {}
 
@@ -58,6 +60,10 @@ class Site {
   };
   struct Clip {
     std::string id, file;
+  };
+  struct Sent {  // a clip whose link is in the notes, and what became of it
+    std::string id, state;  // "sending", "saved", "failed"
+    std::uint64_t at = 0;
   };
   struct Seen {  // who was in a lobby with the player: still can be muted and suspended after leaving it
     std::string guild, name, discord;
@@ -87,6 +93,10 @@ class Site {
   /// The clip for this suspension, with the id the replay site gave it; no id when there is none.
   Clip Cut(const Pending& p);
 
+  /// True when the replay site has it. It can take kSendMs.
+  bool Send(const Clip& clip);
+  void Became(const std::string& id, const char* state);
+
   /// Who is here now is noted; the others of the last hour come back, the latest first.
   std::vector<std::pair<std::string, Seen>> WhoLeft(const Here& here);
 
@@ -101,6 +111,7 @@ class Site {
   bool fetching_ = false;
   Pending pending_;
   std::vector<Clip> clips_;  // to be sent
+  std::vector<Sent> sent_;
   std::string seenBy_;                 // the account that has seen them
   std::map<std::string, Seen> seen_;   // by user id
   std::uint32_t tokens_ = 0;

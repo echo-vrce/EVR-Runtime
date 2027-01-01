@@ -48,6 +48,8 @@ constexpr Length kLengths[] = {
     {"1d", "1 DAY", "24h", true, false},        {"3d", "3 DAYS", "72h", true, false},       {"7d", "7 DAYS", "168h", true, false},
     {"30d", "30 DAYS", "720h", true, true},
 };
+// The replay site waits 15 minutes for a clip. What became of one is told for kToldMs.
+constexpr std::uint64_t kSendMs = 600000, kToldMs = 600000, kFirstWaitMs = 3000, kMostWaitMs = 60000;
 constexpr const char* kNotes = "From the in-game moderator tab.";
 
 std::string Text(const json& j, const char* key) {
@@ -288,6 +290,12 @@ Reply Site::Lobby(bool open) {
     wanted_ = open ? here.guild : "";
     coming = !known && (failedAt_ == 0 || io_.ms() - failedAt_ >= kRetryMs || fetching_);
   }
+  json clips = json::object();
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    sent_.erase(std::remove_if(sent_.begin(), sent_.end(), [&](const Sent& s) { return s.state != "sending" && io_.ms() - s.at > kToldMs; }), sent_.end());
+    for (const Sent& s : sent_) clips[s.id] = s.state;
+  }
   json players = json::array(), left = json::array();
   const json label = json::parse(here.body, nullptr, false);
   const std::int64_t now = io_.utc();
@@ -337,11 +345,34 @@ Reply Site::Lobby(bool open) {
                {"private", Text(label, "lobby_type") == "private"},
                {"history_coming", coming},
                {"clips", !Replays().empty()},
+               {"clip_states", clips},
                {"players", players},
                {"left", left},
                {"reasons", reasons},
                {"durations", lengths},
                {"mute_durations", muteLengths}});
+}
+
+bool Site::Send(const Clip& clip) {
+  const std::uint64_t from = io_.ms();
+  bool unsure = false;
+  for (std::uint64_t pause = kFirstWaitMs;; pause = std::min(pause * 2, kMostWaitMs)) {
+    const Reply r = io_.call("clip/" + clip.id, clip.file, kSmall);
+    if (r.ok) return true;
+    // An earlier try arrived and only its answer was lost: the site takes a clip once.
+    if (r.status == 404 && unsure) return true;
+    if (r.status != 0 && r.status < 500 && r.status != 429) return false;
+    unsure = unsure || r.status != 429;
+    if (io_.ms() - from + pause > kSendMs) return false;
+    if (io_.wait != nullptr) io_.wait(pause);
+    else std::this_thread::sleep_for(std::chrono::milliseconds(pause));
+  }
+}
+
+void Site::Became(const std::string& id, const char* state) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  sent_.erase(std::remove_if(sent_.begin(), sent_.end(), [&](const Sent& s) { return s.id == id; }), sent_.end());
+  sent_.push_back({id, state, io_.ms()});
 }
 
 void Site::Follow() {
@@ -353,9 +384,7 @@ void Site::Follow() {
       clip = std::move(clips_.back());
       clips_.pop_back();
     }
-    // Refused is refused; without an answer once more.
-    for (int turn = 0; turn < 3; ++turn)
-      if (const Reply r = io_.call("clip/" + clip.id, clip.file, kSmall); r.ok || (r.status != 0 && r.status < 500 && r.status != 429)) break;
+    Became(clip.id, Send(clip) ? "saved" : "failed");
   }
   std::string guild;
   {
@@ -560,8 +589,9 @@ Reply Site::Confirm(const std::string& text) {
                       : io_.call("enforcement/kick",
                                  json{{"group_id", p.guild}, {"target_user_id", p.id}, {"suspension_duration", p.length}, {"user_notice", p.reason}, {"moderator_notes", notes}}.dump(),
                                  kSmall);
-  const bool hasClip = !clip.id.empty();
-  if (hasClip && (r.ok || r.status == 0)) {  // no answer: the note with the link may have arrived
+  const std::string clipId = clip.id;
+  if (!clipId.empty() && (r.ok || r.status == 0)) {  // no answer: the note with the link may have arrived
+    Became(clipId, "sending");
     std::lock_guard<std::mutex> lock(mutex_);
     clips_.push_back(std::move(clip));
   }
@@ -589,7 +619,7 @@ Reply Site::Confirm(const std::string& text) {
       mine.insert(mine.begin(), Record{p.reason, now, std::max(until, now + 1)});
     }
   }
-  return Fine({{"done", done}, {"unsupported", mute && Whole(a, "applied") == 0 && Whole(a, "unsupported") > 0}, {"clip", hasClip}});
+  return Fine({{"done", done}, {"unsupported", mute && Whole(a, "applied") == 0 && Whole(a, "unsupported") > 0}, {"clip", clipId}});
 }
 
 }  // namespace evr_moderator

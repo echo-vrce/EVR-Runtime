@@ -52,14 +52,17 @@ struct Atlas {
   std::vector<std::string> cut;     // about whom it was asked
   std::vector<std::string> sent;    // clips that arrived
   int clipTurns = 0;                // so often the clip's way is cut
+  long clipStatus = 200;
+  std::uint64_t waited = 0;
   std::string replays = "https://replays.test";
   Site site{{[this](const std::string& id, const std::string& body, std::size_t) { return id.rfind("clip/", 0) == 0 && id != "clip/new" ? Clip(id, body) : Call_(id, json::parse(body)); },
              [this] { return token; }, [this] { return ms; }, [this] { return utc; },
-             [this](const std::string& name, const std::string&) { return cut.push_back(name), clip; }, [this] { return replays; }}};
+             [this](const std::string& name, const std::string&) { return cut.push_back(name), clip; }, [this] { return replays; }, [this](std::uint64_t more) { ms += more, waited += more; }}};
 
   Reply Clip(const std::string& id, const std::string& body) {
     asked.emplace_back(id, body.size());
     if (clipTurns-- > 0) return {false, 0, "", ""};
+    if (clipStatus != 200) return {false, clipStatus, "", ""};
     sent.push_back(body);
     return {true, 200, "", "{}"};
   }
@@ -289,7 +292,7 @@ TEST(ModeratorSite, ASuspensionTakesItsClip) {
   Atlas a;
   a.clip = std::string("EVRCLIP1\0binary", 15);
   const auto confirm = [&](const char* action, const char* length = "", const char* reason = "") { return json::parse(a.Confirm(a.Prepare(action, "ann", length, reason)).body); };
-  EXPECT_TRUE(confirm("suspend", "1h", "trolling")["clip"]);
+  EXPECT_EQ(confirm("suspend", "1h", "trolling")["clip"], "0123456789abcdef0123456789abcdef");
   EXPECT_EQ(a.cut, std::vector<std::string>{"Ann"});
   EXPECT_EQ(a.Done().back()["moderator_notes"], "From the in-game moderator tab. The last 2 minutes: https://replays.test/r/0123456789abcdef0123456789abcdef");
   EXPECT_TRUE(a.sent.empty()) << "the suspension does not wait for it";
@@ -313,18 +316,18 @@ TEST(ModeratorSite, ASuspensionTakesItsClip) {
   EXPECT_EQ(a.cut.size(), 1u) << "for a suspension alone";
 
   Atlas b;  // nothing recorded, or a website without clips: suspended all the same
-  EXPECT_FALSE(json::parse(b.Confirm(b.Prepare("suspend", "ann", "1h", "trolling")).body)["clip"]);
+  EXPECT_EQ(json::parse(b.Confirm(b.Prepare("suspend", "ann", "1h", "trolling")).body)["clip"], "");
   EXPECT_EQ(b.Asked("clip/new"), 0);
   Atlas c;
   c.clip = a.clip, c.fails["clip/new"] = 404;
   const json done = json::parse(c.Confirm(c.Prepare("suspend", "ann", "1h", "trolling")).body);
   EXPECT_TRUE(done["done"]);
-  EXPECT_FALSE(done["clip"]);
+  EXPECT_EQ(done["clip"], "");
   EXPECT_EQ(c.Done().back()["moderator_notes"], "From the in-game moderator tab.");
 
   Atlas e;  // no replay site: not even asked
   e.clip = a.clip, e.replays = "";
-  EXPECT_FALSE(json::parse(e.Confirm(e.Prepare("suspend", "ann", "1h", "trolling")).body)["clip"]);
+  EXPECT_EQ(json::parse(e.Confirm(e.Prepare("suspend", "ann", "1h", "trolling")).body)["clip"], "");
   EXPECT_FALSE(json::parse(e.site.Ask({1, "moderator/lobby", "{}"}).body)["clips"]);
   EXPECT_TRUE(e.cut.empty());
 
@@ -333,6 +336,46 @@ TEST(ModeratorSite, ASuspensionTakesItsClip) {
   EXPECT_FALSE(d.Confirm(d.Prepare("suspend", "ann", "1h", "trolling")).ok);
   d.site.Follow();
   EXPECT_TRUE(d.sent.empty());
+}
+
+TEST(ModeratorSite, AClipIsSavedOnlyWhenItArrived) {
+  const auto states = [](Atlas& a) { return json::parse(a.site.Ask({1, "moderator/lobby", "{}"}).body)["clip_states"]; };
+  const auto suspend = [](Atlas& a) { a.clip = "EVRCLIP1", a.Confirm(a.Prepare("suspend", "ann", "1h", "trolling")); };
+  const std::string id = "0123456789abcdef0123456789abcdef";
+  Atlas a;
+  EXPECT_EQ(states(a), json::object());
+  suspend(a);
+  EXPECT_EQ(states(a)[id], "sending");
+  a.clipTurns = 6;  // the way is cut for more than a minute
+  a.site.Follow();
+  EXPECT_EQ(states(a)[id], "saved");
+  EXPECT_EQ(a.sent.size(), 1u);
+  EXPECT_GT(a.waited, 60000u);
+  a.ms += 700000;
+  EXPECT_EQ(states(a), json::object()) << "told for ten minutes";
+
+  Atlas down;  // for good: before the site's 15 minutes are over
+  suspend(down), down.clipTurns = 100000;
+  down.site.Follow();
+  EXPECT_EQ(states(down)[id], "failed");
+  EXPECT_LE(down.waited, 600000u);
+  EXPECT_LT(down.Asked(("clip/" + id).c_str()), 20);
+
+  Atlas refused;
+  suspend(refused), refused.clipStatus = 400;
+  refused.site.Follow();
+  EXPECT_EQ(states(refused)[id], "failed");
+  EXPECT_EQ(refused.Asked(("clip/" + id).c_str()), 1);
+
+  Atlas lost;  // it arrived, the answer did not: the site takes a clip once
+  suspend(lost), lost.clipTurns = 1, lost.clipStatus = 404;
+  lost.site.Follow();
+  EXPECT_EQ(states(lost)[id], "saved");
+
+  Atlas gone;
+  suspend(gone), gone.clipStatus = 404;
+  gone.site.Follow();
+  EXPECT_EQ(states(gone)[id], "failed");
 }
 
 TEST(ModeratorSite, ReasonsFitTheServer) {
