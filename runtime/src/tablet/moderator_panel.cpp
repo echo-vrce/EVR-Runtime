@@ -11,6 +11,7 @@
 
 #include "evr/events.h"
 #include "evr/symbol.h"
+#include "tablet/clip.h"
 #include "tablet/moderator_page.h"
 #include "tablet/volume_page.h"
 #include "tablet/volume_panel.h"
@@ -352,8 +353,14 @@ bool Start() {
 void OnUpdate(void* buttons) {
   if (buttons == nullptr || !g_on.load(std::memory_order_acquire)) return;
   Update(buttons);
-  std::lock_guard<std::mutex> lock(g_mutex);
-  g_state.store(g_covered ? 2 : g_tab.Moderator() ? 1 : 0, std::memory_order_release);
+  bool moderator;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    moderator = g_tab.Moderator();
+    g_state.store(g_covered ? 2 : moderator ? 1 : 0, std::memory_order_release);
+  }
+  evr_clip::Enable(moderator);
+  evr_clip::OnFrame(buttons);
 }
 
 int TabState() { return g_state.load(std::memory_order_acquire); }

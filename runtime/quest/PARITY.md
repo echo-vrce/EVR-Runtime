@@ -19,7 +19,7 @@ seen on a headset. The switches are empty files in the EVR folder (`README.md`).
 | Voices at lost packets and low FPS | same code (`runtime/src/voice`); Quest also sends the whole microphone after a slow frame (`ovrplatform`) | on, no switch | PC: with players; Quest: tests, headset open |
 | Tablet: VOLUME on a player's page, which opens QUIETER, the level and LOUDER | same code (`runtime/src/tablet`); in Echo Arena too; levels in `evr-voice-volume.txt`, no names | on, no switch; off without the voice fix | PC: seen in VR; Quest: tests with a stand-in, headset open |
 | Tablet: ADD FRIEND | stock on Quest; on PC the script's question for the headset is answered with yes (`party/tablet_friend.h`) | on, no switch | PC: seen in VR |
-| Tablet: MOD tab, moderators only: lobby list, INFO, kick, server mute, suspend | same code (`runtime/src/tablet/moderator*`); needs the route on the website's server | on, no switch; hidden for everyone else | PC: seen in VR with invented players; real lobby and headset open |
+| Tablet: MOD tab, moderators only: lobby list, INFO, kick, server mute, suspend with a replay of the last 2 minutes, change name | same code (`runtime/src/tablet/moderator*`); needs the route on the website's server | on, no switch; hidden for everyone else | PC: seen in VR with invented players; real lobby and headset open |
 | Friends list | names and online state | on | tests, stand-in |
 | - panel in the menu: pictures, profile page, remove friend, invite | same | on; `evr-off-friendspanel` | tests on the emulator |
 | Create game, join by code | same, code and expiry on the page; join through the menu's PLAY. No copy to a clipboard: nowhere to paste it in the headset | on; `evr-off-invite` | tests on the emulator, stand-in server |

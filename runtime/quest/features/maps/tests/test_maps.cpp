@@ -196,6 +196,9 @@ TEST(Trial, WhatTheOldRulesTurnedOffGetsAnotherGo) {
     const Trial old = ReadTrial(R"({"christmas_off_for":"a","deaths":1,"loading":"a","reason":"the game died in it 2 times in a row"})");
     EXPECT_FALSE(evr_maps::ChristmasOff(old.guard, "a"));
     EXPECT_TRUE(old.loading.empty() && old.deaths == 0);
+    // 1.0.13 and before: Echo's own freezes while loading counted, and are gone since.
+    const Trial frozen = ReadTrial(R"({"christmas_off_for":"a","deaths":0,"loading":"","reason":"the game died in it 2 times in a row","rules":2})");
+    EXPECT_FALSE(evr_maps::ChristmasOff(frozen.guard, "a"));
     Trial t = AtStart(BeforeLoad(AtStart(BeforeLoad({}, "a"), "a"), "a"), "a");
     EXPECT_TRUE(evr_maps::ChristmasOff(ReadTrial(WriteTrial(t)).guard, "a"));  // what the new ones did stays
 }

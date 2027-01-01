@@ -69,6 +69,8 @@ inline constexpr Feature kTable[] = {
     {"drawset", true, "evr-on-drawset", "evr-off-drawset", "evr-look-drawset"},  // features/drawset: less work for each draw
     {"leandraw", true, "evr-on-leandraw", "evr-off-leandraw", "evr-look-leandraw"},  // features/leandraw: no unused tables for each draw
     {"framewait", true, "evr-on-framewait", "evr-off-framewait", "evr-look-framewait"},  // features/framewait: a slow frame does not wait on top
+    {"fencepool", true, "evr-on-fencepool", "evr-off-fencepool", "evr-look-fencepool"},  // features/fencepool: no two uploads get the same fence
+    {"uploadpools", true, "evr-on-uploadpools", "evr-off-uploadpools", "evr-look-uploadpools"},  // features/uploadpools: two uploads at once do not spoil each other's commands
     {"vkheap", true, "evr-on-vkheap", "evr-off-vkheap", "evr-look-vkheap"},  // features/vkheap: the graphics driver's memory without a lock
     {"sharpmenu", true, "evr-on-sharpmenu", "evr-off-sharpmenu", "evr-look-sharpmenu"},  // features/sharpmenu: the headset sharpens the menu's image
     {"settingspage", true, "evr-on-settingspage", "evr-off-settingspage", "evr-look-settingspage"},  // features/settingspage: the page EVR-Runtime in the settings menu

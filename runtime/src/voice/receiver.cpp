@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 
+#include "tablet/clip.h"
 #include "tablet/volume.h"
 #include "voice/cushion.h"
 #include "voice/frames.h"
@@ -195,6 +196,7 @@ void OnReceive(void* system, std::uint32_t handle, const void* event, const void
   const unsigned number = Number(field);
   void* const component = ComponentOf(system, handle);
   AskLevel(system, component);
+  evr_clip::OnPacket(system, At<std::uint32_t>(component, kUser), number, sound, bytes);  // only for a moderator
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (SpeakerOf(component).frames.Resumes(number, Next(component))) {

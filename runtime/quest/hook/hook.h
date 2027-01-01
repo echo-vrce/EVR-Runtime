@@ -30,6 +30,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace evr::quest::hook {
 
@@ -41,6 +42,9 @@ struct Result {
 
 Result Install(void* target, void* detour, void** original);
 Result Remove(void* target);
+/// Inside a function: the one instruction at `at` becomes a B to `code`, which goes on with the instruction after it.
+/// `code` keeps every register it uses. Never undone.
+Result Replace(void* at, const std::vector<uint32_t>& code);
 
 struct Info {
     bool near = false;           // 4-byte B patch

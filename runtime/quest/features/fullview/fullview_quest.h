@@ -56,7 +56,15 @@ struct Probe {  // for the log: the list that fits best
     std::uint32_t piece = 0;  // the first one that is not where the table has it, and its sphere
     float sphere[4] = {};
 };
+/// Pieces that the runtime put into the level's list and the table does not know: `count` of them from number `first`.
+/// Those behind them have moved up by `count`.
+struct Added {
+    std::uint32_t first = 0, count = 0;
+};
+/// For combat's part: its lobby terminal (combat_terminal.h).
+void SetAddedToCombat(Added added);
+
 std::uint32_t HidePieces(void* system, const Sight& sight, const std::vector<std::uint8_t>& seen,
-                         void (*sphere)(void* frustum, std::uint32_t handle, bool box, float* out), std::uint32_t* matched, Probe* probe = nullptr);
+                         void (*sphere)(void* frustum, std::uint32_t handle, bool box, float* out), std::uint32_t* matched, Probe* probe = nullptr, Added added = {});
 
 }  // namespace evr::quest::fullview

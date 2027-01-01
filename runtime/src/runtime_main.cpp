@@ -32,6 +32,7 @@
 #include "login/ovr_platform.h"
 #include "login/ovr_diag.h"
 #include "login/unlocks_probe.h"
+#include "maps/combat_terminal_install.h"
 #include "menu/create_join.h"
 #include "menu/invite.h"
 #include "menu/regions.h"
@@ -255,6 +256,7 @@ extern "C" __declspec(dllexport) int EvrRuntimeStart(const char* version) {
   evr_content::Install(ContentSettings());  // the package sets of the release and the CDN's packs (after friends: same AddPackage hook)
   evr_cosmetics::Install();  // Story rarity, booth source lines, release chassis (needs content; before the CDN)
   evr_create_join::Install();
+  evr_combat_terminal::Install(false, [](const char* s) { evr::Log(evr::LogLevel::Info, "[EVR.MAPS] %s", s); });
   evr_multiplayer::Install();  // the menu cannot begin multiplayer twice
   const int logEvents = LogEventsSetting();
   evr_updates::Install(UpdateArtSetting());  // after the friends panel: its level edits run first

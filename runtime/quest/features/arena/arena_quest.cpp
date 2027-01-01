@@ -85,7 +85,9 @@ bool OnFrame(const void* game) {
     if (now - looked < kLookMs) return here;
     looked = now;
     u64 levels[profiler::kMaxLevels];
-    here = evr::profile::OnlyArena(levels, profiler::ReadLevels(site, reinterpret_cast<u64>(game), levels));
+    const auto count = profiler::ReadLevels(site, reinterpret_cast<u64>(game), levels);
+    here = evr::profile::OnlyArena(levels, count);
+    g_inLobby.store(evr::profile::PlaceOf(levels, count) == evr::profile::kPlaceLobby, std::memory_order_relaxed);
     Tick(here, now);
     return here;
 }

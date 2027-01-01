@@ -16,6 +16,7 @@
 #include "hook/import_hook.h"
 #include "log/log.h"
 #include "social/social.h"
+#include "tablet/clip.h"
 #include "tablet/moderator_page.h"
 #include "tablet/moderator_panel.h"
 #include "tablet/moderator_site.h"
@@ -49,6 +50,12 @@ constexpr Pin kName{"_ZNK10NRadEngine8NRadGame11CR15NetGame8UserNameENS0_13SR15N
 
 constexpr Pin kAlpha{"_ZN10NRadEngine17CUICanvasInstance14SetCanvasAlphaEf", 0x1a65bcc, {0xbd435801, 0x52a6a008}};
 
+constexpr Pin kPlace{"_ZNK10NRadEngine12CTransformCS26ComputeLocalToWorldTransfQENS_18SCompactPoolHandleE", 0x16f6ef0, {0xd10103ff, 0xa9037bf3}};
+
+struct alignas(16) Place {  // CTransfQ: over 16 bytes, so it comes back through x8 as the game's does
+    float v[16];
+};
+Place (*g_place)(const void*, uint64_t) = nullptr;
 uint32_t (*g_show)(void*, uint64_t, uint64_t, uint32_t) = nullptr;
 void (*g_enable)(void*, uint64_t, uint64_t) = nullptr;
 void (*g_disable)(void*, uint64_t, uint64_t) = nullptr;
@@ -97,7 +104,7 @@ void StartModerator(void* lib, uint64_t bias, const std::string& root) {
             // Never destroyed: a call may still run when the game ends.
             static evr_moderator::Site& site = *new evr_moderator::Site({&evr_moderator::CallAtlas, &evr_social::Token,
                 [] { return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()); },
-                evr_moderator::g_platform.utc});
+                evr_moderator::g_platform.utc, &evr_moderator::CutClip, &evr_moderator::ReplaySite});
             evr_moderator::OnReply(call.number, site.Ask(call));
             site.Follow();
         }).detach();
@@ -105,6 +112,11 @@ void StartModerator(void* lib, uint64_t bias, const std::string& root) {
     p.read = [] { return evr::ReadFile(*g_moderatorFile); };
     p.save = &Save<&g_moderatorFile>;
     if (!evr_moderator::Start()) return;
+    if (Take(lib, bias, kPlace, &g_place))
+        evr_clip::Start([](const void* transforms, uint32_t handle, float out[8]) {
+            const Place at = g_place(transforms, handle);
+            std::memcpy(out, at.v, 8 * sizeof(float));
+        });
     evr::RegisterResourceTransform(evr::Symbol64("CR15ButtonInteractCR"), evr_volume::kTableLevel, &evr_moderator::ServeTable, nullptr,
                                    "tablet moderator buttons");
     evr::RegisterResourceTransform(evr::Symbol64("CUICanvasResource"), evr_moderator::kRootCanvas, &evr_moderator::ServePage, nullptr,
