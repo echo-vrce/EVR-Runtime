@@ -7,11 +7,11 @@ Every release of EVR-Runtime, newest first. "Beta" is the DevTest channel, "stab
 
 **New (PC and Quest)**
 - MOD tab: SUSPEND saves the last 2 minutes as a replay and puts its link into the moderator notes: where everyone and the disc were,
-  and the voice of the suspended player only. The link opens in the browser, in 3D, for moderators signed in with Discord. The game
-  records in memory, for moderators only, and sends nothing unless somebody is suspended.
+  and the voice of the suspended player only. The link opens on echovrce.com, in 3D, only for the moderator who did the suspension and for
+  senior ones. The game records in memory, for moderators only, and sends nothing unless somebody is suspended.
 - MOD tab: after SUSPEND the tablet says CLIP SAVED only when the replay has arrived, and CLIP NOT SENT when it has not. It is
   tried for 10 minutes.
-- MOD tab: SUSPEND also asks WHO REPORTED?, for the list on the replay site.
+- MOD tab: SUSPEND also asks WHO REPORTED?, for the list of replays on the website.
 - MOD tab: LAST 30 DAYS (kicks and suspensions) instead of DISCORD AGE.
 - MOD tab: CHANGE NAME gives a player with a bad name a random one, such as ChangeName12345678. They can pick another in Discord. It
   works once the website's server has its part.

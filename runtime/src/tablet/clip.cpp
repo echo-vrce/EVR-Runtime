@@ -214,6 +214,11 @@ constexpr std::uint64_t kRemotePlayers = 0x999D680B6B01B67EULL, kFrisbees = 0x84
 // CR15RemotePlayerCS, and a player
 constexpr std::size_t kCount = 0xFC, kPlayers = 0x100, kTransforms = 0x140, kPlayerSize = 0x340;
 constexpr std::size_t kTransform = 0x04, kUser = 0x38, kLeft = 0x4C, kRight = 0x52, kLeftTurn = 0x58, kRightTurn = 0x68;
+// Who plays here is no remote player. CR15PlayerBroadcasterCS has them, with their actor; CR15EchoUnitCS has the actor's body:
+// its place, then the head's and both hands' in it, each a turn, a place and a size.
+constexpr std::uint64_t kBroadcasters = 0xA0F1C26FE59A20D4ULL, kEchoUnits = 0xEFE7A55EDEBAE6B6ULL;  // R14PlayerBroadcaster, R15EchoUnit
+constexpr std::size_t kActors = 0x108, kOwnSize = 24, kOwnUser = 0x04, kUnitRows = 0x110, kUnitRowCount = 0x118, kUnitRowSize = 24;
+constexpr std::size_t kUnitRowSlot = 0x10, kUnitSize = 0x280, kPlaceSize = 0x30;
 // Any component system: a handle's slot, and its slots. CR15FrisbeeCS, and a disc; CPhysicsCS, and a body's component.
 constexpr std::size_t kSlots = 0xC8, kRows = 0xF8, kDiscCount = 0xF4, kDiscTransforms = 0x148, kDiscPhysics = 0x150, kDiscSize = 0x230;
 constexpr std::size_t kDiscTransform = 0x08, kDiscBody = 0x0C, kBodySize = 0x78, kHeld = 0x06, kAway = 0x0C, kBody = 0x20, kVelocity = 0xC8;
@@ -233,7 +238,7 @@ const void* SystemOf(const void* any, std::uint64_t name) {
 }
 
 /// A turn from the game; `to` stays when it is none (nobody's hand yet).
-void Turn(const char* from, float to[4]) {
+void Turn(const void* from, float to[4]) {
   float q[4];
   std::memcpy(q, from, sizeof(q));
   const float n = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
@@ -296,12 +301,58 @@ void Discs(const void* any, PlaceFn place, std::uint64_t now) {
   }
 }
 
+/// A turn and a place within those of `in`, as CTransfQ::Append has it.
+struct Spot {
+  float turn[4], at[3], size[3];
+};
+Spot Within(const Spot& in, const Spot& s) {
+  const auto cross = [](const float* a, const float* b, std::size_t k) { return a[(k + 1) % 3] * b[(k + 2) % 3] - a[(k + 2) % 3] * b[(k + 1) % 3]; };
+  const float *const q = in.turn, *const p = s.turn;
+  Spot out = s;
+  float v[3], t[3];
+  for (std::size_t k = 0; k < 3; ++k) v[k] = s.at[k] * in.size[k];
+  for (std::size_t k = 0; k < 3; ++k) t[k] = 2 * cross(q, v, k);
+  for (std::size_t k = 0; k < 3; ++k) {
+    out.at[k] = in.at[k] + v[k] + q[3] * t[k] + cross(q, t, k);
+    out.turn[k] = q[3] * p[k] + p[3] * q[k] + cross(q, p, k);
+  }
+  out.turn[3] = q[3] * p[3] - q[0] * p[0] - q[1] * p[1] - q[2] * p[2];
+  return out;
+}
+
 /// `system`: the voices or the players, both hold it.
 const char* NameOf(const void* system, std::uint32_t user) {
   void* const netGame = At<void*>(system, kNetGame);
   const auto name = evr_volume::g_platform.userName;
   const char* const is = netGame != nullptr && name != nullptr ? name(netGame, user) : nullptr;
   return is != nullptr && *is != 0 ? is : nullptr;
+}
+
+/// Who plays here, as the game sends them to the others: the body's turn for the head's, the hands from the head.
+void Own(const void* any, std::uint64_t now) {
+  const void *const own = SystemOf(any, kBroadcasters), *const units = SystemOf(any, kEchoUnits);
+  if (own == nullptr || units == nullptr) return;
+  const char *const all = At<const char*>(own, kPlayers), *const actors = At<const char*>(own, kActors);
+  const char *const rows = At<const char*>(units, kUnitRows), *const bodies = At<const char*>(units, kRows);
+  const unsigned count = At<std::uint16_t>(own, kCount);
+  const std::uint64_t many = At<std::uint64_t>(units, kUnitRowCount);
+  if (all == nullptr || actors == nullptr || rows == nullptr || bodies == nullptr || count > 64 || many > 256) return;
+  for (unsigned i = 0; i < count; ++i) {
+    const std::uint32_t user = At<std::uint32_t>(all, i * kOwnSize + kOwnUser);
+    const char* const name = NameOf(own, user);
+    if (name == nullptr) continue;
+    std::uint64_t row = 0;
+    while (row < many && At<std::uint64_t>(rows, row * kUnitRowSize) != At<std::uint64_t>(actors, i * 16)) ++row;
+    if (row == many) continue;
+    const char* const b = bodies + At<std::uint16_t>(rows, row * kUnitRowSize + kUnitRowSlot) * kUnitSize;
+    const Spot body = At<Spot>(b, 0), head = Within(body, At<Spot>(b, kPlaceSize));
+    const Spot left = Within(body, At<Spot>(b, 2 * kPlaceSize)), right = Within(body, At<Spot>(b, 3 * kPlaceSize));
+    Pose pose{};
+    pose.turn[3] = pose.leftTurn[3] = pose.rightTurn[3] = 1;
+    Turn(body.turn, pose.turn), Turn(left.turn, pose.leftTurn), Turn(right.turn, pose.rightTurn);
+    for (std::size_t k = 0; k < 3; ++k) pose.at[k] = head.at[k], pose.left[k] = left.at[k] - head.at[k], pose.right[k] = right.at[k] - head.at[k];
+    Get().AddPose(now, user, name, pose);
+  }
 }
 
 }  // namespace
@@ -334,6 +385,7 @@ void OnFrame(const void* any) {
   if (now - last < kPoseEveryMs) return;
   const void* const system = SystemOf(any, kRemotePlayers);
   if (system == nullptr || !g_last.compare_exchange_strong(last, now)) return;
+  Own(any, now);
   const void* const transforms = At<const void*>(system, kTransforms);
   const char* const players = At<const char*>(system, kPlayers);
   const unsigned count = At<std::uint16_t>(system, kCount);

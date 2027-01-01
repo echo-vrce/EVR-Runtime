@@ -27,7 +27,7 @@ inline constexpr std::uint64_t kLengthMs = 120000, kPoseEveryMs = 100;
 inline constexpr std::uint64_t kDiscEveryMs = 33, kRestEveryMs = 1000;
 inline constexpr unsigned kMostDiscs = 8;
 inline constexpr std::size_t kMostBytes = 8u << 20;     // in memory
-inline constexpr std::size_t kMostUpload = 2500000;     // what the replay site takes
+inline constexpr std::size_t kMostUpload = 2500000;     // what the website takes
 
 struct Pose {
   float at[3], turn[4], left[3], right[3], leftTurn[4], rightTurn[4];

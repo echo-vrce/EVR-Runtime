@@ -164,15 +164,16 @@ TEST(Clip, Disc) {
 // ---- the game's memory ----
 
 struct Game {
-  alignas(8) char voip[0x100] = {}, space[0x500] = {}, systems[4 * 16] = {}, players[0x200] = {}, pool[2 * 0x340] = {};
+  alignas(8) char voip[0x100] = {}, space[0x500] = {}, systems[6 * 16] = {}, players[0x200] = {}, pool[2 * 0x340] = {};
   alignas(8) char discs[0x200] = {}, disc[0x230] = {}, physics[0x200] = {}, bodies[2 * 0x78] = {}, body[0x100] = {};
+  alignas(8) char own[0x200] = {}, me[2 * 24] = {}, actors[2 * 16] = {}, units[0x200] = {}, rows[2 * 24] = {}, unit[2 * 0x280] = {};
   std::uint16_t slots[4] = {0, 0, 1, 7};  // handle 1 is in slot 1
   char netGame = 0, transforms = 0;
   template <class T>
   static void Put(char* at, std::size_t offset, T v) { std::memcpy(at + offset, &v, sizeof(v)); }
   Game() {
     Put(voip, 0x80, &space), Put(voip, 0xB8, &netGame);
-    Put(space, 0x420, &systems), Put<std::uint64_t>(space, 0x450, 4);
+    Put(space, 0x420, &systems), Put<std::uint64_t>(space, 0x450, 6);
     Put<std::uint64_t>(systems, 0, 5), Put<std::uint64_t>(systems, 16, 0x999D680B6B01B67EULL), Put(systems, 24, &players);
     Put(players, 0xB8, &netGame), Put<std::uint16_t>(players, 0xFC, 2), Put(players, 0x100, &pool), Put(players, 0x140, &transforms);
     Put<std::uint64_t>(systems, 48, 0x84C65832F0B8B181ULL), Put(systems, 56, &discs);
@@ -182,6 +183,16 @@ struct Game {
     char* const b = bodies + 0x78;
     Put<std::uint16_t>(b, 0x06, 2), Put<float>(b, 0x0C, 1), Put(b, 0x20, &body);
     Put<float>(body, 0xC8, 4), Put<float>(body, 0xCC, -4);  // less the correction: 3, -4, 0
+    // Who plays here: actor 0x500, whose body is the second one, turned a quarter to the left at 10, 2, 3.
+    Put<std::uint64_t>(systems, 64, 0xA0F1C26FE59A20D4ULL), Put(systems, 72, &own);
+    Put(own, 0xB8, &netGame), Put<std::uint16_t>(own, 0xFC, 1), Put(own, 0x100, &me), Put(own, 0x108, &actors);
+    Put<std::uint32_t>(me, 0x04, 0x10003), Put<std::uint64_t>(actors, 0, 0x500);
+    Put<std::uint64_t>(systems, 80, 0xEFE7A55EDEBAE6B6ULL), Put(systems, 88, &units);
+    Put(units, 0xF8, &unit), Put(units, 0x110, &rows), Put<std::uint64_t>(units, 0x118, 2);
+    Put<std::uint64_t>(rows, 0, 0x400), Put<std::uint64_t>(rows, 24, 0x500), Put<std::uint16_t>(rows, 24 + 0x10, 1);
+    const float turned = std::sqrt(0.5f);
+    const float in[4][10] = {{0, turned, 0, turned, 10, 2, 3, 1, 1, 1}, {0, 0, 0, 1, 0, 0.5f, 0, 1, 1, 1}, {0, 0, 0, 1, 1, 0.5f, 0, 1, 1, 1}, {0, turned, 0, turned, 0, 0, -1, 1, 1, 1}};
+    for (std::size_t i = 0; i < 4; ++i) std::memcpy(unit + 0x280 + i * 0x30, in[i], sizeof(in[i]));
     for (int i = 0; i < 2; ++i) {
       char* const p = pool + i * 0x340;
       Put<std::uint32_t>(p, 0x04, 70 + static_cast<std::uint32_t>(i)), Put<std::uint32_t>(p, 0x38, 0x10001 + static_cast<std::uint32_t>(i));
@@ -200,7 +211,7 @@ TEST(Clip, FromTheGame) {
   auto& game = evr_volume::g_platform;
   const auto before = game;
   game.now = [] { return g_ms; };
-  game.userName = [](void*, std::uint32_t user) -> const char* { return user == 0x10001 ? "Ann" : user == 0x10002 ? "Bob" : nullptr; };
+  game.userName = [](void*, std::uint32_t user) -> const char* { return user == 0x10001 ? "Ann" : user == 0x10002 ? "Bob" : user == 0x10003 ? "Mod" : nullptr; };
   const auto run = [&] {
     for (int i = 0; i < 90; ++i, g_ms += 11) {
       OnFrame(g.voip);
@@ -220,7 +231,9 @@ TEST(Clip, FromTheGame) {
   EXPECT_EQ(Get().Bytes(), 0u) << "nothing at all for who is no moderator";
   Enable(true), run();
   const Read c = Open(Get().Cut("Bob", "", g_ms));
-  EXPECT_EQ(c.head["players"], (json{"Bob", "Ann"}));
+  EXPECT_EQ(c.head["players"], (json{"Bob", "Mod", "Ann"})) << "who records is in it too";
+  EXPECT_EQ(c.Count(1, 1), c.Count(1, 0));
+  EXPECT_EQ(c.Count(2, 1), 0u) << "but not with a voice";
   EXPECT_EQ(c.Count(2, 0), 90u);
   EXPECT_EQ(c.Count(1, 0), 9u) << "ten times a second";
   EXPECT_NEAR(static_cast<double>(c.Count(3, 0)), 30, 1);
@@ -232,6 +245,13 @@ TEST(Clip, FromTheGame) {
       EXPECT_EQ(v[0], 8000);
       EXPECT_EQ(v[7], 5000);
       EXPECT_EQ(v[8], 1);
+    }
+    if (o.kind == 1 && o.who == 1) {
+      const int want[21] = {1000, 250, 300, 0, 23170, 0, 23170, 0, 0, -1000, -1000, -500, 0, 0, 23170, 0, 23170, 0, 32767, 0, 0};
+      std::int16_t v[21];
+      ASSERT_EQ(o.bytes.size(), sizeof(v));
+      std::memcpy(v, o.bytes.data(), sizeof(v));
+      for (int i = 0; i < 21; ++i) EXPECT_NEAR(v[i], want[i], 1) << i;
     }
     if (o.kind != 1 || o.who != 0) continue;
     std::int16_t v[21];
@@ -251,6 +271,12 @@ TEST(Clip, FromTheGame) {
   const Read two = Open(Get().Cut("Bob", "", g_ms));
   EXPECT_GT(two.Count(3, 0), 20u);
   EXPECT_GT(two.Count(3, 1), 20u) << "not mixed into the first";
+  // A body that is not there yet, or no list of bodies: everyone else is recorded as before.
+  Get().Clear(), Game::Put<std::uint64_t>(g.actors, 0, 0x999), run();
+  Game::Put<const void*>(g.units, 0x110, nullptr), run();
+  const Read without = Open(Get().Cut("Bob", "", g_ms));
+  EXPECT_EQ(without.head["players"], (json{"Bob", "Ann"}));
+  EXPECT_GT(without.Count(1, 0), 15u);
   Game::Put<const void*>(g.space, 0x420, nullptr), run();
   Game::Put<const void*>(g.voip, 0x80, nullptr), run();
   Enable(false);

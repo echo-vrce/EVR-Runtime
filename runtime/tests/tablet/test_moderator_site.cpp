@@ -123,7 +123,7 @@ struct Atlas {
   }
 };
 
-TEST(ModeratorSite, TheReplaySiteIsNotWaitedForLong) {
+TEST(ModeratorSite, TheWebsiteIsNotWaitedForLong) {
   const auto from = std::chrono::steady_clock::now();
   const Reply slow = Within(std::chrono::milliseconds(50), [] { return std::this_thread::sleep_for(std::chrono::milliseconds(700)), Reply{true, 200, "", "late"}; });
   EXPECT_LT(std::chrono::steady_clock::now() - from, std::chrono::milliseconds(500));
@@ -294,7 +294,7 @@ TEST(ModeratorSite, ASuspensionTakesItsClip) {
   const auto confirm = [&](const char* action, const char* length = "", const char* reason = "") { return json::parse(a.Confirm(a.Prepare(action, "ann", length, reason)).body); };
   EXPECT_EQ(confirm("suspend", "1h", "trolling")["clip"], "0123456789abcdef0123456789abcdef");
   EXPECT_EQ(a.cut, std::vector<std::string>{"Ann"});
-  EXPECT_EQ(a.Done().back()["moderator_notes"], "From the in-game moderator tab. The last 2 minutes: https://replays.test/r/0123456789abcdef0123456789abcdef");
+  EXPECT_EQ(a.Done().back()["moderator_notes"], "From the in-game moderator tab. The last 2 minutes: https://replays.test/replay/0123456789abcdef0123456789abcdef");
   EXPECT_TRUE(a.sent.empty()) << "the suspension does not wait for it";
   EXPECT_TRUE(json::parse(a.site.Ask({1, "moderator/lobby", "{}"}).body)["clips"]);
   for (const auto& [id, body] : a.asked) {
@@ -325,7 +325,7 @@ TEST(ModeratorSite, ASuspensionTakesItsClip) {
   EXPECT_EQ(done["clip"], "");
   EXPECT_EQ(c.Done().back()["moderator_notes"], "From the in-game moderator tab.");
 
-  Atlas e;  // no replay site: not even asked
+  Atlas e;  // no website: not even asked
   e.clip = a.clip, e.replays = "";
   EXPECT_EQ(json::parse(e.Confirm(e.Prepare("suspend", "ann", "1h", "trolling")).body)["clip"], "");
   EXPECT_FALSE(json::parse(e.site.Ask({1, "moderator/lobby", "{}"}).body)["clips"]);
@@ -536,6 +536,7 @@ TEST(ModeratorSite, History) {
 TEST(ModeratorSite, OnlyTheOfficialServerGoesThroughTheWebsite) {
   for (const char* base : {"http://g.echovrce.com:80/api", "https://g.echovrce.com", "http://G.EchoVRCE.com/api", "http://global.echovrce.com:80", "HTTP://GLOBAL.ECHOVRCE.COM:80"})
     EXPECT_EQ(AddressOf(base, "mute/match"), "https://echovrce.com/api/v3/game-moderator/mute/match") << base;
+  EXPECT_EQ(AddressOf("https://g.echovrce.com", "clip/new"), "https://echovrce.com/api/v3/game-moderator/clip/new");
   for (const std::string base : {"http://127.0.0.1:4280", "https://g.echovrce.com.evil.test", "https://evil.test/g.echovrce.com", "https://g.echovrce.com@evil.test", "http://xg.echovrce.com", "http://global.echovrce.com.evil.test", "http://xglobal.echovrce.com"})
     EXPECT_EQ(AddressOf(base, "match"), base + "/v2/rpc/match?unwrap");
   EXPECT_TRUE(Unanswered(504) && Unanswered(502) && Unanswered(524));

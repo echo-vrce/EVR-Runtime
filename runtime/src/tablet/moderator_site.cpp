@@ -48,7 +48,7 @@ constexpr Length kLengths[] = {
     {"1d", "1 DAY", "24h", true, false},        {"3d", "3 DAYS", "72h", true, false},       {"7d", "7 DAYS", "168h", true, false},
     {"30d", "30 DAYS", "720h", true, true},
 };
-// The replay site waits 15 minutes for a clip. What became of one is told for kToldMs.
+// The website waits 15 minutes for a clip. What became of one is told for kToldMs.
 constexpr std::uint64_t kSendMs = 600000, kToldMs = 600000, kFirstWaitMs = 3000, kMostWaitMs = 60000;
 constexpr const char* kNotes = "From the in-game moderator tab.";
 
@@ -127,8 +127,7 @@ bool ThroughTheWebsite(const std::string& base) {
 }
 
 std::string AddressOf(const std::string& base, const std::string& id) {
-  if (id.rfind("clip/", 0) == 0) return std::string(kReplaySite) + "/game/" + id;
-  if (ThroughTheWebsite(base)) return "https://echovrce.com/api/v3/game-moderator/" + id;
+  if (ThroughTheWebsite(base)) return std::string(kWebsite) + "/api/v3/game-moderator/" + id;
   return base + "/v2/rpc/" + id + "?unwrap";
 }
 
@@ -482,7 +481,7 @@ Site::Clip Site::Cut(const Pending& p) {
   Clip clip;
   clip.file = io_.cut(p.name, "\"version\":1,\"at\":" + std::to_string(io_.utc()));
   if (clip.file.empty()) return {};
-  // The site gives the id. Without one: no clip, and no link that leads nowhere.
+  // The website gives the id. Without one: no clip, and no link that leads nowhere.
   const json about{{"group_id", p.guild}, {"target_user_id", p.id}, {"player", p.name}, {"discord", p.discord}, {"reason", p.reason}, {"length", p.lengthLabel}, {"reporter", p.reporter}, {"place", p.place}};
   const Reply r = io_.call("clip/new", about.dump(-1, ' ', false, json::error_handler_t::replace), kSmall);
   const json j = json::parse(r.body, nullptr, false);
@@ -582,7 +581,7 @@ Reply Site::Confirm(const std::string& text) {
   const bool mute = p.action == "mute", unmute = p.action == "unmute", rename = p.action == "rename";
   Clip clip;
   if (p.action == "suspend") clip = Cut(p);
-  const std::string notes = clip.id.empty() ? kNotes : std::string(kNotes) + " The last 2 minutes: " + Replays() + "/r/" + clip.id;
+  const std::string notes = clip.id.empty() ? kNotes : std::string(kNotes) + " The last 2 minutes: " + Replays() + "/replay/" + clip.id;
   const Reply r = rename ? io_.call("guild/player/rename", json{{"group_id", p.guild}, {"target_user_id", p.id}, {"new_display_name", p.newName}, {"is_locked", false}}.dump(), kSmall)
                   : mute || unmute
                       ? io_.call("enforcement/mute", json{{"group_id", p.guild}, {"target_user_id", p.id}, {"duration", p.length}, {"reason", p.reason}}.dump(), kSmall)

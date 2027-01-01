@@ -7,8 +7,8 @@
 //   player/statistics, earlyquit/view
 //   enforcement/kick, enforcement/mute, enforcement/mutes
 //   guild/player/rename   a bad name becomes ChangeName and random digits; the player can pick another in Discord
-// and on the replay site (kReplaySite, a server of its own): clip/new and clip/<id>, the last two minutes for a suspension
-// (clip.h). It asks the website's server who the moderator is; its page shows a replay to signed-in moderators only.
+//   clip/new, clip/<id>   the last two minutes for a suspension (clip.h), kept by the website's server itself. The website
+//                         shows one to the moderator who did the suspension and to senior ones
 // On the EchoVRCE server they go through the website's server (/api/v3/game-moderator, in echovrce-web), which lets only
 // these through and checks the role and the 5 hours of who has the enforcer role alone. Atlas checks the role again.
 // Pure logic, PC and Quest.
@@ -37,7 +37,7 @@ class Site {
     std::function<std::int64_t()> utc;
     /// The last two minutes with this player's voice alone, "" when there is nothing or nowhere to send it. May be null.
     std::function<std::string(const std::string& name, const std::string& about)> cut = nullptr;
-    /// The replay site's address, "" when there is none for this server: then there are no clips.
+    /// The website's address, "" when it is not there for this server: then there are no clips.
     std::function<std::string()> replays = nullptr;
     /// Waits between two tries to send a clip. Null: sleeps.
     std::function<void(std::uint64_t ms)> wait = nullptr;
@@ -90,10 +90,10 @@ class Site {
   bool History(const std::string& guild, const std::string& id, std::vector<Record>* out);
   bool Fetch(const std::string& guild);
   std::string Replays() const { return io_.cut != nullptr && io_.replays != nullptr ? io_.replays() : ""; }
-  /// The clip for this suspension, with the id the replay site gave it; no id when there is none.
+  /// The clip for this suspension, with the id the website gave it; no id when there is none.
   Clip Cut(const Pending& p);
 
-  /// True when the replay site has it. It can take kSendMs.
+  /// True when the website has it. It can take kSendMs.
   bool Send(const Clip& clip);
   void Became(const std::string& id, const char* state);
 
@@ -123,9 +123,9 @@ Reply CallAtlas(const std::string& id, const std::string& json, std::size_t most
 /// What `ask` answers, or status 0 when that takes longer: `ask` then ends by itself, and nobody reads it.
 Reply Within(std::chrono::milliseconds most, std::function<Reply()> ask);
 std::string CutClip(const std::string& name, const std::string& about);
+/// The website that keeps the clips. Empty: none does, and SUSPEND works without them.
 std::string ReplaySite();
-/// Where the clips go, without a slash at the end. Empty: nowhere, and SUSPEND works without them.
-inline constexpr const char* kReplaySite = "https://echomodreplays.up.railway.app";
+inline constexpr const char* kWebsite = "https://echovrce.com";
 
 /// Where a call goes. The game's entrance of the EchoVRCE server has no moderator calls, so there the website's server
 /// passes them on. Any other server is asked itself: its token never goes to echovrce.com.

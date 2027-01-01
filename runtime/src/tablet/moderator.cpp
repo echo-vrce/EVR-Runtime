@@ -350,7 +350,7 @@ bool Tab::Same(const Prepared& p) const {
   return (p.duration == duration_.label && !p.reason.empty());
 }
 
-/// Saved only when the replay site has it: the link in the notes is there before.
+/// Saved only when the website has it: the link in the notes is there before.
 std::string Tab::ClipWords() const {
   const auto it = lobby_.clipStates.find(clip_);
   if (it != lobby_.clipStates.end() && it->second == "saved") return ", CLIP SAVED";

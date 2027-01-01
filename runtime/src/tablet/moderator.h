@@ -43,7 +43,7 @@ struct Lobby {
   bool moderator = false;
   bool closed = false;         // a private match: Atlas does not say who is in it
   bool historyComing = false;
-  bool clips = false;          // a suspension takes its clip to the replay site, which also shows who reported
+  bool clips = false;          // a suspension takes its clip to the website, which also shows who reported
   std::map<std::string, std::string> clipStates;  // by clip: "sending", "saved", "failed"
   std::string match, guild;
   std::vector<Player> players;
