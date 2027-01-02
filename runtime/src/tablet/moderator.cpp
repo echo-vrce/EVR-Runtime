@@ -35,7 +35,7 @@ std::vector<Choice> Choices(const json& j, const char* key, std::size_t most) {
   return out;
 }
 
-const char* Key(Action a) { return a == Action::kKick ? "kick" : a == Action::kMute ? "mute" : a == Action::kUnmute ? "unmute" : "suspend"; }
+const char* Key(Action a) { return a == Action::kKick ? "kick" : a == Action::kMute ? "mute" : a == Action::kUnmute ? "unmute" : a == Action::kRename ? "rename" : "suspend"; }
 
 int TeamOf(const std::string& team) { return team == "blue" ? 1 : team == "orange" ? 2 : 0; }
 
@@ -49,9 +49,15 @@ std::string Ago(std::int64_t seconds) { return std::to_string(std::clamp<std::in
 
 std::string Count(int n, const char* one) { return std::to_string(n) + " " + one + (n == 1 ? "" : "S"); }
 
+/// Who does it again and again.
+std::string Recent(const Player& p) {
+  if (p.recentKicks > 0 && p.recentSuspensions > 0) return std::to_string(p.recentSuspensions) + " SUSP., " + Count(p.recentKicks, "KICK");
+  return p.recentSuspensions > 0 ? Count(p.recentSuspensions, "SUSPENSION") : p.recentKicks > 0 ? Count(p.recentKicks, "KICK") : "NOTHING";
+}
+
 /// What Atlas refused, for the page.
 const char* Words(const Reply& r) {
-  static constexpr std::array<std::array<const char*, 2>, 11> kWords{{
+  static constexpr std::array<std::array<const char*, 2>, 12> kWords{{
       {"not_a_moderator", "YOU ARE NOT A MODERATOR HERE"},
       {"match_changed", "YOU ARE IN ANOTHER LOBBY NOW"},
       {"player_left", "THE PLAYER LEFT"},
@@ -62,6 +68,7 @@ const char* Words(const Reply& r) {
       {"already_suspended", "ALREADY SUSPENDED"},
       {"expired", "TOO LATE. TRY AGAIN"},
       {"failed", "THE SERVER COULD NOT DO IT"},
+      {"not_yet", "THE SERVER CANNOT DO THIS YET"},
       {"try_again", "THE SERVER HAD A PROBLEM. TRY AGAIN"},
   }};
   for (const auto& w : kWords)
@@ -109,13 +116,14 @@ bool People(const json& j, const char* key, std::vector<Player>* to) {
     one.discord = Plain(Text(p, "discord"), 24);
     one.team = Text(p, "team");
     one.lastReason = Plain(Text(p, "last_reason"), 48);
-    one.discordSince = Whole(p, "discord_created_at");
     one.lastAt = Whole(p, "last_at");
     one.suspendedUntil = Whole(p, "suspended_until");
     one.mutedUntil = Whole(p, "muted_until");
     one.seenAt = Whole(p, "seen_at");
     one.kicks = static_cast<int>(std::clamp<std::int64_t>(Whole(p, "kicks"), 0, 9999));
     one.suspensions = static_cast<int>(std::clamp<std::int64_t>(Whole(p, "suspensions"), 0, 9999));
+    one.recentKicks = static_cast<int>(std::clamp<std::int64_t>(Whole(p, "recent_kicks"), 0, 9999));
+    one.recentSuspensions = static_cast<int>(std::clamp<std::int64_t>(Whole(p, "recent_suspensions"), 0, 9999));
     one.self = Yes(p, "self");
     one.staff = Yes(p, "staff");
     one.noHistory = Yes(p, "no_history");
@@ -139,6 +147,10 @@ bool ParseLobby(std::string_view text, Lobby* out) {
     l.muteDurations = Choices(j, "mute_durations", kChoices);
     l.closed = Yes(j, "private");
     l.historyComing = Yes(j, "history_coming");
+    l.clips = Yes(j, "clips");
+    if (const auto states = j.find("clip_states"); states != j.end() && states->is_object())
+      for (const auto& [id, state] : states->items())
+        if (state.is_string()) l.clipStates[id] = state.get<std::string>();
     if (l.match.empty() || !People(j, "players", &l.players) || !People(j, "left", &l.left)) return false;
   }
   *out = std::move(l);
@@ -148,7 +160,7 @@ bool ParseLobby(std::string_view text, Lobby* out) {
 bool ParsePrepared(std::string_view text, Prepared* out) {
   const json j = json::parse(text, nullptr, false);
   if (!j.is_object()) return false;
-  Prepared p{Text(j, "token"), Text(j, "user_id"), Plain(Text(j, "name"), 24), Text(j, "action"), Plain(Text(j, "reason"), 48), Plain(Text(j, "duration"), 20)};
+  Prepared p{Text(j, "token"), Text(j, "user_id"), Plain(Text(j, "name"), 24), Text(j, "action"), Plain(Text(j, "reason"), 48), Plain(Text(j, "duration"), 20), Plain(Text(j, "new_name"), 24)};
   if (p.token.empty() || p.id.empty()) return false;
   *out = std::move(p);
   return true;
@@ -313,8 +325,14 @@ void Tab::Answer(std::uint32_t number, const Reply& r, std::uint64_t ms) {
   } else if (screen_ == Screen::kWait) {
     const json j = json::parse(r.body, nullptr, false);
     if (r.ok && j.is_object() && Yes(j, "done")) {
-      const char* const did = action_ == Action::kKick ? "WAS KICKED" : action_ == Action::kMute ? "IS MUTED" : action_ == Action::kUnmute ? "IS NOT MUTED ANY MORE" : "IS SUSPENDED";
-      Finish(did, action_ == Action::kMute && Yes(j, "unsupported") ? "THIS GAME SERVER CANNOT MUTE: FROM THE NEXT LOBBY" : prepared_.duration.empty() ? "" : "FOR " + prepared_.duration, ms);
+      const char* const did = action_ == Action::kKick ? "WAS KICKED" : action_ == Action::kMute ? "IS MUTED" : action_ == Action::kUnmute ? "IS NOT MUTED ANY MORE" : action_ == Action::kRename ? "HAS A NEW NAME" : "IS SUSPENDED";
+      std::string more = prepared_.duration.empty() ? "" : "FOR " + prepared_.duration;
+      if (action_ == Action::kMute && Yes(j, "unsupported")) more = "THIS GAME SERVER CANNOT MUTE: FROM THE NEXT LOBBY";
+      const std::string clip = action_ == Action::kSuspend ? Text(j, "clip") : "";
+      if (action_ == Action::kSuspend && clip.empty()) more += ", NO CLIP";
+      if (action_ == Action::kRename) more = prepared_.newName + ", FROM THE NEXT LOBBY";
+      Finish(did, more, ms);
+      clip_ = clip;
     } else if (r.status == 0) {
       Finish("NO ANSWER", "IT MAY HAVE WORKED: CHECK DISCORD", ms);
     } else {
@@ -328,12 +346,22 @@ void Tab::Answer(std::uint32_t number, const Reply& r, std::uint64_t ms) {
 bool Tab::Same(const Prepared& p) const {
   if (p.id != chosen_.id || p.name != chosen_.name || p.action != Key(action_)) return false;
   if (action_ == Action::kKick || action_ == Action::kUnmute) return true;
+  if (action_ == Action::kRename) return !p.newName.empty();
   return (p.duration == duration_.label && !p.reason.empty());
+}
+
+/// Saved only when the website has it: the link in the notes is there before.
+std::string Tab::ClipWords() const {
+  const auto it = lobby_.clipStates.find(clip_);
+  if (it != lobby_.clipStates.end() && it->second == "saved") return ", CLIP SAVED";
+  if (it != lobby_.clipStates.end() && it->second == "failed") return ", CLIP NOT SENT";
+  return ", SENDING CLIP: STAY IN ECHO";
 }
 
 void Tab::Finish(std::string says, std::string detail, std::uint64_t ms) {
   says_ = std::move(says);
   detail_ = std::move(detail);
+  clip_.clear();
   act_ = 0;
   ready_ = false;
   Go(Screen::kDone, ms);
@@ -445,7 +473,7 @@ void Tab::Press(Button what, unsigned index, std::uint64_t ms) {
       // Whether it can be done now is Atlas's to say; the page does not offer what is known not to.
       if (what != Button::kAction || index >= kActions || !Can(Deed(index), 0)) return;
       action_ = Deed(index);
-      reason_ = {}, duration_ = {};
+      reason_ = {}, duration_ = {}, reporter_.clear();
       return Go(action_ == Action::kSuspend ? Screen::kReason : action_ == Action::kMute ? Screen::kDuration : Screen::kAsk, ms);
     case Screen::kInfo:
       if (what == Button::kBack) ask_ = 0, Go(Screen::kPlayer, ms);
@@ -459,6 +487,13 @@ void Tab::Press(Button what, unsigned index, std::uint64_t ms) {
       if (what == Button::kBack) return Go(action_ == Action::kSuspend ? Screen::kReason : Screen::kPlayer, ms);
       if (what != Button::kChoice || index >= Durations().size()) return;
       duration_ = Durations()[index];
+      if (action_ != Action::kSuspend || !lobby_.clips) return Go(Screen::kAsk, ms);
+      Reporters();
+      return Go(Screen::kReporter, ms);
+    case Screen::kReporter:
+      if (what == Button::kBack) return Go(Screen::kDuration, ms);
+      if (what != Button::kChoice || index >= reporters_.size()) return;
+      reporter_ = reporters_[index].key;
       return Go(Screen::kAsk, ms);
     case Screen::kAsk: {
       if (what == Button::kNo) return Go(Screen::kPlayer, ms);
@@ -466,6 +501,7 @@ void Tab::Press(Button what, unsigned index, std::uint64_t ms) {
       json body{{"match_id", lobby_.match}, {"user_id", chosen_.id}, {"action", Key(action_)}};
       if (action_ == Action::kSuspend) body["reason"] = reason_.key;
       if (!duration_.key.empty()) body["duration"] = duration_.key;
+      if (!reporter_.empty()) body["reporter"] = reporter_;
       ready_ = false;
       prepared_ = {};
       Queue("moderator/prepare", body.dump(), ms, &act_);
@@ -488,6 +524,17 @@ void Tab::Press(Button what, unsigned index, std::uint64_t ms) {
       return Go(Screen::kList, ms);
     default: return;
   }
+}
+
+/// Who can have reported: the moderator, or who is or was here. They stay as they are while one is picked.
+void Tab::Reporters() {
+  reporters_.clear();
+  for (const Player& p : lobby_.players)
+    if (p.self && !p.name.empty()) reporters_.push_back({p.name, "I SAW IT"});
+  for (const auto* all : {&lobby_.players, &lobby_.left})
+    for (const Player& p : *all)
+      if (!p.self && p.id != chosen_.id && !p.name.empty() && reporters_.size() + 1 < kChoices) reporters_.push_back({p.name, p.name});
+  reporters_.push_back({"", "SOMEONE ELSE"});
 }
 
 View Tab::Look(std::uint64_t ms, std::int64_t utc) const {
@@ -530,6 +577,7 @@ View Tab::Look(std::uint64_t ms, std::int64_t utc) const {
       else if (!loaded_) v.status = "LOADING...";
       else if (v.cards.empty() && left_) v.status = "NOBODY LEFT IN THE LAST HOUR";
       else if (v.cards.empty() && lobby_.closed) v.status = "NOT IN PRIVATE MATCHES";
+      else if (std::any_of(lobby_.clipStates.begin(), lobby_.clipStates.end(), [](const auto& c) { return c.second == "failed"; })) v.hint = "A CLIP WAS NOT SENT: ITS LINK IS EMPTY";
       else if (streamer_) v.hint = "HISTORY AND DISCORD NAMES ARE HIDDEN";
       return v;
     }
@@ -539,7 +587,7 @@ View Tab::Look(std::uint64_t ms, std::int64_t utc) const {
       const auto fact = [&](const char* what, std::string is) { v.facts.push_back({what, streamer_ ? kHidden : std::move(is)}); };
       v.facts.push_back({"TEAM", p.seenAt != 0 ? "LEFT THE LOBBY" : TeamOf(p.team) == 1 ? "BLUE" : TeamOf(p.team) == 2 ? "ORANGE" : "NONE"});
       fact("DISCORD", p.discord.empty() ? "?" : Plain(p.discord, 18));
-      fact("DISCORD AGE", p.discordSince > 0 && p.discordSince < utc ? Span(utc - p.discordSince) : "?");
+      fact("LAST 30 DAYS", p.noHistory ? "?" : Recent(p));
       fact("SUSPENSIONS", p.noHistory ? "?" : std::to_string(p.suspensions));
       fact("KICKS", p.noHistory ? "?" : std::to_string(p.kicks));
       fact("LAST", p.noHistory ? "?" : p.lastAt > 0 ? Span(utc - p.lastAt) + " AGO" : "NEVER");
@@ -548,7 +596,8 @@ View Tab::Look(std::uint64_t ms, std::int64_t utc) const {
       if (!v.note.empty()) v.noteTitle = v.note == p.lastReason ? "LAST REASON" : "NOTE";
       v.deeds = {{"KICK", p.seenAt != 0 ? "NOT IN THE LOBBY ANY MORE" : "OUT OF THIS LOBBY", Can(Action::kKick, utc)},
                  p.mutedUntil != 0 ? View::Deed{"UNMUTE", "EVERYONE HEARS THEM AGAIN", Can(Action::kUnmute, utc)} : View::Deed{"SERVER MUTE", "NOBODY HEARS THEM: PICK A TIME", Can(Action::kMute, utc)},
-                 {"SUSPEND", p.suspendedUntil > utc ? "ALREADY SUSPENDED" : "PICK A REASON AND A TIME", Can(Action::kSuspend, utc)}};
+                 {"SUSPEND", p.suspendedUntil > utc ? "ALREADY SUSPENDED" : "PICK A REASON AND A TIME", Can(Action::kSuspend, utc)},
+                 {"CHANGE NAME", "TO CHANGENAME AND NUMBERS", Can(Action::kRename, utc)}};
       v.info = !streamer_ && !p.gone;
       return v;
     }
@@ -582,6 +631,10 @@ View Tab::Look(std::uint64_t ms, std::int64_t utc) const {
       v.title = (v.screen == Screen::kReason ? "WHY? " : "HOW LONG? ") + chosen_.name;
       for (const Choice& c : v.screen == Screen::kReason ? lobby_.reasons : Durations()) v.choices.push_back(c.label);
       return v;
+    case Screen::kReporter:
+      v.title = "WHO REPORTED? " + chosen_.name;
+      for (const Choice& c : reporters_) v.choices.push_back(c.label);
+      return v;
     default: break;
   }
   v.who = chosen_.name;
@@ -591,6 +644,7 @@ View Tab::Look(std::uint64_t ms, std::int64_t utc) const {
       if (action_ == Action::kSuspend) v.ask = "SUSPEND FOR " + duration_.label + "?", v.detail = reason_.label;
       if (action_ == Action::kMute) v.ask = "MUTE FOR " + duration_.label + "?", v.detail = "NOBODY WILL HEAR THEM";
       if (action_ == Action::kUnmute) v.ask = "UNMUTE?", v.detail = "EVERYONE WILL HEAR THEM AGAIN";
+      if (action_ == Action::kRename) v.ask = "CHANGE THE NAME?", v.detail = "THEY CAN PICK A NEW ONE IN DISCORD";
       v.foot = chosen_.staff ? "STEP 1 OF 2: STAFF" : "STEP 1 OF 2";
       v.no = v.yes = true;
       return v;
@@ -605,12 +659,13 @@ View Tab::Look(std::uint64_t ms, std::int64_t utc) const {
       v.ask = action_ == Action::kUnmute ? "REALLY UNMUTE?" : "REALLY KICK?";
       if (action_ == Action::kSuspend) v.ask = "REALLY SUSPEND FOR " + prepared_.duration + "?";
       if (action_ == Action::kMute) v.ask = "REALLY MUTE FOR " + prepared_.duration + "?";
-      v.detail = action_ == Action::kUnmute ? "EVERYONE WILL HEAR THEM AGAIN" : action_ == Action::kKick ? "" : prepared_.reason;
+      if (action_ == Action::kRename) v.ask = "REALLY CHANGE THE NAME?";
+      v.detail = action_ == Action::kRename ? "TO " + prepared_.newName : action_ == Action::kUnmute ? "EVERYONE WILL HEAR THEM AGAIN" : action_ == Action::kKick ? "" : prepared_.reason;
       v.yes = ms - since_ >= kSureMs && ms - readyAt_ >= kGuardMs;
       return v;
     case Screen::kWait: v.ask = "PLEASE WAIT..."; return v;
     default:
-      v.ask = says_, v.detail = detail_;
+      v.ask = says_, v.detail = clip_.empty() ? detail_ : detail_ + ClipWords();
       v.yes = true;
       return v;
   }

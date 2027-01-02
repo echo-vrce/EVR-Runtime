@@ -1,6 +1,10 @@
 // tablet/moderator_site.h against a stand-in for Atlas's calls: only what the website uses, and nothing done by mistake.
 #include <gtest/gtest.h>
 
+#include <chrono>
+#include <stdexcept>
+#include <thread>
+#include <algorithm>
 #include <map>
 #include <nlohmann/json.hpp>
 #include <string>
@@ -32,7 +36,7 @@ struct Atlas {
   int quits = 3;
   std::string quitsOf = "ann";
   std::string guild = "g", in = "m.node", token = TokenOf("me");
-  json label{{"id", "m.node"}, {"group_id", "g"}, {"lobby_type", "public"},
+  json label{{"id", "m.node"}, {"group_id", "g"}, {"lobby_type", "public"}, {"level", "mpl_lobby_b2"},
              {"players",
               {{{"user_id", "me"}, {"display_name", "Me"}, {"team", "blue"}},
                {{"user_id", "ann"}, {"display_name", "Ann"}, {"username", "ann_d"}, {"discord_id", "175928847299117063"}, {"team", "orange"}},
@@ -44,7 +48,24 @@ struct Atlas {
   std::vector<std::pair<std::string, json>> asked;
   std::uint64_t ms = 1000000;
   std::int64_t utc = ParseTime("2026-12-30T12:00:00Z");
-  Site site{{[this](const std::string& id, const std::string& body, std::size_t) { return Call_(id, json::parse(body)); }, [this] { return token; }, [this] { return ms; }, [this] { return utc; }}};
+  std::string clip;                 // what the recorder has
+  std::vector<std::string> cut;     // about whom it was asked
+  std::vector<std::string> sent;    // clips that arrived
+  int clipTurns = 0;                // so often the clip's way is cut
+  long clipStatus = 200;
+  std::uint64_t waited = 0;
+  std::string replays = "https://replays.test";
+  Site site{{[this](const std::string& id, const std::string& body, std::size_t) { return id.rfind("clip/", 0) == 0 && id != "clip/new" ? Clip(id, body) : Call_(id, json::parse(body)); },
+             [this] { return token; }, [this] { return ms; }, [this] { return utc; },
+             [this](const std::string& name, const std::string&) { return cut.push_back(name), clip; }, [this] { return replays; }, [this](std::uint64_t more) { ms += more, waited += more; }}};
+
+  Reply Clip(const std::string& id, const std::string& body) {
+    asked.emplace_back(id, body.size());
+    if (clipTurns-- > 0) return {false, 0, "", ""};
+    if (clipStatus != 200) return {false, clipStatus, "", ""};
+    sent.push_back(body);
+    return {true, 200, "", "{}"};
+  }
 
   Reply Call_(const std::string& id, const json& j) {
     asked.emplace_back(id, j);
@@ -66,6 +87,8 @@ struct Atlas {
       out = {{"user_id", quitsOf}, {"group_id", "g"}, {"state", {{"num_early_quits", 9}}}, {"guild", {{"quits", quits}, {"completions", 17}, {"quit_rate", 0.15}}}, {"recent_records", json::array()}};
       if (quits == 0) out["guild"]["completions"] = 0;
     }
+    else if (id == "clip/new") out = {{"id", "0123456789abcdef0123456789abcdef"}};
+    else if (id == "guild/player/rename") out = {{"success", true}, {"new_name", j["new_display_name"]}};
     else ADD_FAILURE() << id;
     return {true, 200, "", out.dump()};
   }
@@ -90,7 +113,7 @@ struct Atlas {
   std::vector<json> Done() const {  // whatever changes anything
     std::vector<json> out;
     for (const auto& [id, j] : asked)
-      if (id == "enforcement/kick" || id == "enforcement/mute") out.push_back(j);
+      if (id == "enforcement/kick" || id == "enforcement/mute" || id == "guild/player/rename") out.push_back(j);
     return out;
   }
   int Asked(const char* what) const {
@@ -99,6 +122,16 @@ struct Atlas {
     return n;
   }
 };
+
+TEST(ModeratorSite, TheWebsiteIsNotWaitedForLong) {
+  const auto from = std::chrono::steady_clock::now();
+  const Reply slow = Within(std::chrono::milliseconds(50), [] { return std::this_thread::sleep_for(std::chrono::milliseconds(700)), Reply{true, 200, "", "late"}; });
+  EXPECT_LT(std::chrono::steady_clock::now() - from, std::chrono::milliseconds(500));
+  EXPECT_FALSE(slow.ok);
+  EXPECT_EQ(slow.status, 0);
+  EXPECT_EQ(Within(std::chrono::seconds(5), [] { return Reply{true, 200, "", "x"}; }).body, "x");
+  EXPECT_FALSE(Within(std::chrono::seconds(5), []() -> Reply { throw std::runtime_error("no"); }).ok);
+}
 
 TEST(ModeratorSite, OnlyModeratorsOfThisGuild) {
   Atlas a;
@@ -142,7 +175,6 @@ TEST(ModeratorSite, WhoIsHere) {
   EXPECT_TRUE(l.players[0].self);
   EXPECT_EQ(l.players[1].name, "Ann");
   EXPECT_EQ(l.players[1].discord, "ann_d");
-  EXPECT_EQ(l.players[1].discordSince, 1462015105);
   EXPECT_EQ(l.players[2].name, "bob_d");
   EXPECT_EQ(l.players[2].mutedUntil, a.utc + 60);
   EXPECT_EQ(l.match, "m.node");
@@ -232,6 +264,118 @@ TEST(ModeratorSite, WhatIsSent) {
   EXPECT_EQ(a.Done().back()["duration"], "0");
   EXPECT_EQ(a.Prepare("unmute", "ann").error, "not_muted");
   EXPECT_EQ(a.Done().size(), 4u);
+}
+
+TEST(ModeratorSite, ANewNameEveryTime) {
+  Atlas a;
+  std::vector<std::string> names;
+  for (int i = 0; i < 50; ++i) {
+    const Reply p = a.Prepare("rename");
+    Prepared shown;
+    ASSERT_TRUE(ParsePrepared(p.body, &shown));
+    EXPECT_TRUE(json::parse(a.Confirm(p).body)["done"]);
+    const std::string name = a.Done().back()["new_display_name"];
+    EXPECT_EQ(shown.newName, name) << "what was shown is what is done";
+    EXPECT_EQ(name.size(), 18u);
+    EXPECT_EQ(name.rfind("ChangeName", 0), 0u);
+    EXPECT_EQ(std::count(names.begin(), names.end(), name), 0);
+    names.push_back(name);
+  }
+  EXPECT_EQ(a.Done().back(), (json{{"group_id", "g"}, {"target_user_id", "ann"}, {"new_display_name", names.back()}, {"is_locked", false}}));
+  EXPECT_EQ(a.Prepare("rename", "ann", "1h").error, "invalid_request");
+  EXPECT_EQ(a.Prepare("rename", "me").error, "self");
+  a.fails["guild/player/rename"] = 404;
+  EXPECT_EQ(a.Confirm(a.Prepare("rename")).error, "not_yet");
+}
+
+TEST(ModeratorSite, ASuspensionTakesItsClip) {
+  Atlas a;
+  a.clip = std::string("EVRCLIP1\0binary", 15);
+  const auto confirm = [&](const char* action, const char* length = "", const char* reason = "") { return json::parse(a.Confirm(a.Prepare(action, "ann", length, reason)).body); };
+  EXPECT_EQ(confirm("suspend", "1h", "trolling")["clip"], "0123456789abcdef0123456789abcdef");
+  EXPECT_EQ(a.cut, std::vector<std::string>{"Ann"});
+  EXPECT_EQ(a.Done().back()["moderator_notes"], "From the in-game moderator tab. The last 2 minutes: https://replays.test/replay/0123456789abcdef0123456789abcdef");
+  EXPECT_TRUE(a.sent.empty()) << "the suspension does not wait for it";
+  EXPECT_TRUE(json::parse(a.site.Ask({1, "moderator/lobby", "{}"}).body)["clips"]);
+  for (const auto& [id, body] : a.asked) {
+    if (id != "clip/new") continue;
+    EXPECT_EQ(body["group_id"], "g");
+    EXPECT_EQ(body["target_user_id"], "ann");
+    EXPECT_EQ(body["player"], "Ann");
+    EXPECT_EQ(body["discord"], "ann_d");
+    EXPECT_EQ(body["length"], "1 HOUR");
+    EXPECT_EQ(body["reporter"], "");
+    EXPECT_EQ(body["place"], "mpl_lobby_b2");
+  }
+  a.clipTurns = 1;
+  a.site.Follow();
+  EXPECT_EQ(a.sent, std::vector<std::string>{a.clip}) << "tried again";
+  a.site.Follow();
+  EXPECT_EQ(a.sent.size(), 1u);
+  confirm("kick"), confirm("mute", "1h"), confirm("rename");
+  EXPECT_EQ(a.cut.size(), 1u) << "for a suspension alone";
+
+  Atlas b;  // nothing recorded, or a website without clips: suspended all the same
+  EXPECT_EQ(json::parse(b.Confirm(b.Prepare("suspend", "ann", "1h", "trolling")).body)["clip"], "");
+  EXPECT_EQ(b.Asked("clip/new"), 0);
+  Atlas c;
+  c.clip = a.clip, c.fails["clip/new"] = 404;
+  const json done = json::parse(c.Confirm(c.Prepare("suspend", "ann", "1h", "trolling")).body);
+  EXPECT_TRUE(done["done"]);
+  EXPECT_EQ(done["clip"], "");
+  EXPECT_EQ(c.Done().back()["moderator_notes"], "From the in-game moderator tab.");
+
+  Atlas e;  // no website: not even asked
+  e.clip = a.clip, e.replays = "";
+  EXPECT_EQ(json::parse(e.Confirm(e.Prepare("suspend", "ann", "1h", "trolling")).body)["clip"], "");
+  EXPECT_FALSE(json::parse(e.site.Ask({1, "moderator/lobby", "{}"}).body)["clips"]);
+  EXPECT_TRUE(e.cut.empty());
+
+  Atlas d;  // refused: nobody's voice is sent
+  d.clip = a.clip, d.fails["enforcement/kick"] = 403;
+  EXPECT_FALSE(d.Confirm(d.Prepare("suspend", "ann", "1h", "trolling")).ok);
+  d.site.Follow();
+  EXPECT_TRUE(d.sent.empty());
+}
+
+TEST(ModeratorSite, AClipIsSavedOnlyWhenItArrived) {
+  const auto states = [](Atlas& a) { return json::parse(a.site.Ask({1, "moderator/lobby", "{}"}).body)["clip_states"]; };
+  const auto suspend = [](Atlas& a) { a.clip = "EVRCLIP1", a.Confirm(a.Prepare("suspend", "ann", "1h", "trolling")); };
+  const std::string id = "0123456789abcdef0123456789abcdef";
+  Atlas a;
+  EXPECT_EQ(states(a), json::object());
+  suspend(a);
+  EXPECT_EQ(states(a)[id], "sending");
+  a.clipTurns = 6;  // the way is cut for more than a minute
+  a.site.Follow();
+  EXPECT_EQ(states(a)[id], "saved");
+  EXPECT_EQ(a.sent.size(), 1u);
+  EXPECT_GT(a.waited, 60000u);
+  a.ms += 700000;
+  EXPECT_EQ(states(a), json::object()) << "told for ten minutes";
+
+  Atlas down;  // for good: before the site's 15 minutes are over
+  suspend(down), down.clipTurns = 100000;
+  down.site.Follow();
+  EXPECT_EQ(states(down)[id], "failed");
+  EXPECT_LE(down.waited, 600000u);
+  EXPECT_LT(down.Asked(("clip/" + id).c_str()), 20);
+
+  Atlas refused;
+  suspend(refused), refused.clipStatus = 400;
+  refused.site.Follow();
+  EXPECT_EQ(states(refused)[id], "failed");
+  EXPECT_EQ(refused.Asked(("clip/" + id).c_str()), 1);
+
+  Atlas lost;  // it arrived, the answer did not: the site takes a clip once
+  suspend(lost), lost.clipTurns = 1, lost.clipStatus = 404;
+  lost.site.Follow();
+  EXPECT_EQ(states(lost)[id], "saved");
+
+  Atlas gone;
+  suspend(gone), gone.clipStatus = 404;
+  gone.site.Follow();
+  EXPECT_EQ(states(gone)[id], "failed");
 }
 
 TEST(ModeratorSite, ReasonsFitTheServer) {
@@ -342,6 +486,8 @@ TEST(ModeratorSite, History) {
   EXPECT_FALSE(l.players[1].noHistory);
   EXPECT_EQ(l.players[1].kicks, 1);
   EXPECT_EQ(l.players[1].suspensions, 1);
+  EXPECT_EQ(l.players[1].recentKicks, 1);
+  EXPECT_EQ(l.players[1].recentSuspensions, 1);
   EXPECT_EQ(l.players[1].lastReason, "now");
   EXPECT_EQ(l.players[1].suspendedUntil, ParseTime("2026-12-31T10:00:00Z"));
   EXPECT_EQ(l.players[2].kicks, 0);
@@ -390,6 +536,7 @@ TEST(ModeratorSite, History) {
 TEST(ModeratorSite, OnlyTheOfficialServerGoesThroughTheWebsite) {
   for (const char* base : {"http://g.echovrce.com:80/api", "https://g.echovrce.com", "http://G.EchoVRCE.com/api", "http://global.echovrce.com:80", "HTTP://GLOBAL.ECHOVRCE.COM:80"})
     EXPECT_EQ(AddressOf(base, "mute/match"), "https://echovrce.com/api/v3/game-moderator/mute/match") << base;
+  EXPECT_EQ(AddressOf("https://g.echovrce.com", "clip/new"), "https://echovrce.com/api/v3/game-moderator/clip/new");
   for (const std::string base : {"http://127.0.0.1:4280", "https://g.echovrce.com.evil.test", "https://evil.test/g.echovrce.com", "https://g.echovrce.com@evil.test", "http://xg.echovrce.com", "http://global.echovrce.com.evil.test", "http://xglobal.echovrce.com"})
     EXPECT_EQ(AddressOf(base, "match"), base + "/v2/rpc/match?unwrap");
   EXPECT_TRUE(Unanswered(504) && Unanswered(502) && Unanswered(524));

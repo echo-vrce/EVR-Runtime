@@ -112,6 +112,8 @@ The runtime logs it once at start: `features stage B: <name> (default|on-file), 
 | nullbuffers | B | `evr-off-nullbuffers` (off entirely) | `evr-on-nullbuffers` (no change) | zeros in the buffer slots a draw leaves empty (GPU page faults) |
 | fullview | B | `evr-off-fullview` (off entirely) | `evr-on-fullview` (no change) | models that vanish in view: the culling view holds both eyes |
 | drawset | B | `evr-off-drawset` (off entirely) | `evr-on-drawset` (no change) | less work for each draw (`features/drawset`) |
+| fencepool | B | `evr-off-fencepool` (off entirely) | `evr-on-fencepool` (no change) | no two uploads get the same Vulkan fence: Echo froze while loading a lobby (`features/fencepool`) |
+| uploadpools | B | `evr-off-uploadpools` (off entirely) | `evr-on-uploadpools` (no change) | two uploads at once spoiled each other's commands and the graphics chip stopped (`features/uploadpools`) |
 | leandraw | B | `evr-off-leandraw` (off entirely) | `evr-on-leandraw` (no change) | no unused tables for each draw (`features/leandraw`) |
 | framewait | B | `evr-off-framewait` (off entirely) | `evr-on-framewait` (no change) | a slow frame does not wait for the display on top (`features/framewait`) |
 | sharpmenu | B | `evr-off-sharpmenu` (off entirely) | `evr-on-sharpmenu` (no change) | the headset sharpens the menu's image |

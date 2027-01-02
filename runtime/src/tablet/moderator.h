@@ -1,4 +1,4 @@
-// tablet/moderator.h: the tablet's MOD tab, for moderators only: who is in the lobby, and KICK, SERVER MUTE, SUSPEND.
+// tablet/moderator.h: the tablet's MOD tab, for moderators only: who is in the lobby, and KICK, SERVER MUTE, SUSPEND, CHANGE NAME.
 // Pure logic, PC and Quest. The look is moderator_page.h, the game's side moderator_panel.h.
 //
 // Atlas decides who sees the tab and who may do what (moderator_site.h asks it); what is here only keeps a finger from
@@ -18,18 +18,20 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace evr_moderator {
 
-inline constexpr unsigned kCards = 8, kChoices = 10, kActions = 3, kFacts = 7, kRecords = 5;
+inline constexpr unsigned kCards = 8, kChoices = 10, kActions = 4, kFacts = 7, kRecords = 5;
 
 struct Player {
   std::string id, name, discord, team, lastReason;
-  std::int64_t discordSince = 0, lastAt = 0, suspendedUntil = 0, mutedUntil = 0;  // unix seconds, 0: none
+  std::int64_t lastAt = 0, suspendedUntil = 0, mutedUntil = 0;  // unix seconds, 0: none
   int kicks = 0, suspensions = 0;
+  int recentKicks = 0, recentSuspensions = 0;  // of the last 30 days
   bool self = false, staff = false, noHistory = false;
   bool gone = false;  // not in the list any more, but it is still up
   std::int64_t seenAt = 0;  // left the lobby: when last seen in it; 0: is here
@@ -41,6 +43,8 @@ struct Lobby {
   bool moderator = false;
   bool closed = false;         // a private match: Atlas does not say who is in it
   bool historyComing = false;
+  bool clips = false;          // a suspension takes its clip to the website, which also shows who reported
+  std::map<std::string, std::string> clipStates;  // by clip: "sending", "saved", "failed"
   std::string match, guild;
   std::vector<Player> players;
   std::vector<Player> left;    // who left in the last hour, the latest first
@@ -49,11 +53,11 @@ struct Lobby {
 /// moderator/lobby's answer. False: not one.
 bool ParseLobby(std::string_view json, Lobby* out);
 
-enum class Action { kKick, kMute, kSuspend, kUnmute };  // kUnmute: the mute's button, on who is muted
+enum class Action { kKick, kMute, kSuspend, kRename, kUnmute };  // kUnmute: the mute's button, on who is muted
 
 /// moderator/prepare's answer: what Atlas will do.
 struct Prepared {
-  std::string token, id, name, action, reason, duration;
+  std::string token, id, name, action, reason, duration, newName;
 };
 bool ParsePrepared(std::string_view json, Prepared* out);
 
@@ -87,7 +91,7 @@ struct Reply {
   std::string error, body;
 };
 
-enum class Screen { kClosed, kList, kPlayer, kInfo, kReason, kDuration, kAsk, kSure, kWait, kDone };
+enum class Screen { kClosed, kList, kPlayer, kInfo, kReason, kDuration, kReporter, kAsk, kSure, kWait, kDone };
 inline bool IsQuestion(Screen s) { return s >= Screen::kAsk; }
 
 enum class Button { kTab, kCard, kPrevious, kNext, kStreamer, kLeft, kBack, kAction, kInfo, kChoice, kNo, kYes };
@@ -121,7 +125,7 @@ struct View {
     bool can = false;
   };
   std::vector<Deed> deeds;           // kPlayer, by Action
-  std::vector<std::string> choices;  // kReason, kDuration
+  std::vector<std::string> choices;  // kReason, kDuration, kReporter
   Action action = Action::kKick;     // the questions: the picture
   std::string who, ask, detail, foot;
   bool no = false, yes = false;
@@ -164,11 +168,13 @@ class Tab {
   void Sort();
   std::vector<Player>& Listed() { return left_ ? lobby_.left : lobby_.players; }
   void List(std::uint64_t ms);
+  void Reporters();
   void Finish(std::string says, std::string detail, std::uint64_t ms);
   const std::vector<Choice>& Durations() const { return action_ == Action::kMute ? lobby_.muteDurations : lobby_.durations; }
   Action Deed(unsigned index) const { return index == 1 && chosen_.mutedUntil != 0 ? Action::kUnmute : static_cast<Action>(index); }
   bool Can(Action a, std::int64_t utc) const;
   bool Same(const Prepared& p) const;
+  std::string ClipWords() const;
 
   bool up_ = false, known_ = false, streamer_ = false;
   Screen screen_ = Screen::kClosed;
@@ -183,12 +189,15 @@ class Tab {
   Player chosen_;
   Action action_ = Action::kKick;
   Choice reason_, duration_;
+  std::vector<Choice> reporters_;          // kReporter: the key is what is sent
+  std::string reporter_;
   Info info_;
   bool infoHere_ = false, infoTrouble_ = false;
   Prepared prepared_;
   bool ready_ = false;                     // Atlas has said what it will do
   std::uint64_t readyAt_ = 0;
   std::string says_, detail_;              // kDone
+  std::string clip_;                       // kDone: the clip that is being sent
 
   std::vector<Call> calls_;
   std::uint32_t numbers_ = 0, list_ = 0, act_ = 0, ask_ = 0;  // the calls whose answer is awaited, 0: none

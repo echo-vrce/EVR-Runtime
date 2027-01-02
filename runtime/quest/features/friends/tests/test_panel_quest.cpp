@@ -104,6 +104,7 @@ std::array<float, 2> Place(const char* item) { return g_places[evr::Symbol64(ite
 
 namespace evr {
 void OnComponentEvent(void (*)(std::uint64_t, std::uint64_t)) {}
+bool SetActorEnabled(std::uint64_t, std::uint64_t, bool) { return true; }
 int ActorIndex(std::uint64_t, std::uint64_t) { return -1; }
 bool SendComponentEvent(std::uint64_t, const void*) { return false; }
 UiTextResult PostUiText(std::uint64_t, std::uint64_t item, const std::string& text) {
@@ -163,7 +164,7 @@ class Panel : public ::testing::Test {
         g_vtable[0x1d0 / 8] = reinterpret_cast<void*>(&Valid);
         g_canvas.vtable = g_canvas2.vtable = g_vtable.data();
         std::memset(g_behaviour, 1, sizeof g_behaviour);  // its customization system is there
-        g_roster.friends_ = {{11, "u1", "test_alpha", "", true}, {12, "u2", "test_bravo", "", false}};
+        g_roster.friends_ = {{11, 0, "u1", "test_alpha", "", true}, {12, 0, "u2", "test_bravo", "", false}};
     }
 };
 
@@ -271,7 +272,7 @@ TEST_F(Panel, DBAnEmptyLineStillReplacesTheStockText) {
 
 TEST_F(Panel, DTheProfileAsksForTheFriendOfThatRowAndShowsTheirStats) {
     const auto roster = g_roster;
-    g_roster.friends_ = {{11, "u1", "same_name", "", true}, {12, "u2", "same_name", "", false}};
+    g_roster.friends_ = {{11, 0, "u1", "same_name", "", true}, {12, 0, "u2", "same_name", "", false}};
     g_base = "http://service";
     g_token = "token";
     Click row("evt_friend1_btn_clicked", "friend1_btn", 0xFFFFFFFF0001ull);

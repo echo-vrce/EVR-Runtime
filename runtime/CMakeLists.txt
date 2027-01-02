@@ -88,10 +88,11 @@ add_executable(evr_tests
   tests/login/test_sign_in.cpp
   tests/login/test_held_loss.cpp
   tests/login/test_login_watch.cpp
-  tests/voice/test_voice.cpp src/voice/receiver.cpp
+  tests/voice/test_voice.cpp src/voice/receiver.cpp tests/tablet/test_clip.cpp src/tablet/clip.cpp
   tests/tablet/test_volume.cpp src/tablet/volume_panel.cpp src/tablet/volume_page.cpp
   tests/tablet/test_moderator.cpp tests/tablet/test_moderator_site.cpp src/tablet/moderator.cpp src/tablet/moderator_page.cpp src/tablet/moderator_site.cpp src/tablet/moderator_panel.cpp
   tests/effects/test_stray_effects.cpp
+  tests/maps/test_combat_terminal.cpp
   tests/maps/test_lobby_ask.cpp
   tests/maps/test_gpu_guard.cpp
   tests/core/test_gpu_report.cpp
@@ -146,8 +147,8 @@ add_library(evr_core STATIC src/core/core_pc.cpp src/core/resources_pc.cpp src/c
 target_include_directories(evr_core PUBLIC include)
 target_link_libraries(evr_core PUBLIC evr_minhook winhttp)
 
-add_library(evr_runtime SHARED src/runtime_main.cpp src/menu/create_join_pc.cpp src/menu/invite_pc.cpp src/menu/regions_pc.cpp src/menu/config_switch.cpp src/menu/config_switch_pc.cpp
-  src/effects/effects_pc.cpp src/voice/receiver.cpp src/voice/voice_pc.cpp src/tablet/volume_panel.cpp src/tablet/volume_page.cpp src/tablet/volume_pc.cpp src/tablet/moderator_call.cpp
+add_library(evr_runtime SHARED src/runtime_main.cpp src/maps/combat_terminal.cpp src/menu/create_join_pc.cpp src/menu/invite_pc.cpp src/menu/regions_pc.cpp src/menu/config_switch.cpp src/menu/config_switch_pc.cpp
+  src/effects/effects_pc.cpp src/voice/receiver.cpp src/voice/voice_pc.cpp src/tablet/volume_panel.cpp src/tablet/volume_page.cpp src/tablet/volume_pc.cpp src/tablet/moderator_call.cpp src/tablet/clip.cpp
   src/tablet/moderator.cpp src/tablet/moderator_page.cpp src/tablet/moderator_site.cpp src/tablet/moderator_panel.cpp
   src/core/script_library_pc.cpp src/party/tablet_friend_pc.cpp src/maps/maps_pc.cpp src/maps/lobby_ask_pc.cpp src/core/gpu_lost_pc.cpp
   src/friends/friends_install_pc.cpp src/friends/friends_panel_resources.cpp src/friends/friends_panel_pc.cpp

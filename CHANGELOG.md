@@ -3,6 +3,29 @@
 Every release of EVR-Runtime, newest first. "Beta" is the DevTest channel, "stable" is Main. The current stable release is
 1.0.1: everything above it is new for stable players.
 
+## 1.0.14 beta (2027-01-01)
+
+**New (PC and Quest)**
+- MOD tab: SUSPEND saves the last 2 minutes as a replay and puts its link into the moderator notes: where everyone and the disc were,
+  and the voice of the suspended player only. The link opens on echovrce.com, in 3D, only for the moderator who did the suspension and for
+  senior ones. The game records in memory, for moderators only, and sends nothing unless somebody is suspended.
+- MOD tab: after SUSPEND the tablet says CLIP SAVED only when the replay has arrived, and CLIP NOT SENT when it has not. It is
+  tried for 10 minutes.
+- MOD tab: SUSPEND also asks WHO REPORTED?, for the list of replays on the website.
+- MOD tab: LAST 30 DAYS (kicks and suspensions) instead of DISCORD AGE.
+- MOD tab: CHANGE NAME gives a player with a bad name a random one, such as ChangeName12345678. They can pick another in Discord. It
+  works once the website's server has its part.
+- A lobby terminal in the Combat section, between the two equipment stations.
+
+**Fixes (Quest)**
+- Fixed: the game, and with it the whole headset, could freeze while a lobby loaded or a few seconds after. Three bugs in Echo's own
+  loading, when two things load at once.
+- Fixed: the game could stand still in Combat's part of the lobby when a new effect loaded just as another one ended.
+- If these freezes had switched the Christmas lobby off on your headset, it is back.
+
+**New (Quest)**
+- The log (SEND LOGS) says where the game stood when it froze, and once a minute how many FPS the lobby runs at.
+
 ## 1.0.13 beta (2026-12-31)
 
 **Fixes (PC and Quest)**

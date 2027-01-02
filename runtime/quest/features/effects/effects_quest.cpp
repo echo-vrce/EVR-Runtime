@@ -8,6 +8,7 @@
 #include <atomic>
 
 #include "effects/stray_effects.h"
+#include "features/effects/effect_load_quest.h"
 #include "game/switches.h"
 #include "hook/import_hook.h"
 #include "log/log.h"
@@ -152,6 +153,7 @@ bool Install(void* lib, u64 bias, const std::string& root) {
     const switches::Decision sw = switches::Decide(root, "effects");
     log::Log("effects: stage %s", switches::StageText("effects", sw).c_str());
     if (!sw.stageB) return false;
+    InstallLoad(lib, bias);  // stands on its own
     void* update = Resolve(lib, bias, kUpdate);
     void* create = Resolve(lib, bias, kCreate);
     void* spawn = Resolve(lib, bias, kSpawn);

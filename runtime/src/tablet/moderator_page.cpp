@@ -23,7 +23,7 @@ constexpr Colour kWhite{1, 1, 1, 1}, kBlack{0, 0, 0, 1}, kText{0.86f, 0.86f, 0.8
 // Pictures
 constexpr Rect kPanel{30, 1586, 498, 1929}, kRound{1428, 301, 1515, 384}, kCross{1538, 328, 1576, 366}, kCheck{1605, 330, 1646, 361}, kLight{1802, 2335, 2022, 2555},
     kFrame{1060, 1835, 1260, 2035}, kBack{1316, 322, 1350, 357}, kKicked{260, 0, 476, 216}, kMicOff{703, 11, 919, 227}, kBan{1060, 1622, 1255, 1817}, kPerson{771, 247, 987, 463};
-constexpr std::array<Rect, kActions> kPictures{kKicked, kMicOff, kBan};
+constexpr std::array<Rect, 3> kPictures{kKicked, kMicOff, kBan};  // CHANGE NAME has none: it says ABC
 
 struct Layout {
   std::vector<Part> parts;
@@ -157,15 +157,16 @@ struct Layout {
     note[1] = Text({34, 522, 493, 560}, 26, kOrange, 31);
 
     for (unsigned i = 0; i < kActions + 1; ++i) {
-      const float y = 108 + 133.0f * static_cast<float>(i);
-      const Rect all{505, y, 970, y + 122};
+      const float y = 108 + 106.0f * static_cast<float>(i);
+      const Rect all{505, y, 970, y + 97};
       const bool info = i == kActions;
       Deed& d = deeds[i];
       d.back = Plate(all, kCard);
-      d.strip = Plate({505, y, 515, y + 122}, info ? kTeal : i == 2 ? kRed : kOrange);
-      d.icon = Picture({530, y + 16, 620, y + 106}, info ? kPerson : kPictures[i], kWhite);
-      d.label = Text({640, y + 18, 965, y + 70}, 38, kText, 15);
-      d.line = Text({640, y + 70, 965, y + 106}, 20, kSoft, 31);
+      d.strip = Plate({505, y, 515, y + 97}, info ? kTeal : i == 2 ? kRed : kOrange);
+      const Rect icon{534, y + 8, 615, y + 89};
+      d.icon = info || i < kPictures.size() ? Picture(icon, info ? kPerson : kPictures[i], kWhite) : Text(icon, 38, kWhite, 7, 0.5f, "ABC");
+      d.label = Text({640, y + 8, 965, y + 56}, 36, kText, 15);
+      d.line = Text({640, y + 55, 965, y + 89}, 20, kSoft, 31);
       d.dim = Plate(all, kDim);
       Touch(all, info ? Button::kInfo : Button::kAction, info ? 0 : i);
     }
@@ -194,7 +195,7 @@ struct Layout {
     ask = Text({130, 196, 893, 246}, 36, kText, 39, 0.5f);
     detail = Text({130, 246, 893, 284}, 26, kOrange, 55, 0.5f);
     foot = Text({146, 598, 430, 634}, 22, kSoft, 24);
-    for (unsigned i = 0; i < kActions; ++i) pictures[i] = Picture({447, 300, 577, 430}, kPictures[i], kWhite);
+    for (unsigned i = 0; i < kActions; ++i) pictures[i] = i < kPictures.size() ? Picture({447, 300, 577, 430}, kPictures[i], kWhite) : Text({412, 300, 612, 430}, 80, kWhite, 7, 0.5f, "ABC");
     no = Round(144, 292, kOrange, kCross, "NO", kGlow, kGlowFrame);
     yes = Round(708, 292, kTeal, kCheck, "YES", kGlow, kGlowFrame);
     sure = Round(432, 440, kRed, kCheck, "YES", {0.90f, 0.20f, 0.15f, 1}, {1, 0.45f, 0.38f, 1});

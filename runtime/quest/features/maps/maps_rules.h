@@ -36,8 +36,9 @@ struct Trial {
 };
 constexpr int kDeathsToStop = 2;
 // Files from before 0.11.11 counted a player who quit early as a death, and turned the lobby off for nothing (2026-12-23, seen
-// on a Quest 3 whose own record says "closed in the background" each time). They are not believed.
-constexpr unsigned kRules = 2;
+// on a Quest 3 whose own record says "closed in the background" each time). Files from before 1.0.14 counted the freezes of Echo's own
+// loading (features/uploadpools, features/fencepool). Neither is believed: the lobby gets another go.
+constexpr unsigned kRules = 3;
 
 inline Trial ReadTrial(const std::string& text) {
     Trial t;

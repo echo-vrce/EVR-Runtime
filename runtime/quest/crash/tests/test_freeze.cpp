@@ -52,6 +52,17 @@ TEST(FreezeRules, ReadsTheKernelsLine) {
     EXPECT_FALSE(fz::ParseSyscall("98 0x7b", &nr, &sp, &pc));
 }
 
+TEST(FreezeRules, BriefNamesTheThreadsThatMatter) {
+    const auto b = fz::Brief("thread 7 Game (S) runs at libc+0x1\n    libr15+0x2\n    libr15+0x3\nthread 8 Idle (S) runs at libc+0x4\n    libc+0x5\n"
+                             "thread 9 Busy (R) runs at libart+0x6\nthread 10 Upload (S) waits in system call 98 at libc+0x7\n    vulkan+0x8\n    libr15+0x9\n");
+    ASSERT_EQ(b.size(), 3u);
+    EXPECT_EQ(b[0], "thread 7 Game (S) runs at libc+0x1 from libr15+0x2 < libr15+0x3");
+    EXPECT_EQ(b[1], "thread 9 Busy (R) runs at libart+0x6");
+    EXPECT_EQ(b[2], "thread 10 Upload (S) waits in system call 98 at libc+0x7 from vulkan+0x8 < libr15+0x9");
+    EXPECT_TRUE(fz::Brief("").empty());
+    EXPECT_EQ(fz::Brief("thread 1 a (R) x\nthread 2 b (R) x\nthread 3 c (R) x\n", 2).size(), 2u);
+}
+
 namespace {
 std::mutex g_held;
 std::atomic<bool> g_stop{false};

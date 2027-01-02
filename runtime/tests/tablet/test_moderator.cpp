@@ -68,6 +68,7 @@ struct Play {
       if (p["user_id"] == r["user_id"]) name = p["name"];
     json out{{"token", "t"}, {"user_id", r["user_id"]}, {"name", name}, {"action", r["action"]}, {"seconds", 60}};
     if (r["action"] == "mute" || r["action"] == "suspend") out["reason"] = "Trolling.", out["duration"] = r["duration"] == "30d" ? "30 DAYS" : r["duration"] == "7d" ? "7 DAYS" : "1 HOUR";
+    if (r["action"] == "rename") out["new_name"] = "ChangeName12345678";
     return out;
   }
   void Press(Button b, unsigned i = 0, std::uint64_t after = 2000) {
@@ -169,6 +170,27 @@ TEST(ModeratorTab, KickTakesTwoYes) {
   EXPECT_EQ(p.asked.size(), 2u);
 }
 
+TEST(ModeratorTab, ASuspensionWithAClipAsksWhoReported) {
+  Play p;
+  p.room["clips"] = true;
+  p.room["players"][0]["self"] = true;
+  p.Ask(1, Action::kSuspend);
+  ASSERT_EQ(p.tab.Now(), Screen::kReporter);
+  EXPECT_EQ(p.Look().choices, (std::vector<std::string>{"I SAW IT", "Bob", "SOMEONE ELSE"}));
+  p.Press(Button::kBack);
+  EXPECT_EQ(p.tab.Now(), Screen::kDuration);
+  p.Press(Button::kChoice, 1), p.Press(Button::kChoice, 1), p.Press(Button::kYes);
+  EXPECT_EQ(json::parse(p.asked.back().json)["reporter"], "Bob");
+  Play q;  // a full lobby: the choices fit the page
+  q.room["clips"] = true;
+  for (int i = 4; i < 20; ++i) q.room["players"].push_back(Person(std::to_string(i).c_str(), ("P" + std::to_string(i)).c_str()));
+  q.Ask(0, Action::kSuspend);
+  EXPECT_EQ(q.Look().choices.size(), kChoices);
+  EXPECT_EQ(q.Look().choices.back(), "SOMEONE ELSE");
+  q.Press(Button::kChoice, kChoices - 1), q.Press(Button::kYes);
+  EXPECT_FALSE(json::parse(q.asked.back().json).contains("reporter"));
+}
+
 TEST(ModeratorTab, SuspendSendsKeysOnly) {
   Play p;
   p.Ask(2, Action::kSuspend);
@@ -206,6 +228,71 @@ TEST(ModeratorTab, AMuteHasATimeAndNoReason) {
   p.Press(Button::kYes);
   EXPECT_EQ(p.Look().ask, "IS MUTED");
   EXPECT_EQ(p.Look().detail, "FOR 30 DAYS");
+}
+
+TEST(ModeratorTab, ABadNameIsChanged) {
+  Play p;
+  p.Ask(1, Action::kRename);
+  EXPECT_EQ(p.Look().ask, "CHANGE THE NAME?");
+  p.Press(Button::kYes);
+  ASSERT_EQ(p.asked.size(), 1u);
+  EXPECT_EQ(json::parse(p.asked[0].json), (json{{"match_id", "m1"}, {"user_id", "2"}, {"action", "rename"}}));
+  p.Run(2000);
+  EXPECT_EQ(p.Look().ask, "REALLY CHANGE THE NAME?");
+  EXPECT_EQ(p.Look().detail, "TO ChangeName12345678");
+  p.Press(Button::kYes);
+  EXPECT_EQ(p.Look().ask, "HAS A NEW NAME");
+  EXPECT_EQ(p.Look().detail, "ChangeName12345678, FROM THE NEXT LOBBY");
+
+  Play q;  // a website that cannot do it yet
+  q.Ask(1, Action::kRename);
+  q.says["moderator/confirm"] = Play::No("not_yet", 404);
+  q.Press(Button::kYes), q.Press(Button::kYes);
+  EXPECT_EQ(q.Look().ask, "THE SERVER CANNOT DO THIS YET");
+
+  Play r;  // no name in the answer: not what was asked
+  r.Ask(1, Action::kRename);
+  r.says["moderator/prepare"] = Play::Fine({{"token", "t"}, {"user_id", "2"}, {"name", "Bob"}, {"action", "rename"}});
+  r.Press(Button::kYes);
+  EXPECT_EQ(r.Look().detail, "NOTHING WAS DONE");
+}
+
+TEST(ModeratorTab, TheLast30DaysAndTheClip) {
+  Play p;
+  p.room["players"][1]["recent_suspensions"] = 2, p.room["players"][1]["recent_kicks"] = 1;
+  p.room["players"][2]["no_history"] = true;
+  p.Open();
+  const auto recent = [&](unsigned card) {
+    p.Press(Button::kCard, card);
+    std::string is;
+    for (const auto& f : p.Look().facts) {
+      if (f[0] == "LAST 30 DAYS") is = f[1];
+      EXPECT_EQ(f[0].find("DISCORD AGE"), std::string::npos);
+    }
+    p.Press(Button::kBack);
+    return is;
+  };
+  EXPECT_EQ(recent(0), "NOTHING");
+  EXPECT_EQ(recent(1), "2 SUSP., 1 KICK");
+  EXPECT_EQ(recent(2), "?") << "never a clean record that nobody read";
+  for (const bool clip : {true, false}) {  // saved is said only when it is
+    Play q;
+    q.Ask(1, Action::kSuspend);
+    q.says["moderator/confirm"] = Play::Fine({{"done", true}, {"clip", clip ? "c1" : ""}});
+    q.Press(Button::kYes), q.Press(Button::kYes);
+    EXPECT_EQ(q.Look().detail, clip ? "FOR 7 DAYS, SENDING CLIP: STAY IN ECHO" : "FOR 7 DAYS, NO CLIP");
+    for (const auto& [state, words] : {std::pair{"sending", "SENDING CLIP: STAY IN ECHO"}, std::pair{"saved", "CLIP SAVED"}, std::pair{"failed", "CLIP NOT SENT"}}) {
+      q.room["clip_states"] = {{"c1", state}, {"other", "saved"}};
+      q.Run(6000);
+      EXPECT_EQ(q.Look().detail, clip ? std::string("FOR 7 DAYS, ") + words : "FOR 7 DAYS, NO CLIP");
+      EXPECT_LE(q.Look().detail.size(), 55u);
+    }
+    q.Press(Button::kYes);
+    EXPECT_EQ(q.Look().hint, "A CLIP WAS NOT SENT: ITS LINK IS EMPTY");
+    q.room["clip_states"] = {{"c1", "saved"}};
+    q.Run(6000);
+    EXPECT_EQ(q.Look().hint, "");
+  }
 }
 
 TEST(ModeratorTab, WhoIsMutedCanBeUnmuted) {
@@ -488,7 +575,7 @@ TEST(ModeratorTab, NotOnYourselfNorTwice) {
     }
     p.Press(Button::kBack);
   }
-  EXPECT_EQ(can, (std::map<std::string, std::string>{{"Me", "000"}, {"Staff", "111"}, {"Muted", "111"}, {"Out", "110"}}));
+  EXPECT_EQ(can, (std::map<std::string, std::string>{{"Me", "0000"}, {"Staff", "1111"}, {"Muted", "1111"}, {"Out", "1101"}}));
   EXPECT_TRUE(p.asked.empty());
 }
 
@@ -685,7 +772,7 @@ TEST(ModeratorPage, WhatCanBePressedIsApart) {
   p.Press(Button::kNext);
   EXPECT_EQ(check(p), 1u + 8 + 4);
   p.Press(Button::kCard, 3);
-  EXPECT_EQ(check(p), 1u + 1 + 4);
+  EXPECT_EQ(check(p), 1u + 1 + kActions + 1);
   p.Press(Button::kInfo);
   EXPECT_EQ(check(p), 2u);
   p.Press(Button::kBack);

@@ -19,6 +19,7 @@
 #include "evr/symbol.h"
 #include "evr/ui_text.h"
 #include "social/social.h"
+#include "tablet/clip.h"
 #include "tablet/moderator_page.h"
 #include "tablet/moderator_panel.h"
 #include "tablet/moderator_site.h"
@@ -52,6 +53,11 @@ constexpr std::uint8_t kNameBytes[] = {0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48,
 constexpr std::uint64_t kAlphaVA = 0x140726F00;
 constexpr std::uint8_t kAlphaBytes[] = {0xF3, 0x0F, 0x10, 0x81, 0x58, 0x03, 0x00, 0x00, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xF3, 0x0F, 0x5C, 0xC1};
 
+// CTransformCS::ComputeLocalToWorldTransfQ (system, &out, handle)
+constexpr std::uint64_t kPlaceVA = 0x1403C4470;
+constexpr std::uint8_t kPlaceBytes[] = {0x40, 0x53, 0x48, 0x83, 0xEC, 0x50, 0x48, 0x8B, 0x81, 0xC8, 0x00, 0x00, 0x00, 0x48, 0x8B, 0xDA, 0x45, 0x0F, 0xB7, 0xC8};
+
+void* (*g_place)(const void*, float*, std::uint32_t) = nullptr;
 int (*g_show)(void*, std::uint32_t, std::uint64_t, std::uint32_t) = nullptr;
 const char* (*g_name)(void*, std::uint16_t) = nullptr;
 std::uint32_t* (*g_element)(void*, std::uint32_t*, std::uint32_t, std::uint64_t, const void**) = nullptr;
@@ -112,7 +118,7 @@ void StartModerator() {
   p.send = [](const evr_moderator::Call& call) {
     std::thread([call] {
       // Never destroyed: a call may still run when the game ends.
-      static evr_moderator::Site& site = *new evr_moderator::Site({&evr_moderator::CallAtlas, &evr_social::Token, [] { return static_cast<std::uint64_t>(GetTickCount64()); }, evr_moderator::g_platform.utc});
+      static evr_moderator::Site& site = *new evr_moderator::Site({&evr_moderator::CallAtlas, &evr_social::Token, [] { return static_cast<std::uint64_t>(GetTickCount64()); }, evr_moderator::g_platform.utc, &evr_moderator::CutClip, &evr_moderator::ReplaySite});
       evr_moderator::OnReply(call.number, site.Ask(call));
       site.Follow();
     }).detach();
@@ -130,7 +136,13 @@ void StartModerator() {
   };
   p.read = [] { return Read(kModerator); };
   p.save = &Save<kModerator>;
-  evr_moderator::Start();
+  if (!evr_moderator::Start()) return;
+  if (!Take(kPlaceVA, kPlaceBytes, &g_place)) return p.log("moderator: no clips: the game's code differs");
+  evr_clip::Start([](const void* transforms, std::uint32_t handle, float out[8]) {
+    alignas(16) float at[16] = {};
+    g_place(transforms, at, handle);
+    std::copy(at, at + 8, out);
+  });
 }
 
 }  // namespace
