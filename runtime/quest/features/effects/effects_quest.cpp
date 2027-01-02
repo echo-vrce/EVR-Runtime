@@ -1,11 +1,14 @@
 #include "features/effects/effects_quest.h"
 
 #include <dlfcn.h>
+#include <sys/uio.h>
 #include <time.h>
+#include <unistd.h>
 
 #include <atomic>
 
 #include "effects/stray_effects.h"
+#include "features/effects/effect_load_quest.h"
 #include "game/switches.h"
 #include "hook/import_hook.h"
 #include "log/log.h"
@@ -30,6 +33,8 @@ constexpr Pin kCreate{"_ZN10NRadEngine25CCreateParticleEffectNode17ResolveAttach
                       {0xa9bb6bfc, 0xa90163f9}};
 constexpr Pin kSpawn{"_ZN10NRadEngine24CSpawnParticleEffectNode17ResolveAttachmentERKNS_28SSpawnParticleEffectNodeDataE", 0x2734edc,
                      {0xf81b0ffc, 0xa90163f9}};
+// CParticleEffectManager::Free calls it through the import table too.
+constexpr Pin kUnload{"_ZN10NRadEngine21CParticleEffectNode3D17UnloadAndShutdownEv", 0x194f9f4, {0xa9bf7bf3, 0xf9400008}};
 constexpr Pin kFindTransform{"_ZNK10NRadEngine16CComponentHandleINS_12CTransformCSEE12RefreshCacheEv", 0x123aab8, {0, 0}};
 constexpr Pin kFindModel{"_ZNK10NRadEngine16CComponentHandleINS_8CModelCSEE12RefreshCacheEv", 0x1213e00, {0, 0}};
 
@@ -41,7 +46,7 @@ constexpr u8 kFollowsTransform = 1;                    // 2 to 4: a model, a joi
 constexpr std::size_t kNodeEffect = 0x10;              // a script node's handle
 
 Game g_game;
-std::atomic<int> g_logLeft{40};
+std::atomic<int> g_logLeft{40}, g_cutLogLeft{10};
 std::atomic<bool> g_arena{false};
 evr_effects::StrayEffects g_strays;
 
@@ -49,6 +54,11 @@ u64 NowMs() {
     timespec t{};
     clock_gettime(CLOCK_MONOTONIC, &t);
     return static_cast<u64>(t.tv_sec) * 1000 + static_cast<u64>(t.tv_nsec) / 1000000;
+}
+
+bool SafeRead(u64 at, void* out, std::size_t n) {
+    iovec l{out, n}, r{reinterpret_cast<void*>(at), n};
+    return process_vm_readv(getpid(), &l, 1, &r, 1, 0) == static_cast<ssize_t>(n);
 }
 
 // As OnSimulationAfter asks.
@@ -132,16 +142,25 @@ void SpawnAttach(u8* node, const void* data) {
     After(node, evr_effects::SpawnFollows(data));
 }
 
+u32 Unload(u8* effect) {
+    if (effect != nullptr && evr_effects::CutStaleHandles(effect, SafeRead) && g_cutLogLeft.load() > 0 && g_cutLogLeft.fetch_sub(1) > 0)
+        log::Log("effects: %016llx: its script's memory was gone, the game was kept from following it",
+                 static_cast<unsigned long long>(Name(effect)));
+    return g_game.unload(effect);
+}
+
 bool Install(void* lib, u64 bias, const std::string& root) {
     const switches::Decision sw = switches::Decide(root, "effects");
     log::Log("effects: stage %s", switches::StageText("effects", sw).c_str());
     if (!sw.stageB) return false;
+    InstallLoad(lib, bias);  // stands on its own
     void* update = Resolve(lib, bias, kUpdate);
     void* create = Resolve(lib, bias, kCreate);
     void* spawn = Resolve(lib, bias, kSpawn);
+    void* unload = Resolve(lib, bias, kUnload);
     void* transform = Resolve(lib, bias, kFindTransform);
     void* model = Resolve(lib, bias, kFindModel);
-    if (!update || !create || !spawn || !transform || !model) {
+    if (!update || !create || !spawn || !unload || !transform || !model) {
         log::Log("effects: off: the game's code differs");
         return false;
     }
@@ -150,6 +169,9 @@ bool Install(void* lib, u64 bias, const std::string& root) {
     g_game.spawnAttach = reinterpret_cast<decltype(g_game.spawnAttach)>(spawn);
     g_game.findTransform = reinterpret_cast<decltype(g_game.findTransform)>(transform);
     g_game.findModel = reinterpret_cast<decltype(g_game.findModel)>(model);
+    g_game.unload = reinterpret_cast<decltype(g_game.unload)>(unload);
+    // Without this one the first must not take effects away: freeing one whose script's memory is gone crashes the game.
+    if (!HookCall(kUnload, &Unload, &g_game.unload)) return false;
     // The two others only mark effects for the first.
     if (!HookCall(kUpdate, &Update, &g_game.update)) return false;
     const bool created = HookCall(kCreate, &CreateAttach, &g_game.createAttach), spawned = HookCall(kSpawn, &SpawnAttach, &g_game.spawnAttach);

@@ -56,6 +56,9 @@ std::string Token();
 struct Picture {
   void* behaviour = nullptr;
   std::uint64_t generation = 0;
+  /// Changes only when the menu itself is made again, 0 while it is not known. `generation` may change without that: on Quest
+  /// the game keeps its behaviours in one packed list and moves them whenever a pop-up opens.
+  std::uint64_t menu = 0;
 };
 Picture FindPicture(std::uint64_t actor, std::uint64_t element);
 

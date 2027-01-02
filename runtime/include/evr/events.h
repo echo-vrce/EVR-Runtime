@@ -45,8 +45,12 @@ void LogDistinctEvents(int limit);
 
 /// Sends `event` (an SComponentEvent, kEventBytes) to `space` and the spaces it holds, as the game's own
 /// 0x14050fb60 does (flags 1, as real call sites pass). Listeners see it first. Game-loop thread. False when the
-/// sender is not hooked.
+/// sender is not hooked, and on PC when `space` is not a game space any more (IsGameSpace).
 bool SendComponentEvent(std::uint64_t space, const void* event);
+
+/// PC: whether `space` is one of the game's spaces now. A level's space is freed when the level goes, and its memory often
+/// stays readable, so IsReadable does not tell. Game-loop thread.
+bool IsGameSpace(std::uint64_t space);
 
 /// The ident word of the actor at `index` (event_layout::kSenderOffset).
 inline constexpr std::uint64_t SenderWord(std::uint16_t index) { return 0x0000FFFFFFFF0000ULL | index; }

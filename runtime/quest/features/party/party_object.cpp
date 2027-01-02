@@ -18,6 +18,7 @@
 #include "features/party/party_invites.h"
 #include "log/log.h"
 #include "party/friend_requests.h"
+#include "party/login_line.h"
 #include "party/party_download.h"
 #include "party/party_invite.h"
 #include "party/party_members.h"
@@ -82,7 +83,8 @@ std::mutex g_mutex;
 Party* g_partyPtr = new Party;  // never destroyed (detached worker)
 #define g_party (*g_partyPtr)
 void* g_broadcaster = nullptr;
-std::uint64_t g_loginPeer = 0;
+evr_party::LoginLine g_line;
+int g_otherPeerLogs = 5;
 bool g_haveLogin = false;
 std::uint64_t g_loginNumber = 0;  // the account number of the game's own login (LoginSuccess), 0 = not seen
 std::uint64_t g_loginPlatform = 0;  // and its platform code
@@ -382,7 +384,7 @@ void S_SetJoinableInternal(void*, std::uint32_t joinable) {
 // `target`: a friend's id from the FriendId slot, or the account number of a player in the lobby who is no friend.
 void InviteFriend(std::uint64_t target) {
     const auto friends = evr_social::Friends();
-    const evr_social::Friend* f = friends->Find(target);
+    const evr_social::Friend* f = friends->FindGameId(target);
     std::lock_guard<std::mutex> lock(g_mutex);
     EnsureSelf();
     if (g_party.Self() == 0) {
@@ -473,7 +475,7 @@ std::uint64_t S_Host(void*) {  // Quest: in x0
 }
 std::uint32_t S_IsHost(void*) {
     std::lock_guard<std::mutex> lock(g_mutex);
-    return g_party.IsHost() ? 1U : 0U;
+    return g_party.HostForGame() ? 1U : 0U;
 }
 std::uint64_t S_Id(void*) {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -543,9 +545,7 @@ std::uint32_t S_FriendOffline(void*) {
     return friends->Count() - friends->Online();
 }
 std::uint64_t S_FriendId(void*, std::uint32_t index) {  // Quest: in x0 (CNSISocial::FriendId is `mov x0, xzr`)
-    std::uint64_t id = 0;
-    evr_social::Friends()->IdAt(index, &id);
-    return id;
+    return evr_social::Friends()->GameIdAt(index);
 }
 // The game may keep the pointer after the friend is gone.
 const char* S_FriendName(void*, std::uint32_t index) {
@@ -705,6 +705,7 @@ void S_Update(void* self, const void*) {
         std::lock_guard<std::mutex> lock(g_mutex);
         EnsureSelf();
         Queue(g_party.Tick(NowMs()), "accept invite (it waited)");
+        if (g_party.TakeUnanswered()) Log("party: a request got no answer; %s", g_line.About(NowMs()).c_str());
         const std::vector<Member> members = g_party.Members();
         SyncObject(self, members);
         LoadReceived(self, members);
@@ -939,7 +940,8 @@ void Build(const GameOps& ops) {
     g_friendFetch = true;
     g_friendText = Ask::kNone;
     g_broadcaster = nullptr;
-    g_loginPeer = 0;
+    g_line = {};
+    g_otherPeerLogs = 5;
     g_haveLogin = false;
     g_loginNumber = 0;
     g_loginPlatform = 0;
@@ -1001,13 +1003,13 @@ void* Accessor(void* stock) {
 bool Dispatch(void* self, std::uint64_t symbol, std::uint64_t peer, const void* data, std::uint64_t size) {
     if (symbol == kLoginSuccess) {
         std::lock_guard<std::mutex> lock(g_mutex);
-        if (g_haveLogin && (g_broadcaster != self || g_loginPeer != peer)) {
+        if (g_haveLogin && (g_broadcaster != self || g_line.Peer() != peer)) {
             g_party.Lost();
             g_outbox.clear();
             Log("party: new login connection: the old party is gone");
         }
         g_broadcaster = self;
-        g_loginPeer = peer;
+        g_line.LoggedIn(peer);
         g_haveLogin = true;
         // SNSLogInSuccess: session GUID (16 bytes), platform (8), account number (8)
         g_loginNumber = 0;
@@ -1023,6 +1025,11 @@ bool Dispatch(void* self, std::uint64_t symbol, std::uint64_t peer, const void* 
     }
     if (IsPartyReply(symbol)) {
         std::lock_guard<std::mutex> lock(g_mutex);
+        g_line.Heard(NowMs());
+        if (g_haveLogin && peer != g_line.Peer() && g_otherPeerLogs > 0) {
+            --g_otherPeerLogs;
+            Log("party: a message came through another connection than the one our requests go to");
+        }
         if (!g_party.Feed(symbol, static_cast<const std::uint8_t*>(data), static_cast<std::size_t>(size),
                           static_cast<std::uint64_t>(std::time(nullptr))))
             Log("party reply 0x%016llx unreadable (%llu bytes)", static_cast<ull>(symbol), static_cast<ull>(size));
@@ -1058,12 +1065,22 @@ void Frame() {
     std::vector<Message> out;
     void* broadcaster;
     std::uint64_t peer;
+    const std::uint64_t now = g_ops.loginPeer ? g_ops.loginPeer() : evr_party::LoginLine::kUnknown;  // not under our lock: it takes the game's
     {
         std::lock_guard<std::mutex> lock(g_mutex);
-        if (g_outbox.empty() || !g_haveLogin) return;
+        if (!g_haveLogin) return;
+        const evr_party::LoginLine::News news = g_line.Now(now);
+        if (news == evr_party::LoginLine::News::kFound) Log("party: login connection found");
+        if (news == evr_party::LoginLine::News::kDown) Log("party: the login connection is down: nothing is sent until there is one");
+        if (news == evr_party::LoginLine::News::kNew) {
+            g_party.Lost();
+            g_outbox.clear();
+            Log("party: the game has a new login connection: requests go there now, the old party is gone");
+        }
+        if (g_outbox.empty() || g_line.Down()) return;
         out.swap(g_outbox);
         broadcaster = g_broadcaster;
-        peer = g_loginPeer;
+        peer = g_line.Peer();
     }
     for (const Message& m : out) {
         if (!g_ops.sendToPeer || !g_ops.sendToPeer(broadcaster, peer, m.symbol, m.bytes.data(), m.bytes.size())) {

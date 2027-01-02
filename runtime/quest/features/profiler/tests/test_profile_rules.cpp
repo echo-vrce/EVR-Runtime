@@ -154,6 +154,14 @@ TEST(Redact, KeepsWhatHelps) {
                           "event X distinct #4 first-word=0x43e2da7914642604 flags=0x1", "profiler: on, 7 of 7 hooks"})
         EXPECT_EQ(Redact(s), s);
 }
+TEST(Redact, OurOwnLoginLinesKeepTheirWords) {
+    for (const char* s : {"login: SIGN IN button ready", "login: config is from the player", "[EVR] login: connection to the login service has no session", "2026-12-29 13:42:07 login: connection to it",
+                          "social token by the game's login: HTTP status=0", "channel after login: beta, saved for the next start"})
+        EXPECT_EQ(Redact(s), s);
+    for (const char* s : {"user login: someone", "[X] login: someone", "login: some1", "login=someone", "login someone name=someone",
+                          "login: name: someone", "login: token: someone"})
+        EXPECT_NE(Redact(s).find("<hidden>"), std::string::npos) << Redact(s);
+}
 TEST(Redact, NeverGrowsWithoutEndOnOddInput) {
     std::srand(3);
     for (int i = 0; i < 20000; ++i) {

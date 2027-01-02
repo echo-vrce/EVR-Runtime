@@ -201,7 +201,7 @@ Picture FindPicture(std::uint64_t /*actor*/, std::uint64_t element) {
     if (c.element != element) continue;
     void* behaviour = Resolve(c.hint, element);
     if (behaviour != nullptr) c.hint = behaviour;
-    return {behaviour, c.generation};
+    return {behaviour, c.generation, c.generation};
   }
   return {};
 }

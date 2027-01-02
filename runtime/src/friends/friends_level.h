@@ -118,9 +118,14 @@ inline constexpr std::array<Button, 18> kPanelButtons = {{
     {"recent9_add", "recent9_hl", "evt_recent9_add_clicked", "Send a friend request"},
     {"back_btn", "back_hl", "evt_recents_back_btn_clicked", "Back to your friends"},
 }};
-inline constexpr std::array<Button, 2> kProfileButtons = {{
+// The pop-up's: the friend profile's two, and the SEND LOGS page's (logs/logs_page.h).
+inline constexpr std::array<Button, 6> kProfileButtons = {{
     {"tab_arena", "tab_arena_hl", "evt_nevr_profile_tab_arena", "Show arena stats"},
     {"tab_combat", "tab_combat_hl", "evt_nevr_profile_tab_combat", "Show combat stats"},
+    {"logs_day1", "logs_day1_hl", "evt_evr_logs_day1_clicked", "Send 1 day"},
+    {"logs_day2", "logs_day2_hl", "evt_evr_logs_day2_clicked", "Send 2 days"},
+    {"logs_day3", "logs_day3_hl", "evt_evr_logs_day3_clicked", "Send 3 days"},
+    {"logs_send", "logs_send_hl", "evt_evr_logs_send_clicked", "Send your logs"},
 }};
 
 namespace detail {

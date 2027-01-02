@@ -48,7 +48,7 @@ std::atomic<bool> g_logged{false};
 struct sigaction g_prev[kMaxSig];   // what we chain to (Reassert moves it to the handler that took over)
 struct sigaction g_first[kMaxSig];  // what was there at Install (debuggerd's on Android): a second entry goes there
 std::atomic<bool> g_reasserted{false};
-int g_fd = -1;    // <data>/evr-runtime.log, O_APPEND
+int g_fd = -1;    // evr-runtime.log (evr::LogPath), O_APPEND
 #if defined(__ANDROID__)
 int g_logd = -1;   // /dev/socket/logdw
 #endif

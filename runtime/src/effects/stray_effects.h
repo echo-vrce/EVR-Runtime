@@ -66,6 +66,29 @@ class StrayEffects {
   std::atomic<std::size_t> waiting_{0};
 };
 
+/// An effect's handles: a list in the scripts' own memory, each {next, the effect}, its head the effect's first word. Echo
+/// walks it when it frees the effect. A level that unloads frees its scripts' memory without taking their handles off, and
+/// then the walk follows whatever stands there now: the crash on leaving a lobby (Quest, libr15+0x194fa00, 2026-12-29).
+/// Call this just before the game frees the effect. It ends the list at the first handle that is none of this effect's;
+/// true: it did. `read(address, out, bytes)` must not crash on a bad address.
+template <class Read>
+inline bool CutStaleHandles(void* effect, Read read) {
+  constexpr int kMost = 256;  // a script holds one or two
+  auto* link = static_cast<std::uint64_t*>(effect);
+  for (int i = 0; i < kMost; ++i) {
+    const std::uint64_t at = *link;
+    if (at == 0) return false;
+    std::uint64_t handle[2]{};
+    if ((at & 7) != 0 || !read(at, handle, sizeof handle) || handle[1] != reinterpret_cast<std::uint64_t>(effect)) {
+      *link = 0;
+      return true;
+    }
+    link = reinterpret_cast<std::uint64_t*>(at);
+  }
+  *link = 0;  // it goes round in a circle: open it here
+  return true;
+}
+
 /// What a script asked for when it made an effect: SCreateParticleEffectNodeData, SSpawnParticleEffectNodeData (the same
 /// layout on PC and Quest).
 inline std::uint64_t Word(const void* data, std::size_t at) {

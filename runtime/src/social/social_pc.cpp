@@ -1,5 +1,6 @@
 // social_pc.cpp: Atlas access for the runtime on PC (social.h).
 #include "social/login_key.h"
+#include "social/friend_accounts.h"
 #include "social/presence.h"
 #include "social/social.h"
 
@@ -183,6 +184,8 @@ bool FetchRoster(Roster* out) {
   }
   SortFriends(&out->friends_);
   FetchPresence(out);
+  if (const int known = FetchAccounts(out); known >= 0)
+    Log(LogLevel::Info, "[EVR.SOCIAL] friends the game can ask about: %d of %u", known, out->Count());
   return true;
 }
 

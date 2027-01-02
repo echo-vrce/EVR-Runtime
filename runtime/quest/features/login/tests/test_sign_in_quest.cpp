@@ -138,7 +138,7 @@ TEST_F(SignInCard, ShowsTheCodeAndIsStillThereAfterTheBrowser) {
     Event(si::kClicked, kOther);  // a second click right away
     WaitOpened(1);
     EXPECT_EQ(g_opened, 1);
-    EXPECT_EQ(g_page, "https://echovrce.com/device");
+    EXPECT_EQ(g_page, "https://echovrce.com/device?code=HSHD");
     Frames(60);  // the game goes on when the headset gives it back
     EXPECT_TRUE(si::CardShown());
     EXPECT_EQ(g_texts[si::kCodeText], "This is your code: HSHD");
@@ -169,13 +169,13 @@ TEST_F(SignInCard, NoButtonWithoutTheGamesBrowserCall) {
 }
 
 TEST_F(SignInCard, TheBrowserCallLeavesJavaAsItWas) {
-    EXPECT_TRUE(lq::OpenInBrowser({&Env, &Open}));
+    EXPECT_TRUE(lq::OpenInBrowser({&Env, &Open}, si::kPage));
     EXPECT_EQ(g_detached, 1);  // a thread that ends attached ends the game
     g_answer = 0;
-    EXPECT_FALSE(lq::OpenInBrowser({&Env, &Open}));
+    EXPECT_FALSE(lq::OpenInBrowser({&Env, &Open}, si::kPage));
     g_answer = 1, g_exception = true;  // no browser on this headset
-    EXPECT_FALSE(lq::OpenInBrowser({&Env, &Open}));
+    EXPECT_FALSE(lq::OpenInBrowser({&Env, &Open}, si::kPage));
     EXPECT_FALSE(g_exception);
     EXPECT_EQ(g_detached, 3);
-    EXPECT_FALSE(lq::OpenInBrowser({nullptr, &Open}));
+    EXPECT_FALSE(lq::OpenInBrowser({nullptr, &Open}, si::kPage));
 }

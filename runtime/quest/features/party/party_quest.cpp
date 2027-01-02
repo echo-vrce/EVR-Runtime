@@ -27,6 +27,9 @@
 #include "module/module.h"
 #include "party/friend_requests.h"
 #include "party/friend_service.h"
+#include "login/held_loss.h"
+#include "party/full_lobby.h"
+#include "party/login_line.h"
 #include "party/party_download.h"
 #include "party/party_request.h"
 #include "party/party_rules.h"
@@ -232,6 +235,15 @@ bool SendToPeer(void* broadcaster, std::uint64_t peer, std::uint64_t symbol, con
     reinterpret_cast<SendFn>(slot)(broadcaster, peer, symbol, item, n, nullptr, 0);
     return true;
 }
+std::uint32_t (*g_loginConnected)() = nullptr;
+std::uint64_t (*g_connectionPeer)(const void* broadcaster, std::uint64_t name) = nullptr;
+std::uint64_t LoginPeer() {
+    if (g_loginConnected == nullptr || g_connectionPeer == nullptr) return evr_party::LoginLine::kUnknown;
+    const void* broadcaster = *reinterpret_cast<void* const*>(g_bias + P::kLoginBroadcasterVaddr);
+    if (broadcaster == nullptr) return evr_party::LoginLine::kUnknown;
+    if (g_loginConnected() == 0) return evr_party::LoginLine::kNone;
+    return g_connectionPeer(broadcaster, *reinterpret_cast<const std::uint64_t*>(g_bias + P::kLoginNameVaddr));
+}
 bool IsGameCode(const void* fn) {
     const std::uint64_t a = reinterpret_cast<std::uint64_t>(fn);
     return a >= g_textLo && a < g_textHi;
@@ -413,6 +425,88 @@ void Worker() {
 
 }  // namespace
 
+int GameState() {
+    static guard::Site site("PartyGameState");
+    std::int32_t state = 0;
+    const std::uint64_t net = NetGame();
+    return net != 0 && guard::Read(site, net, &state, 4) ? state : evr_party::PopupPlace::kUnknown;
+}
+
+// The leader's match is full (party/full_lobby.h).
+namespace {
+evr_party::FullLobby g_fullLobby;
+void* volatile g_joinLobby = nullptr;
+void DJoinLobby(void* lobby, std::uint64_t type, const void* id, std::uint16_t team) {
+    if (id != nullptr) g_fullLobby.Asked(id);
+    reinterpret_cast<void (*)(void*, std::uint64_t, const void*, std::uint16_t)>(g_joinLobby)(lobby, type, id, team);
+}
+int LobbyState() {
+    static guard::Site site("PartyLobbyState");
+    const std::uint64_t net = NetGame();
+    std::uint64_t lobby = 0;
+    std::int32_t state = -1;
+    return net != 0 && guard::Read(site, net + P::kLobbyInNetGame, &lobby, 8) && lobby != 0 &&
+                   guard::Read(site, lobby + P::kStateInLobby, &state, 4)
+               ? state
+               : -1;
+}
+}  // namespace
+
+std::uint64_t ForTheGame(std::uint64_t symbol, std::uint64_t data, std::uint64_t size) {
+    using evr_party::FullLobby;
+    if (symbol != FullLobby::kFailure || !g_active.load()) return data;
+    static thread_local FullLobby::Message told;  // the game reads it after we return
+    if (!g_fullLobby.Refused(symbol, reinterpret_cast<const void*>(data), size, LobbyState(), &told)) return data;
+    log::Log("party: the lobby we asked for is %s: not asked again while the leader stays there",
+             told[FullLobby::kReasonAt] == FullLobby::kFull ? "full" : "closed");
+    return reinterpret_cast<std::uint64_t>(told.data());
+}
+
+// Short drops of the login and matchmaker connection (login/held_loss.h).
+namespace {
+using RaiseFn = std::uint64_t (*)(void*, std::uint64_t, std::uint64_t, const void*, std::uint64_t);
+RaiseFn g_raise = nullptr;  // the game's, with game.cpp's hook on it; nullptr: nothing is held
+std::mutex g_lossMutex;
+evr_login::HeldLosses g_losses;
+thread_local bool t_telling = false;
+
+bool HoldsLoss(std::uint64_t self, std::uint64_t symbol, std::uint64_t peer, std::uint64_t data, std::uint64_t size) {
+    using namespace evr_login;
+    if ((symbol != tcp_event::kLost && symbol != tcp_event::kFailed && symbol != tcp_event::kRestored) || g_raise == nullptr || t_telling ||
+        data == 0 || size < 8)
+        return false;
+    std::uint64_t name = 0;
+    std::memcpy(&name, reinterpret_cast<const void*>(data), 8);
+    const auto is = [name](std::uint64_t vaddr) { return *reinterpret_cast<const std::uint64_t*>(g_bias + vaddr) == name; };
+    const HeldLosses::Which which = is(P::kLoginServiceVaddr)   ? HeldLosses::kLogin
+                                    : is(P::kMatchServiceVaddr) ? HeldLosses::kMatchmaker
+                                                                : HeldLosses::kNeither;
+    const int state = GameState();
+    HeldLosses::Do what;
+    {
+        std::lock_guard<std::mutex> lock(g_lossMutex);
+        what = g_losses.On(symbol, which, state, {reinterpret_cast<void*>(self), peer, name}, NowMs());
+    }
+    const char* const service = which == HeldLosses::kLogin ? "login" : "matchmaker";
+    if (what == HeldLosses::Do::kHold) log::Log("login: %s connection lost (game state %d): waiting for the next one", service, state);
+    if (what == HeldLosses::Do::kBack) log::Log("login: %s connection is back; the game goes on", service);
+    return what == HeldLosses::Do::kHold || what == HeldLosses::Do::kSwallow;
+}
+
+void TellHeldLoss() {
+    std::optional<evr_login::HeldLosses::Loss> loss;
+    {
+        std::lock_guard<std::mutex> lock(g_lossMutex);
+        loss = g_losses.Due(NowMs());
+    }
+    if (!loss) return;
+    log::Log("login: no new connection in time: the game is told");
+    t_telling = true;
+    g_raise(loss->self, evr_login::tcp_event::kLost, loss->peer, &loss->name, sizeof loss->name);
+    t_telling = false;
+}
+}  // namespace
+
 InstallResult Install(const std::string& root, std::uint64_t libr15Bias, std::uint64_t textLo, std::uint64_t textHi) {
     InstallResult out;
     g_bias = libr15Bias;
@@ -434,15 +528,18 @@ InstallResult Install(const std::string& root, std::uint64_t libr15Bias, std::ui
     ops.jsonReset = JsonReset;
     ops.jsonEncode = JsonEncode;
     ops.sendToPeer = SendToPeer;
+    g_loginConnected = reinterpret_cast<decltype(g_loginConnected)>(FindPin(P::kLoginConnected));
+    g_connectionPeer = reinterpret_cast<decltype(g_connectionPeer)>(FindPin(P::kConnectionPeer));
+    ops.loginPeer = LoginPeer;
+    // Before game.cpp hooks it: its first word is still the game's.
+    void* const raise = FindPin(evr::quest::game::kPins[evr::quest::game::kTcpRaise]);
+    if (FindPin(P::kServiceLost) != nullptr) g_raise = reinterpret_cast<RaiseFn>(raise);
+    log::Log("login: a short network drop is %s", g_raise != nullptr ? "kept from the game" : "told to the game at once");
+    log::Log("party: a new login connection is %s", g_loginConnected && g_connectionPeer ? "followed" : "NOT followed");
     ops.isGameCode = IsGameCode;
     ops.selfId = SelfId;
     ops.download = [] { return evr_party::DownloadPercent(evr::quest::cdn::CurrentProgress()); };
-    ops.gameState = [] {
-        static guard::Site site("PartyGameState");
-        std::int32_t state = 0;
-        const std::uint64_t net = NetGame();
-        return net != 0 && guard::Read(site, net, &state, 4) ? state : evr_party::PopupPlace::kUnknown;
-    };
+    ops.gameState = GameState;
     ops.matchType = OwnMatchType;
     g_requestProfile = reinterpret_cast<void (*)(void*, std::uint64_t, std::uint64_t)>(FindPin(P::kRequestProfile));
     ops.requestProfile = RequestProfile;
@@ -451,6 +548,8 @@ InstallResult Install(const std::string& root, std::uint64_t libr15Bias, std::ui
     const bool places = HookPin(P::kPartyMemberStatus, reinterpret_cast<void*>(&DPartyMemberStatus), &g_memberStatus);
     log::Log("party: member platforms %s, places %s, profiles %s", ids ? "on" : "off", places ? "on" : "off",
              g_requestProfile != nullptr ? "on" : "off");
+    const bool waits = HookPin(P::kJoinLobby, reinterpret_cast<void*>(&DJoinLobby), &g_joinLobby);
+    log::Log("party: a full match of the leader is %s", waits ? "asked for once" : "asked for again and again");
     const bool marks = HookPin(P::kIsPartyMember, reinterpret_cast<void*>(&DIsPartyMember), &g_isPartyMember);
     const bool index = HookPin(P::kPartyMemberIndex, reinterpret_cast<void*>(&DPartyMemberIndex), &g_partyMemberIndex);
     log::Log("party: members in a lobby are %s", marks && index ? "recognised by game account" : "NOT all recognised (staging area)");
@@ -490,13 +589,16 @@ bool OnTcpRaise(std::uint64_t self, std::uint64_t symbol, std::uint64_t peer, st
                      static_cast<ull>(symbol), static_cast<ull>(size), static_cast<ull>(n));
     }
     if (!g_active.load()) return false;
+    if (HoldsLoss(self, symbol, peer, data, size)) return true;
     return Dispatch(reinterpret_cast<void*>(self), symbol, peer, reinterpret_cast<const void*>(data), size);
 }
 
 void OnFrame(void* r15game) {
     g_r15game.store(reinterpret_cast<std::uint64_t>(r15game), std::memory_order_release);
     ObserveFrame();
-    if (g_active.load()) Frame();
+    if (!g_active.load()) return;
+    TellHeldLoss();
+    Frame();
 }
 
 }  // namespace evr::quest::party

@@ -2,7 +2,7 @@
 //
 // A handler for SIGSEGV, SIGBUS, SIGILL, SIGFPE and SIGABRT writes ONE line per process before it dies:
 //   [EVR] [EVR.CRASH] SIGSEGV (11) code 1 addr 0x0000000000000010 pc libr15+0x1a2b4c lr evr-runtime+0x4f10 tid 4321
-// to <data>/evr-runtime.log (an fd opened at Install) and to the Android log (tag EVR, through our own logd socket),
+// to evr-runtime.log in the EVR folder (an fd opened at Install) and to the Android log (tag EVR, through our own logd socket),
 // then hands the signal to the handler that was there before ours (the game's, Ducky's runtime's, debuggerd's: its
 // tombstone is still written) exactly as if we were not there: SA_SIGINFO or plain, SIG_DFL (the default action
 // happens: a fault re-executes, a sent signal is sent again), SIG_IGN (a hardware fault still kills, as the kernel

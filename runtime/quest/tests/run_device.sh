@@ -49,7 +49,7 @@ t friends_roster $F/friends/tests/test_friends_roster.cpp $F/friends/friends_ros
 t friends_standin $F/friends/tests/test_friends_standin.cpp $F/friends/friends_roster.cpp $F/friends/friends_quest.cpp $NET $HOOK
 t friends_astc $F/friends/tests/test_astc_encode.cpp
 S=runtime/src/friends
-t friends_panel $F/friends/tests/test_panel_quest.cpp $F/friends/panel_quest.cpp $F/friends/friends_roster.cpp $S/menu_friends_pack.cpp $S/menu_friends_profile.cpp $S/menu_friends_avatars.cpp $S/menu_friends_recents.cpp "$OUT/libzstd.a" -lz $LOG
+t friends_panel $F/friends/tests/test_panel_quest.cpp $F/friends/panel_quest.cpp $F/friends/friends_roster.cpp $S/menu_friends_pack.cpp $S/menu_friends_profile.cpp $S/menu_friends_avatars.cpp $S/menu_friends_recents.cpp runtime/src/logs/logs.cpp "$OUT/libzstd.a" -lz $LOG
 t configswitch $F/configswitch/tests/test_configswitch.cpp $F/configswitch/configswitch_quest.cpp runtime/src/menu/config_switch.cpp $F/social/social_token.cpp $NET $HOOK
 t invite_logic $F/invite/tests/test_invite_logic.cpp $F/invite/invite_logic.cpp
 t invite_standin $F/invite/tests/test_invite_standin.cpp $F/invite/invite_logic.cpp $F/invite/invite_quest.cpp $F/uitext/uitext_quest.cpp $NET $LOG
@@ -63,11 +63,19 @@ t gameheap $F/gameheap/tests/test_gameheap.cpp $F/gameheap/gameheap_quest.cpp ru
 t fullview $F/fullview/tests/test_fullview.cpp $F/fullview/fullview_quest.cpp runtime/quest/hook/import_hook.cpp $HOOK
 t drawset $F/drawset/tests/test_drawset.cpp $F/drawset/drawset_quest.cpp runtime/quest/hook/import_hook.cpp $HOOK
 t vkheap $F/vkheap/tests/test_vkheap.cpp $F/vkheap/vkheap_quest.cpp $HOOK
-t effects $F/effects/tests/test_effects.cpp $F/effects/effects_quest.cpp runtime/quest/hook/import_hook.cpp $HOOK
+t effects $F/effects/tests/test_effects.cpp $F/effects/effects_quest.cpp $F/effects/effect_load_quest.cpp runtime/quest/hook/import_hook.cpp $HOOK
+t effect_load $F/effects/tests/test_effect_load.cpp $F/effects/effect_load_quest.cpp runtime/quest/hook/import_hook.cpp $HOOK
 t gunvent $F/gunvent/tests/test_gunvent.cpp $F/gunvent/gunvent_quest.cpp runtime/quest/hook/import_hook.cpp $HOOK
+t voice runtime/tests/voice/test_voice.cpp runtime/src/voice/receiver.cpp runtime/src/tablet/clip.cpp runtime/src/tablet/volume_panel.cpp runtime/src/tablet/volume_page.cpp
+t volume runtime/tests/tablet/test_volume.cpp runtime/src/tablet/volume_panel.cpp runtime/src/tablet/volume_page.cpp
+t moderator runtime/tests/tablet/test_moderator.cpp runtime/src/tablet/moderator.cpp runtime/src/tablet/moderator_page.cpp runtime/src/tablet/moderator_panel.cpp runtime/src/tablet/volume_panel.cpp runtime/src/tablet/volume_page.cpp runtime/src/tablet/clip.cpp
+t moderator_site runtime/tests/tablet/test_moderator_site.cpp runtime/src/tablet/moderator_site.cpp runtime/src/tablet/moderator.cpp
+t clip runtime/tests/tablet/test_clip.cpp runtime/src/tablet/clip.cpp runtime/src/tablet/volume_panel.cpp runtime/src/tablet/volume_page.cpp
 t arena $F/arena/tests/test_arena.cpp $F/arena/arena_quest.cpp $LOG
 t foveation $F/foveation/tests/test_foveation.cpp $F/foveation/foveation_quest.cpp runtime/quest/hook/import_hook.cpp $HOOK
 t xr_layers $F/sharpmenu/tests/test_xr_layers.cpp
+t lobby_rate $F/framerate/tests/test_lobby_rate.cpp
+t framewait $F/framewait/tests/test_framewait.cpp
 t settingspage $F/settingspage/tests/test_settingspage.cpp $F/settingspage/settingspage_quest.cpp $LOG
 t quit $F/quit/tests/test_quit.cpp $F/quit/quit_quest.cpp $HOOK -landroid
 t profile_rules $F/profiler/tests/test_profile_rules.cpp

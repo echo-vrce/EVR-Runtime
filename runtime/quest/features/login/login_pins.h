@@ -11,7 +11,7 @@ namespace evr::quest::login::pins {
 
 using evr::quest::game::Pin;
 
-enum R15Pin : int { kSendHandshake, kLogInFailed, kSetError, kR15Count };
+enum R15Pin : int { kSendHandshake, kLogInFailed, kSetError, kUpdateParty, kLogIn, kRefreshProfile, kLoginConnected, kR15Count };
 constexpr Pin kR15[kR15Count] = {
     // CWebSocketCodec::SendHandshakeRequest(): formats "GET <path> HTTP/1.1\r\nHost: ..." and hands it, as a
     // CArrayView {ptr, length} in x2, to its output delegate: proxy = [this+0x228], called (x0 = [this+0x210],
@@ -24,7 +24,18 @@ constexpr Pin kR15[kR15Count] = {
      924, 0xa9ba6ffc},
     // CR15NetGame::SetDelimitedErrorMessage(char const*): up to four lines split on '\n' (called, not hooked).
     {"SetErrorLines", "_ZN10NRadEngine8NRadGame11CR15NetGame24SetDelimitedErrorMessageEPKc", 0x0125f768, 416, 0xd10283ff},
+    // CR15NetGame::UpdateParty(): once per frame from UpdateBroadcaster (0x1294324), where the login connection's events
+    // are handled too. It does nothing below state 3. Hooked for the login watch.
+    {"UpdateParty", "_ZN10NRadEngine8NRadGame11CR15NetGame11UpdatePartyEv", 0x0125975c, 648, 0xd10103ff},
+    // CR15NetGame::LogIn(): what ServicePeerConnectCB calls for a new connection from state 3 on (called, not hooked).
+    {"LogIn", "_ZN10NRadEngine8NRadGame11CR15NetGame5LogInEv", 0x0125ea7c, 344, 0xd10103ff},
+    // CR15NetGame::RefreshProfile(): what LoginSettingsChangedCB calls in state 2 (called, not hooked).
+    {"RefreshProfile", "_ZN10NRadEngine8NRadGame11CR15NetGame14RefreshProfileEv", 0x01267728, 904, 0xf81d0ffc},
+    // CNSProvider::LoginConnected(): static; whether the login connection is up (called, not hooked).
+    {"LoginConnected", "_ZN10NRadEngine11CNSProvider14LoginConnectedEv", 0x0192f6f8, 44, 0xf81f0ffe},
 };
+constexpr std::uint64_t kUserInNetGame = 0x28d0;  // CNSUser*, read by LogIn (0x125ebac)
+constexpr std::uint64_t kUserFlags = 0x9c;        // 32 bits, login/login_watch.h
 // CSysJava, for the SIGN IN button (called, not hooked). JNI(): this thread's JNIEnv*, attaching the thread when it is not.
 constexpr Pin kJniEnv{"JniEnv", "_ZN10NRadEngine8CSysJava3JNIEv", 0x00f7a2fc, 176, 0xd10083ff};
 // OpenHyperlink(char const*): static; nonzero when an activity took the address, 0 for one without http(s)://.

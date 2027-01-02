@@ -1,7 +1,137 @@
 # Changelog
 
 Every release of EVR-Runtime, newest first. "Beta" is the DevTest channel, "stable" is Main. The current stable release is
-1.0.1: everything above it is new for stable players.
+1.1.0. A beta raises the last number; when the betas go to Main, the second one goes up.
+
+## 1.1.0 stable (2027-01-02)
+
+Everything of the betas 1.0.8 to 1.0.14, in short. What stable players get that 1.0.7 did not have:
+
+**New**
+- PC and Quest: how loud each player is, on the tablet: LOBBY or PARTY, press a player, then VOLUME. Only for you, and remembered.
+- PC and Quest: SEND LOGS in the main menu. Private values such as tokens and addresses are taken out first.
+- PC and Quest: SIGN IN opens the website with your code already filled in.
+- PC and Quest: a lobby terminal in the Combat section, between the two equipment stations.
+- PC: ADD FRIEND on the tablet, as on Quest.
+- PC and Quest: a MOD tab on the tablet, for moderators only. SUSPEND saves the last 2 minutes as a replay, with the voice of the
+  suspended player only.
+
+**Fixes (PC and Quest)**
+- Voices cut out less when packets get lost or the FPS is low.
+- After a network drop of up to 60 seconds the game goes on, and parties work again without a restart.
+- Party members no longer ask for the leader's full match again and again.
+- The crash when a party member leaves, and crashes by empty or wrong values from the server.
+- Friends' stats show on the tablet again. The log keeps 3 days and 10 MB at most.
+
+**Fixes (PC)**
+- The crash in the lobby when the party changes, from the second lobby visit on.
+
+**Fixes (Quest)**
+- Freezes while a lobby loads and in Combat's part of the lobby, and the crash on leaving a lobby.
+- "Logging in" no longer lasts for ever, and the friends list shows for players with about 30 or more friends.
+- More FPS in the lobby.
+
+## 1.0.14 beta (2027-01-01)
+
+**New (PC and Quest)**
+- MOD tab: SUSPEND saves the last 2 minutes as a replay and puts its link into the moderator notes: where everyone and the disc were,
+  and the voice of the suspended player only. The link opens on echovrce.com, in 3D, only for the moderator who did the suspension and for
+  senior ones. The game records in memory, for moderators only, and sends nothing unless somebody is suspended.
+- MOD tab: after SUSPEND the tablet says CLIP SAVED only when the replay has arrived, and CLIP NOT SENT when it has not. It is
+  tried for 10 minutes.
+- MOD tab: SUSPEND also asks WHO REPORTED?, for the list of replays on the website.
+- MOD tab: LAST 30 DAYS (kicks and suspensions) instead of DISCORD AGE.
+- MOD tab: CHANGE NAME gives a player with a bad name a random one, such as ChangeName12345678. They can pick another in Discord. It
+  works once the website's server has its part.
+- A lobby terminal in the Combat section, between the two equipment stations.
+
+**Fixes (Quest)**
+- Fixed: the game, and with it the whole headset, could freeze while a lobby loaded or a few seconds after. Three bugs in Echo's own
+  loading, when two things load at once.
+- Fixed: the game could stand still in Combat's part of the lobby when a new effect loaded just as another one ended.
+- If these freezes had switched the Christmas lobby off on your headset, it is back.
+
+**New (Quest)**
+- The log (SEND LOGS) says where the game stood when it froze, and once a minute how many FPS the lobby runs at.
+
+## 1.0.13 beta (2026-12-31)
+
+**Fixes (PC and Quest)**
+- MOD tab: STREAMER no longer takes the tab off the tablet. It still hides history and Discord names, and MOD stays where it is.
+- MOD tab: moderators whose game connects to global.echovrce.com get the tab too. It only worked with g.echovrce.com.
+- PC: tabs that other mods add to the tablet can be pressed again. The MOD parts on the tablet's page, there for everyone, switched
+  them off.
+- The BACK button no longer goes missing in SETTINGS, LEGAL and CREDITS after joining a game failed or was cancelled. Since 1.0.8, with
+  SEND LOGS (PC and Quest).
+
+## 1.0.12 beta (2026-12-31)
+
+**New**
+- PC and Quest: a MOD tab on the tablet, for moderators only: who is in the lobby, who left in the last hour, INFO, kick, server mute and suspend. It shows once
+  the website's server answers it. Seen in VR on PC with invented players; not yet tried in a real lobby or on a headset (Quest).
+
+**Fixes (PC and Quest)**
+- Parties: when the leader's match is full, a member waits for the leader's next lobby instead of asking for the full one again and
+  again. Not yet tried in a real party.
+- The tablet's page of a friend shows their stats again: the game asked the server with a number it does not know.
+- An empty or wrong value from the server for an invite, a region or a guild no longer crashes the game. By brysonak.
+
+**Fixes (Quest)**
+- More FPS when it is slow, with the same picture: a slow frame no longer waits for the display on top of its own work, and each
+  draw costs a little less. On a Quest 3 the lobby went from about 62 to 75 FPS (two different walks). Echo Arena is as it was.
+
+## 1.0.11 beta (2026-12-30)
+
+**New**
+- PC and Quest: how loud each player is, on the tablet. Open LOBBY or PARTY, press a player, then VOLUME: QUIETER and LOUDER, from 0
+  to 200 %. Only for you, and remembered. Tested in VR on PC; not yet on a headset (Quest).
+- PC: ADD FRIEND on the tablet, as on Quest. Tested in VR.
+
+**Fixes (PC and Quest)**
+- Voices no longer cut out so easily when packets get lost or the FPS is low. Only what was really lost is missing, and what
+  comes late is still played. Tested with players on PC; not yet on a headset (Quest).
+- The crash when a party member leaves a match or a lobby. For a moment the game still looked for the leader's lobby after
+  its own was gone. Seen in a Quest player's log; not yet tested on a headset.
+- PC: the crash in the lobby when something changed in the party, from the second lobby visit on. The runtime still spoke to
+  the terminals of the lobby before. Seen six times in a player's log; not yet tried in a real party.
+
+## 1.0.10 beta (2026-12-29)
+
+**Fixes (Quest)**
+- "Logging in" no longer lasts for ever. A login that got lost is sent again by itself; if that does not help, the page
+  with RETRY comes after 90 seconds at most. Not yet tested on a headset.
+- The friends list was empty for players with about 30 or more friends, in the menu and on the tablet. Not yet tested on a
+  headset.
+- SEND LOGS: the buttons work again. They did nothing about a second after the page opened. Not yet tested on a headset.
+
+**Logs**
+- Quest: the log says what a login is still waiting for.
+- A click on UPLOAD that is not used says why.
+
+## 1.0.9 beta (2026-12-29)
+
+**Fixes (PC and Quest)**
+- Quest: the crash on leaving a lobby. The game followed memory that was already gone when an effect was taken away. PC has
+  the same check. Not yet tested on a headset.
+- A short network drop no longer ends on "Service is unavailable" or "Matchmaker is unavailable" until a restart: when the
+  connection is back within 60 seconds the game goes on. After longer drops the page still comes.
+- Parties work again after a network drop, without a restart. The party you were in is gone: make a new one.
+
+**Logs**
+- The log says when the login connection changes and when a party request gets no answer.
+- Our own lines about the login keep their words in a sent log; names, codes and tokens stay hidden.
+
+## 1.0.8 beta (2026-12-29)
+
+**Logs (PC and Quest)**
+- New: SEND LOGS in the main menu, between LEGAL and QUIT. Pick 1, 2 or 3 days and send; only evr-runtime.log and
+  evr-loader.log go, with your Discord name and ID, and private values such as tokens and addresses are taken out first.
+  Once every 10 minutes. Not yet tested on a headset.
+- evr-runtime.log keeps the last 3 days only, and never more than 10 MB.
+- Quest: evr-runtime.log is in the EVR folder, beside evr-loader.log.
+
+**Sign in (PC and Quest)**
+- SIGN IN opens the website with your code already filled in: press Authorize Device there, then RETRY.
 
 ## 1.0.7 beta (2026-12-27)
 

@@ -57,6 +57,56 @@ TEST(StrayEffects, AnotherEffectAtTheSameAddressIsNotBlamed) {
   EXPECT_EQ(s.Judge(B, kLost, 1000 + kGapMs + 2), Verdict::Wait);  // each has its own time
 }
 
+// The scripts' handles: {next, the effect}.
+struct Handles : testing::Test {
+  std::uint64_t effect[4]{}, a[2]{}, b[2]{}, c[2]{};
+  static std::uint64_t At(const void* p) { return reinterpret_cast<std::uint64_t>(p); }
+  static bool Read(std::uint64_t at, void* out, std::size_t n) {
+    if (at < 0x10000 || at > 0x7fffffffffff) return false;
+    std::memcpy(out, reinterpret_cast<const void*>(at), n);
+    return true;
+  }
+  void SetUp() override {
+    effect[0] = At(a), a[0] = At(b), b[0] = At(c);
+    a[1] = b[1] = c[1] = At(effect);
+  }
+  // What the game does when it frees the effect.
+  int Walk() {
+    int n = 0;
+    while (effect[0] != 0 && n < 1000) {
+      auto* h = reinterpret_cast<std::uint64_t*>(effect[0]);
+      effect[0] = h[0], h[0] = h[1] = 0, ++n;
+    }
+    return n;
+  }
+};
+TEST_F(Handles, GoodOnesStay) {
+  EXPECT_FALSE(CutStaleHandles(effect, Read));
+  EXPECT_EQ(Walk(), 3);
+  EXPECT_FALSE(CutStaleHandles(effect, Read));  // none
+}
+TEST_F(Handles, ThePlayersCrashANextThatIsNoAddress) {
+  b[0] = ~0ull;
+  EXPECT_TRUE(CutStaleHandles(effect, Read));
+  EXPECT_EQ(Walk(), 2);
+}
+TEST_F(Handles, MemoryUsedForSomethingElseEndsTheList) {
+  b[1] = 0x1234;
+  EXPECT_TRUE(CutStaleHandles(effect, Read));
+  EXPECT_EQ(Walk(), 1);
+  EXPECT_EQ(b[1], 0x1234u);  // not ours to write
+}
+TEST_F(Handles, TheFirstOneCanBeGoneToo) {
+  effect[0] = 0x18;
+  EXPECT_TRUE(CutStaleHandles(effect, Read));
+  EXPECT_EQ(effect[0], 0u);
+}
+TEST_F(Handles, ACircleIsOpened) {
+  c[0] = At(b);
+  EXPECT_TRUE(CutStaleHandles(effect, Read));
+  EXPECT_LE(Walk(), 3);
+}
+
 TEST(StrayEffects, ManyThreads) {
   StrayEffects s;
   std::vector<std::thread> all;

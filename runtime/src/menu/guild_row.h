@@ -82,11 +82,15 @@ inline std::vector<Guild> ParseGuilds(const std::string& body) {
   std::vector<Guild> out;
   const nlohmann::json j = nlohmann::json::parse(body, nullptr, false);
   if (!j.is_object() || !j.contains("guilds") || !j["guilds"].is_array()) return out;
-  const std::string active = j.value("active", "");
+  const auto text = [](const nlohmann::json& o, const char* key) {
+    const auto it = o.find(key);
+    return it != o.end() && it->is_string() ? it->get<std::string>() : std::string();
+  };
+  const std::string active = text(j, "active");
   std::vector<Guild> all;
   for (const auto& g : j["guilds"]) {
     if (!g.is_object()) continue;
-    Guild x{g.value("id", ""), g.value("name", "")};
+    Guild x{text(g, "id"), text(g, "name")};
     if (x.id.empty()) continue;
     bool seen = false;
     for (const Guild& y : all) seen = seen || y.id == x.id;

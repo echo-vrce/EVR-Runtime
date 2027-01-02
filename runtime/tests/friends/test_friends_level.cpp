@@ -186,7 +186,7 @@ TEST(FriendsLevel, ScriptsGiveEachRowAndTheSwitchItsOwnButtonInstance) {
   std::string why;
   ASSERT_TRUE(fl::EditScripts(Scripts(), &out, &why)) << why;
   const std::uint64_t count = Get<std::uint64_t>(out, 48);
-  ASSERT_EQ(count, 5u - 1u + fl::kPanelButtons.size() + 2u);
+  ASSERT_EQ(count, 5u - 1u + fl::kPanelButtons.size() + fl::kProfileButtons.size());
   std::vector<std::uint64_t> actors, events;
   std::size_t tail = 56 + 720 * count;
   for (std::size_t k = 0; k < count; ++k) {

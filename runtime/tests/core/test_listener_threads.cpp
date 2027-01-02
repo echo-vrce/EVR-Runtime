@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -33,6 +34,9 @@ std::vector<evr::EventGate> g_gates;
 std::vector<evr::UiTextFilter> g_filters;
 std::vector<evr::UiTextWatch> g_watches;
 std::atomic<int> g_phase{0}, g_done{0}, g_canceled{0}, g_opened{0};
+std::atomic<int> g_reasons{0};           // party reasons on the terminals
+std::atomic<std::uint64_t> g_gone{0};    // a space whose level is gone
+std::vector<std::uint64_t> g_redrawn;    // spaces told to draw again; the test's thread
 std::mutex g_mutex;
 std::map<std::uint64_t, std::string> g_posted;  // item -> text
 
@@ -106,14 +110,15 @@ bool SendComponentEvent(std::uint64_t space, const void* event) {
   const auto* e = static_cast<const std::uint64_t*>(event);
   if (e[0] == evr_cdn::kCanceled) ++g_canceled;
   if (e[0] == kOpenPanel) ++g_opened;
+  if (e[0] == evr_cdn::kRedraw) g_redrawn.push_back(space);
   Send(space, e[0], e[2]);  // comes back to the listeners on this thread: no lock may be held
   return true;
 }
 void OnUiTextSet(UiTextFilter fn) { g_filters.push_back(fn); }
 void WatchUiText(std::uint64_t, UiTextWatch fn) { g_watches.push_back(fn); }
-// Reasons the scripts wrote on the terminal: these tests have none.
+bool IsGameSpace(std::uint64_t space) { return space != g_gone.load(); }
 void FollowUiText(bool (*)(const char*)) {}
-int BlankFollowedUiText() { return 0; }
+int BlankFollowedUiText() { return g_reasons.exchange(0); }
 UiTextResult PostUiText(std::uint64_t, std::uint64_t item, const std::string& text) {
   const std::lock_guard lock(g_mutex);
   g_posted[item] = text;
@@ -165,6 +170,23 @@ TEST(ListenerThreads, TerminalIsHeldWhileContentDownloads) {
   EXPECT_EQ(g_canceled, before + 1);
   EXPECT_EQ(Posted(evr_cdn::kTerminalHeaderItem), evr_cdn::kStockHeader);
   EXPECT_TRUE(Send(Space(1), kButtonPress, 0).passed);
+}
+
+// A player's crash on PC: the second visit to the lobby, then news from the party while a terminal names it.
+TEST(ListenerThreads, TheLobbyBeforeIsNotTold) {
+  Install();
+  g_phase = 0;
+  WaitForPoll();
+  g_watches.at(0)(Space(40), 7, evr_cdn::kTerminalHeaderItem, evr_cdn::kStockHeader);
+  g_gone = Space(40);  // to a match and back: a new level with the same terminal
+  g_watches.at(0)(Space(41), 7, evr_cdn::kTerminalHeaderItem, evr_cdn::kStockHeader);
+  g_redrawn.clear();
+  g_reasons = 1;
+  evr_cdn::g_partySmaller = true;
+  WaitForPoll();
+  EXPECT_EQ(std::count(g_redrawn.begin(), g_redrawn.end(), Space(40)), 0);
+  EXPECT_EQ(std::count(g_redrawn.begin(), g_redrawn.end(), Space(41)), 1);
+  g_gone = 0;
 }
 
 TEST(ListenerThreads, TerminalFromManyThreadsAtOnce) {

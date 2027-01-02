@@ -24,6 +24,8 @@
 #include "log/log.h"
 #include "game/switches.h"
 #include "platform/platform.h"
+#include "social/login_key.h"
+#include "social/friend_accounts.h"
 #include "social/presence.h"
 #include "social/roster_cell.h"
 #include "social/social.h"
@@ -37,6 +39,8 @@ namespace P = evr::quest::friends::pins;
 
 constexpr const char* kAddressFile = "evr-friends-service";
 constexpr int kRosterEveryMs = 20000;  // social_pc.cpp kRosterEveryMs
+// Without a token yet (the login is still under way) the list is asked for sooner, as on PC: it stood empty for up to 20 s.
+constexpr int kRosterNoTokenMs = static_cast<int>(evr_social::login_key::kPendingRetryMs) + 500;
 
 // ---- safe reads of game memory (no fault on an unmapped address) ----
 
@@ -205,7 +209,11 @@ void Worker() {
     for (;;) {
         auto roster = std::make_shared<evr_social::Roster>();
         const FetchResult r = FetchRoster(evr_social::ServiceBase(), evr_social::Token(), QuestHttp, roster.get());
-        if (r.status == FetchStatus::kOk) evr_social::FetchPresence(roster.get());
+        if (r.status == FetchStatus::kOk) {
+            evr_social::FetchPresence(roster.get());
+            if (const int known = evr_social::FetchAccounts(roster.get()); known >= 0)
+                log::Log("friends the game can ask about: %d of %u", known, roster->Count());
+        }
         if (first || r.status != last || (r.status == FetchStatus::kOk && roster->friends_.size() != lastCount)) {
             log::Log("friends roster %s requests=%d status=%ld bytes=%zu friends=%zu online=%u skipped=%zu",
                      FetchStatusName(r.status), r.requests, r.httpStatus, r.bytes, roster->friends_.size(),
@@ -218,7 +226,7 @@ void Worker() {
         State& s = S();
         std::unique_lock<std::mutex> lock(s.mutex);
         if (r.status == FetchStatus::kOk) s.roster.Fetched(std::move(roster));
-        s.wake.wait_for(lock, std::chrono::milliseconds(kRosterEveryMs), [&] { return s.wakeSoon; });
+        s.wake.wait_for(lock, std::chrono::milliseconds(r.status == FetchStatus::kNoToken ? kRosterNoTokenMs : kRosterEveryMs), [&] { return s.wakeSoon; });
         s.wakeSoon = false;
     }
 }

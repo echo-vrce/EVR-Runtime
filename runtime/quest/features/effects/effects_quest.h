@@ -19,10 +19,12 @@ struct Game {
     void (*spawnAttach)(std::uint8_t* node, const void* data) = nullptr;
     void (*findTransform)(void* target) = nullptr;  // looks the followed component up again when actors changed
     void (*findModel)(void* target) = nullptr;
+    std::uint32_t (*unload)(std::uint8_t* effect) = nullptr;
 };
 void SetForTest(const Game& g);
 void Update(std::uint8_t* effect, float dt);  // the hooks' bodies
 void CreateAttach(std::uint8_t* node, const void* data);
 void SpawnAttach(std::uint8_t* node, const void* data);
+std::uint32_t Unload(std::uint8_t* effect);
 
 }  // namespace evr::quest::effects

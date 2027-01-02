@@ -70,10 +70,14 @@ add_executable(evr_tests
   tests/menu/test_match_type.cpp
   tests/social/test_roster_cell.cpp
   tests/social/test_recents.cpp
+  tests/social/test_friend_accounts.cpp
   tests/friends/test_friends_layout.cpp
   tests/party/test_party_request.cpp
+  tests/party/test_tablet_friend.cpp
   tests/party/test_party_download.cpp
   tests/party/test_party_rules.cpp
+  tests/party/test_login_line.cpp
+  tests/party/test_full_lobby.cpp
   tests/party/test_party_invite.cpp
   tests/party/test_friend_requests.cpp
   tests/party/test_party_share.cpp
@@ -82,7 +86,13 @@ add_executable(evr_tests
   tests/combat/test_manifest_merge.cpp
   tests/combat/test_data_open.cpp
   tests/login/test_sign_in.cpp
+  tests/login/test_held_loss.cpp
+  tests/login/test_login_watch.cpp
+  tests/voice/test_voice.cpp src/voice/receiver.cpp tests/tablet/test_clip.cpp src/tablet/clip.cpp
+  tests/tablet/test_volume.cpp src/tablet/volume_panel.cpp src/tablet/volume_page.cpp
+  tests/tablet/test_moderator.cpp tests/tablet/test_moderator_site.cpp src/tablet/moderator.cpp src/tablet/moderator_page.cpp src/tablet/moderator_site.cpp src/tablet/moderator_panel.cpp
   tests/effects/test_stray_effects.cpp
+  tests/maps/test_combat_terminal.cpp
   tests/maps/test_lobby_ask.cpp
   tests/maps/test_gpu_guard.cpp
   tests/core/test_gpu_report.cpp
@@ -98,6 +108,13 @@ add_executable(evr_tests
   tests/core/test_seh.cpp src/core/seh_pc.cpp)
 target_link_libraries(evr_tests PRIVATE evr_friends_logic GTest::gtest_main nlohmann_json::nlohmann_json zlibstatic)
 target_include_directories(evr_tests PRIVATE ${zlib_SOURCE_DIR} ${zlib_BINARY_DIR})
+# SEND LOGS: a program of its own, it stands in for the whole menu and the log server.
+add_executable(evr_logs_tests tests/logs/test_logs.cpp src/logs/logs.cpp)
+target_link_libraries(evr_logs_tests PRIVATE evr_friends_logic GTest::gtest_main nlohmann_json::nlohmann_json)
+if(MINGW)
+  target_link_options(evr_logs_tests PRIVATE -static)
+endif()
+add_test(NAME evr_logs_tests COMMAND evr_logs_tests)
 # A stand-in for the loader, in a folder of its own: it has the name of a Windows DLL.
 add_library(evr_fake_loader SHARED tests/updates/fake_loader.cpp)
 set_target_properties(evr_fake_loader PROPERTIES PREFIX "" OUTPUT_NAME hid
@@ -130,10 +147,12 @@ add_library(evr_core STATIC src/core/core_pc.cpp src/core/resources_pc.cpp src/c
 target_include_directories(evr_core PUBLIC include)
 target_link_libraries(evr_core PUBLIC evr_minhook winhttp)
 
-add_library(evr_runtime SHARED src/runtime_main.cpp src/menu/create_join_pc.cpp src/menu/invite_pc.cpp src/menu/regions_pc.cpp src/menu/config_switch.cpp src/menu/config_switch_pc.cpp
-  src/effects/effects_pc.cpp src/maps/maps_pc.cpp src/maps/lobby_ask_pc.cpp src/core/gpu_lost_pc.cpp
+add_library(evr_runtime SHARED src/runtime_main.cpp src/maps/combat_terminal.cpp src/menu/create_join_pc.cpp src/menu/invite_pc.cpp src/menu/regions_pc.cpp src/menu/config_switch.cpp src/menu/config_switch_pc.cpp
+  src/effects/effects_pc.cpp src/voice/receiver.cpp src/voice/voice_pc.cpp src/tablet/volume_panel.cpp src/tablet/volume_page.cpp src/tablet/volume_pc.cpp src/tablet/moderator_call.cpp src/tablet/clip.cpp
+  src/tablet/moderator.cpp src/tablet/moderator_page.cpp src/tablet/moderator_site.cpp src/tablet/moderator_panel.cpp
+  src/core/script_library_pc.cpp src/party/tablet_friend_pc.cpp src/maps/maps_pc.cpp src/maps/lobby_ask_pc.cpp src/core/gpu_lost_pc.cpp
   src/friends/friends_install_pc.cpp src/friends/friends_panel_resources.cpp src/friends/friends_panel_pc.cpp
-  src/friends/menu_friends_pack.cpp src/friends/menu_friends_recents.cpp src/friends/menu_friends_profile.cpp src/friends/menu_friends_avatars.cpp
+  src/logs/logs.cpp src/friends/menu_friends_pack.cpp src/friends/menu_friends_recents.cpp src/friends/menu_friends_profile.cpp src/friends/menu_friends_avatars.cpp
   src/social/social_pc.cpp src/login/login_pc.cpp src/login/sign_in_pc.cpp src/login/sign_in_card.cpp src/login/ovr_platform_pc.cpp src/login/ovr_diag_pc.cpp
   src/login/unlocks_probe_pc.cpp src/cdn/cdn_pc.cpp src/cdn/cdn_store_pc.cpp src/cdn/cdn_terminal_pc.cpp
   src/updates/news_texture_pc.cpp src/updates/updates_pc.cpp

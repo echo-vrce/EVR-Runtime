@@ -14,6 +14,9 @@
 #include <string>
 #include <thread>
 
+#include "evr/core.h"
+#include "logs/logs.h"
+#include "platform/platform.h"
 #include "features/actors/actors_quest.h"
 #include "features/cdn/cdn_net.h"
 #include "features/cdn/cdn_quest.h"
@@ -25,6 +28,8 @@
 #include "features/arena/arena_quest.h"
 #include "features/effects/effects_quest.h"
 #include "features/gunvent/gunvent_quest.h"
+#include "features/tablet/volume_quest.h"
+#include "features/voice/voice_quest.h"
 #include "features/foveation/foveation_quest.h"
 #include "features/friends/friends.h"
 #include "features/friends/panel_quest.h"
@@ -49,6 +54,11 @@
 #include "features/wording/wording_quest.h"
 #include "features/combat/combat_quest.h"
 #include "features/drawset/drawset_quest.h"
+#include "features/leandraw/leandraw_quest.h"
+#include "features/fencepool/fencepool_quest.h"
+#include "features/uploadpools/uploadpools_quest.h"
+#include "features/framerate/lobby_rate.h"
+#include "features/arena/in_arena.h"
 #include "features/fullview/fullview_quest.h"
 #include "features/gameheap/gameheap_quest.h"
 #include "features/vkheap/vkheap_quest.h"
@@ -68,6 +78,7 @@
 #include "hook/hook.h"
 #include "evr/ui_text.h"
 #include "log/log.h"
+#include "maps/combat_terminal_install.h"
 #include "party/party_rules.h"
 #include "game/switches.h"
 #include "module/module.h"
@@ -171,6 +182,26 @@ void StartIsGood() {
     std::thread([ok] { log::Log("start good after %llu passes: loader says %d", static_cast<ull>(kGoodStartPasses), ok()); }).detach();
 }
 
+// One line a minute in the lobby, so that a player's log says how it runs there and whether the CPU is what holds it.
+void LobbyRate() {
+    static framerate::LobbyRate rate;  // the game thread's
+    const auto ns = [](clockid_t c) {
+        timespec t{};
+        clock_gettime(c, &t);
+        return static_cast<uint64_t>(t.tv_sec) * 1000000000 + static_cast<uint64_t>(t.tv_nsec);
+    };
+    const bool lobby = evr::quest::arena::InLobby();
+    static bool was = false;
+    if (!lobby && !was) return;  // elsewhere it costs nothing
+    was = lobby;
+    static bool christmas = false;
+    framerate::Minute m;
+    if (rate.Frame(lobby, ns(CLOCK_MONOTONIC), ns(CLOCK_THREAD_CPUTIME_ID), &m))
+        log::Log("lobby: %s, %u s: %.0f FPS, slowest second %u, the game thread works %.1f ms a frame", christmas ? "Christmas" : "ordinary",
+                 m.seconds, m.fps, m.slowest, m.workMs);
+    if (lobby) christmas = evr::quest::maps::ChristmasLobby();
+}
+
 std::atomic<uint64_t> g_passes{0};  // CR15Game::Update calls with x1 == 0 = RunLoop passes (F1 7a)
 
 Ret DR15GameUpdate(EVR_ARGS) {  // (this, u64)
@@ -190,6 +221,7 @@ Ret DR15GameUpdate(EVR_ARGS) {  // (this, u64)
         if (pass == kGoodStartPasses) StartIsGood();
         evr::quest::actors::OnFrame(reinterpret_cast<const void*>(a0)); prof::Lap(prof::kActors);  // where the loaded spaces are listed
         evr::quest::effects::InArena(evr::quest::arena::OnFrame(reinterpret_cast<const void*>(a0)));  // looks twice a second
+        LobbyRate();
         evr::quest::friends::OnFrame(); prof::Lap(prof::kFriends);   // the friends roster adopt
         evr::quest::party::OnFrame(reinterpret_cast<void*>(a0)); prof::Lap(prof::kParty);     // party (after friends, party README)
         evr::quest::updates::OnFrame(); prof::Lap(prof::kUpdates);   // the loader poll, card show/hide
@@ -364,6 +396,7 @@ Ret DTcpRaise(EVR_ARGS) {
                  static_cast<ull>(a4));
     if (a1 == evr_party::kLoginSuccess) evr::quest::login::OnLoginSuccess();
     if (evr::quest::party::OnTcpRaise(a0, a1, a2, a3, a4)) return Ret{0, 0};  // lane Y1: eats only in party stage B
+    a3 = evr::quest::party::ForTheGame(a1, a3, a4);
     return Orig(kTcpRaise, EVR_PASS);
 }
 
@@ -602,6 +635,8 @@ void SetUp(const std::string& root) {
     // Which features run at stage B, said once (game/switches.h is the one place that decides it).
     log::Log("features %s", evr::quest::switches::Summary(root).c_str());
     // Features (runtime/quest/features/<name>/): each resolves and hooks its own table after the identity check.
+    evr::quest::fencepool::Install(m.bias, root);     // before the game starts Vulkan
+    evr::quest::uploadpools::Install(m.bias, root);   // before the game starts Vulkan
     evr::quest::pipelines::Install(h, m.bias, root);  // before the game starts Vulkan (evr-on-pipelines)
     evr::quest::nullbuffers::Install(h, m.bias, root);
     evr::quest::fullview::SetSightSource([] { return evr::quest::cdn::SideBytes("evr_sight.bin"); });
@@ -610,6 +645,7 @@ void SetUp(const std::string& root) {
     evr::quest::fullview::SetBlocksSource([] { return evr::quest::cdn::SideBytes("evr_sight_blocks.bin"); });
     evr::quest::fullview::SetPlainSources([] { return evr::quest::cdn::SideBytes("evr_sight_plain_movers.bin"); },
                                           [] { return evr::quest::cdn::SideBytes("evr_sight_plain_blocks.bin"); }, &evr::quest::maps::ChristmasLobby);
+    evr::quest::leandraw::Install(h, m.bias, root);  // first, so that fullview's hook on the same function runs before it
     evr::quest::fullview::Install(h, m.bias, root);
     evr::quest::drawset::Install(h, m.bias, root);
     evr::quest::vkheap::Install(m.bias, root);
@@ -618,6 +654,8 @@ void SetUp(const std::string& root) {
     evr::quest::quit::Install(h, m.bias, root);       // the menu's QUIT closes the game
     evr::quest::effects::Install(h, m.bias, root);    // no particle effect plays on at 0,0,0 without its actor
     evr::quest::gunvent::Install(h, m.bias);          // the player's gun hears its own vent
+    // Other players' voices at lost packets and slow frames, and on the tablet how loud each is.
+    evr::quest::tablet::InstallVolume(h, m.bias, root, evr::quest::voice::Install(h, m.bias));
     evr::quest::profiler::SetViewSource(&evr::quest::fullview::View);
     evr::quest::profiler::SetPoolSource(&evr::quest::gameheap::Free);
     evr::quest::profiler::Install(h, m.bias, root);   // evr-on-profiler
@@ -641,6 +679,17 @@ void SetUp(const std::string& root) {
     evr::quest::friends::SetBaseSource(&evr::quest::social::ServiceBase);
     evr::quest::invite::SetBaseSource(&evr::quest::social::ServiceBase);
     evr::quest::regions::SetBaseSource(&evr::quest::social::ServiceBase);
+    {  // SEND LOGS: before the friends panel, which has its button
+        evr_logs::Settings s;
+        const std::string line = evr::ReadFile(root + "/evr-logs-service"), test = evr::ReadFile(root + "/evr-logs-test");
+        s.address = line.substr(0, line.find_first_of(" \r\n"));
+        s.test = test.substr(0, test.find_first_of(" \r\n"));
+        s.runtimeLog = evr::LogPath();
+        s.loaderLog = root + "/evr-loader.log";
+        s.platform = "quest";
+        s.version = EVR_QUEST_VERSION;
+        evr_logs::Install(s);
+    }
     evr::quest::friends::InstallPanel(root, h, m.bias, &evr::quest::cdn::FriendsPicturesMounted);  // before both below
     evr::quest::friends::SetPosterSource(&evr::quest::cdn::HasLobbyPoster);
     evr::quest::friends::SetPictureSource(&evr::quest::updates::PictureFor);
@@ -662,6 +711,7 @@ void SetUp(const std::string& root) {
     evr::quest::updates::Install(root);     // menu-level edits (dry run in stage A); needs the registry above
     evr::quest::login::InstallSignIn(h, m.bias);  // after the friends panel's and the updates card's menu edits
     evr::quest::createjoin::Install(root);  // the CREATE / JOIN cards (dry run in stage A)
+    evr_combat_terminal::Install(true, [](const char* s) { evr::quest::log::Log("%s", s); }, [](unsigned first, unsigned count) { evr::quest::fullview::SetAddedToCombat({first, count}); });  // a lobby terminal in the Combat section
     // SERVER REGION (lane U2): after resources (its transform registry) and invite; the same token source as invite,
     // set before its Install. Stage B needs evr-on-regions + an address (never on in tests).
     evr::quest::regions::SetTokenSource(&evr::quest::social::Token);

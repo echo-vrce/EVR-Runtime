@@ -67,7 +67,7 @@ target_include_directories(evr_quest_friends PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} 
 target_link_libraries(evr_quest_friends PUBLIC evr_quest_core evr_quest_platform nlohmann_json::nlohmann_json)
 # The FRIENDS panel in the menu: the PC's panel (runtime/src/friends) over the Quest's game calls.
 target_sources(evr-runtime PRIVATE features/friends/panel_quest.cpp ../src/friends/menu_friends_pack.cpp
-    ../src/friends/menu_friends_profile.cpp ../src/friends/menu_friends_avatars.cpp ../src/friends/menu_friends_recents.cpp)
+    ../src/friends/menu_friends_profile.cpp ../src/friends/menu_friends_avatars.cpp ../src/friends/menu_friends_recents.cpp ../src/logs/logs.cpp)
 # The CDN (features/cdn). It unpacks zips (zlib, in the NDK) and rewrites manifests (zstd: its sources, no assembly).
 file(GLOB EVRQ_ZSTD_SRC ${evrq_zstd_SOURCE_DIR}/lib/common/*.c ${evrq_zstd_SOURCE_DIR}/lib/compress/*.c
     ${evrq_zstd_SOURCE_DIR}/lib/decompress/*.c)
@@ -107,7 +107,7 @@ target_sources(evr-runtime PRIVATE features/earlyquit/earlyquit_core.cpp feature
 # Lane U2's features/regions (0.10.4 SERVER REGION), wired by lane B11 with U2's integrator line.
 target_sources(evr-runtime PRIVATE features/regions/regions_logic.cpp features/regions/regions_quest.cpp features/regions/guild_hint.cpp features/regions/guild_row_logic.cpp features/regions/guild_row_hooks.cpp)
 # CHANGE CONFIG: the PC's feature over the Quest's canvas calls and restart.
-target_sources(evr-runtime PRIVATE features/configswitch/configswitch_quest.cpp ../src/menu/config_switch.cpp)
+target_sources(evr-runtime PRIVATE features/configswitch/configswitch_quest.cpp ../src/menu/config_switch.cpp ../src/maps/combat_terminal.cpp)
 # Lane VS1's features/veilnet (stage A only: looks at the game's broadcaster behind evr-observe-veilnet, sends nothing).
 target_sources(evr-runtime PRIVATE features/veilnet/veilnet_core.cpp features/veilnet/veilnet_quest.cpp)
 # Lane ST1's features/station (stage A only: logs what the equipment station reads for its cells, writes nothing).
@@ -122,8 +122,10 @@ target_sources(evr-runtime PRIVATE features/combat/combat_quest.cpp features/map
 target_sources(evr-runtime PRIVATE features/profiler/profiler_quest.cpp features/profiler/draw_census.cpp features/pipelines/pipelines_quest.cpp
     features/sharpmenu/sharpmenu_quest.cpp features/nullbuffers/nullbuffers_quest.cpp
     features/gameheap/gameheap_quest.cpp
-    features/fullview/fullview_quest.cpp features/drawset/drawset_quest.cpp features/vkheap/vkheap_quest.cpp features/settingspage/settingspage_quest.cpp
-    features/quit/quit_quest.cpp features/effects/effects_quest.cpp features/gunvent/gunvent_quest.cpp features/arena/arena_quest.cpp
+    features/fullview/fullview_quest.cpp features/drawset/drawset_quest.cpp features/leandraw/leandraw_quest.cpp features/framewait/framewait_quest.cpp features/vkheap/vkheap_quest.cpp features/fencepool/fencepool_quest.cpp features/uploadpools/uploadpools_quest.cpp features/settingspage/settingspage_quest.cpp
+    features/quit/quit_quest.cpp features/effects/effects_quest.cpp features/effects/effect_load_quest.cpp features/gunvent/gunvent_quest.cpp features/voice/voice_quest.cpp ../src/voice/receiver.cpp
+    features/tablet/volume_quest.cpp ../src/tablet/clip.cpp ../src/tablet/volume_panel.cpp ../src/tablet/volume_page.cpp
+    ../src/tablet/moderator.cpp ../src/tablet/moderator_page.cpp ../src/tablet/moderator_site.cpp ../src/tablet/moderator_call.cpp ../src/tablet/moderator_panel.cpp features/arena/arena_quest.cpp
     features/foveation/foveation_quest.cpp
     features/permissions/permissions_quest.cpp)
 target_link_libraries(evr-runtime PRIVATE evr_quest_updates evr_quest_createjoin evr_quest_social evr_quest_party android)

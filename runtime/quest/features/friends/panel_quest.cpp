@@ -51,6 +51,7 @@ bool (*g_mounted)() = nullptr;
 // Game loop only.
 std::uint64_t g_nextCheck = 0, g_nextPictures = 0;
 uitext::CanvasRef g_panel;
+std::uint64_t g_menu = 0;  // counts the menus seen
 
 bool SafeRead(std::uint64_t address, void* out, std::size_t n) {
     if (address < 0x1000) return false;
@@ -145,6 +146,7 @@ void OnPanelFrame() {
         const uitext::CanvasRef c = uitext::FindCanvas(kPanelActor);
         if (c.canvas != nullptr && (c.canvas != g_panel.canvas || c.pool != g_panel.pool)) {
             // The menu was loaded (again, after a match): its texts are the canvas's own once more.
+            ++g_menu;
             nevr_menu_friends_pack::ForgetShown();
             nevr_menu_friends_profile::ForgetShown();
         }
@@ -216,7 +218,7 @@ Picture FindPicture(std::uint64_t actor, std::uint64_t element) {
     if (behaviour == nullptr || !SafeRead(reinterpret_cast<std::uint64_t>(behaviour) + P::kBehaviourCustomization, &system, 8) ||
         system == 0)
         return {};
-    return {behaviour, (static_cast<std::uint64_t>(c.pool) << 32 | primitive) ^ reinterpret_cast<std::uint64_t>(behaviour)};
+    return {behaviour, (static_cast<std::uint64_t>(c.pool) << 32 | primitive) ^ reinterpret_cast<std::uint64_t>(behaviour), g_menu};
 }
 
 void ApplyTexture(void* behaviour, std::uint64_t texture) {

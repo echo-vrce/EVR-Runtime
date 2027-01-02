@@ -109,6 +109,25 @@ TEST(FriendsParse, CapsFriendsAndNames) {
     EXPECT_EQ(std::string(r.NameAt(0)).size(), kMaxNameChars);
 }
 
+// A full list as Atlas sends it: 100 friends with 20 KB of metadata each fit.
+TEST(FriendsRoster, AFullListWithItsMetadataFits) {
+    std::string body = "{\"friends\":[";
+    for (std::size_t i = 0; i < kMaxFriends; ++i)
+        body += (i ? "," : "") + std::string("{\"state\":0,\"user\":{\"id\":\"u") + std::to_string(i) + "\",\"display_name\":\"n\",\"metadata\":\"" +
+                std::string(20000, 'm') + "\"}}";
+    body += "]}";
+    evr_social::Roster r;
+    const auto http = [&](const char*, const std::string&, const std::string&, const std::string&, std::size_t most) {
+        evr::HttpReply reply;  // as evr::Http: cut at the limit and not ok
+        reply.status = 200;
+        reply.ok = body.size() <= most;
+        reply.body = body.substr(0, most);
+        return reply;
+    };
+    EXPECT_EQ(FetchRoster("http://h", "t", http, &r).status, FetchStatus::kOk);
+    EXPECT_EQ(r.Count(), kMaxFriends);
+}
+
 TEST(FriendsFetch, NoAddressMeansNoRequest) {
     std::vector<Call> calls;
     evr_social::Roster r;

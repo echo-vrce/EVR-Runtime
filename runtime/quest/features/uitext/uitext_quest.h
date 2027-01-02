@@ -23,6 +23,11 @@ struct CanvasRef {
 /// The canvas that `actor` draws, in whichever loaded space has it. Game loop only, after OnFrame's first call.
 CanvasRef FindCanvas(std::uint64_t actor);
 
+/// The same in `space` (CncaGameSpaceMT) alone, from a component system's own update there.
+CanvasRef FindCanvasIn(void* space, std::uint64_t actor);
+/// Writes at once. Where the canvas was just found.
+void SetCanvasText(const CanvasRef& at, std::uint64_t item, const char* text);
+
 /// From the SetText hook, any thread: the game sets `text`. Keeps the places evr::FollowUiText asked for.
 void SawText(std::uint64_t system, std::uint64_t handle, std::uint64_t item, const char* text);
 

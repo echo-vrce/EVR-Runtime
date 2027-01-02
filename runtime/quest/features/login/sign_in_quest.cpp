@@ -16,16 +16,16 @@ namespace {
 
 BrowserCalls g_calls;
 
-bool Open() { return OpenInBrowser(g_calls); }
+bool Open(const char* address) { return OpenInBrowser(g_calls, address); }
 
 }  // namespace
 
-bool OpenInBrowser(const BrowserCalls& calls) {
+bool OpenInBrowser(const BrowserCalls& calls, const char* address) {
     if (calls.env == nullptr || calls.open == nullptr) return false;
     auto* env = static_cast<JNIEnv*>(calls.env());
     JavaVM* vm = nullptr;
     if (env == nullptr || env->GetJavaVM(&vm) != JNI_OK || vm == nullptr) return false;
-    bool ok = calls.open(evr_sign_in::kPage) != 0;
+    bool ok = calls.open(address) != 0;
     if (env->ExceptionCheck()) {  // no browser takes the address
         env->ExceptionClear();
         ok = false;

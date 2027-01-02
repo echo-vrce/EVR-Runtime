@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <set>
 #include <string>
 
 namespace evr_cdn {
@@ -116,6 +117,17 @@ inline bool IsLockReason(const std::string& text) {
 inline bool IsPartyReason(const char* text) {
   return text != nullptr && (std::strcmp(text, "Party Member In Match") == 0 || std::strcmp(text, "Party Member Needs Combat") == 0 ||
                              std::strncmp(text, "Party Too Big: ", 15) == 0);
+}
+
+/// The spaces of the terminals still there; forgets those whose level is gone. `terminals` holds (space, actor).
+template <typename Terminals, typename Alive>
+std::set<std::uint64_t> LiveSpaces(Terminals& terminals, Alive alive) {
+  std::set<std::uint64_t> spaces;
+  for (auto it = terminals.begin(); it != terminals.end();) {
+    if (alive(it->first)) spaces.insert((it++)->first);
+    else it = terminals.erase(it);
+  }
+  return spaces;
 }
 
 /// Whether the terminals need writing again: the header changed, or the hold started or ended.

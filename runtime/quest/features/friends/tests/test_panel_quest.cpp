@@ -23,6 +23,7 @@
 #include "friends/friends_layout.h"
 #include "friends/friends_panel_platform.h"
 #include "friends/menu_friends_pack.h"
+#include "logs/logs.h"
 #include "social/social.h"
 
 namespace fq = evr::quest::friends;
@@ -51,7 +52,8 @@ std::array<void*, 0x240 / 8> g_vtable{};
 Canvas g_canvas, g_canvas2;
 Canvas* g_shownCanvas = nullptr;
 
-alignas(8) std::uint8_t g_behaviour[0x400];
+alignas(8) std::uint8_t g_behaviour[0x400], g_moved[0x400];
+void* g_now = g_behaviour;  // where the game keeps the behaviour at the moment
 std::uint64_t g_applied = 0, g_element = 0;
 std::uint32_t ElementId(void*, std::uint32_t, std::uint64_t element) { return g_element = element, element == 0xdead ? ~0u : 3u; }
 void* FindBehavior(void*, std::uint64_t type, const void* id) {
@@ -61,10 +63,10 @@ void* FindBehavior(void*, std::uint64_t type, const void* id) {
     EXPECT_EQ(w[1], 0u);
     EXPECT_EQ(w[2], type);
     EXPECT_EQ(type, nevr_friends_canvas::kDynLoadTexture);
-    return g_behaviour;
+    return g_now;
 }
 void Apply(void* b, std::uint64_t texture) {
-    EXPECT_EQ(b, g_behaviour);
+    EXPECT_EQ(b, g_now);
     g_applied = texture;
 }
 
@@ -102,6 +104,9 @@ std::array<float, 2> Place(const char* item) { return g_places[evr::Symbol64(ite
 
 namespace evr {
 void OnComponentEvent(void (*)(std::uint64_t, std::uint64_t)) {}
+bool SetActorEnabled(std::uint64_t, std::uint64_t, bool) { return true; }
+int ActorIndex(std::uint64_t, std::uint64_t) { return -1; }
+bool SendComponentEvent(std::uint64_t, const void*) { return false; }
 UiTextResult PostUiText(std::uint64_t, std::uint64_t item, const std::string& text) {
     ++g_posts;
     g_texts[item] = text;
@@ -159,7 +164,7 @@ class Panel : public ::testing::Test {
         g_vtable[0x1d0 / 8] = reinterpret_cast<void*>(&Valid);
         g_canvas.vtable = g_canvas2.vtable = g_vtable.data();
         std::memset(g_behaviour, 1, sizeof g_behaviour);  // its customization system is there
-        g_roster.friends_ = {{11, "u1", "test_alpha", "", true}, {12, "u2", "test_bravo", "", false}};
+        g_roster.friends_ = {{11, 0, "u1", "test_alpha", "", true}, {12, 0, "u2", "test_bravo", "", false}};
     }
 };
 
@@ -267,7 +272,7 @@ TEST_F(Panel, DBAnEmptyLineStillReplacesTheStockText) {
 
 TEST_F(Panel, DTheProfileAsksForTheFriendOfThatRowAndShowsTheirStats) {
     const auto roster = g_roster;
-    g_roster.friends_ = {{11, "u1", "same_name", "", true}, {12, "u2", "same_name", "", false}};
+    g_roster.friends_ = {{11, 0, "u1", "same_name", "", true}, {12, 0, "u2", "same_name", "", false}};
     g_base = "http://service";
     g_token = "token";
     Click row("evt_friend1_btn_clicked", "friend1_btn", 0xFFFFFFFF0001ull);
@@ -284,6 +289,43 @@ TEST_F(Panel, DTheProfileAsksForTheFriendOfThatRowAndShowsTheirStats) {
     g_base.clear();
     g_token.clear();
     g_roster = roster;
+}
+
+// Players' logs, 2026-12-29: a pop-up that opens makes the game move its behaviours. That is no new menu: SEND LOGS stays open
+// and its clicks count, and RECENT PLAYERS stays on screen.
+TEST_F(Panel, DUAMovedBehaviourIsNoNewMenu) {
+    evr_logs::Settings set;
+    set.address = "https://logs.example.com/upload";
+    evr_logs::Install(set);
+    Frame();
+    Frame();
+    Frame();
+    Click recents("evt_friends_invite_btn_clicked", "play_btn", 0xFFFFFFFF0001ull);
+    recents.Send();
+    Click open("evt_evr_logs_open_clicked", "evr_logs_btn", 0xFFFFFFFF0000ull);
+    open.Send();
+    EXPECT_EQ(open.event[0], evr::Symbol64("evt_evr_logs_handled"));
+    std::memcpy(g_moved, g_behaviour, sizeof g_moved);
+    g_now = g_moved;
+    for (int i = 0; i < 3; ++i) Frame();
+    EXPECT_EQ(Place("logs_page")[1], 0);
+    EXPECT_EQ(Text("header_txt"), "RECENT PLAYERS");
+    Click day("evt_evr_logs_day3_clicked", "logs_day3", 0xFFFFFFFF0000ull);
+    day.Send();
+    Frame();
+    EXPECT_EQ(Text("logs_detail"), "Sends the logs of the last 3 days.");
+    g_shownCanvas = &g_canvas;  // a menu made again does close it
+    Frame();
+    Frame();
+    Frame();
+    Click late("evt_evr_logs_day1_clicked", "logs_day1", 0xFFFFFFFF0000ull);
+    late.Send();
+    Frame();
+    EXPECT_EQ(Text("logs_detail"), "Sends the logs of the last 3 days.");
+    EXPECT_EQ(Text("header_txt"), "FRIENDS");
+    g_now = g_behaviour;
+    g_shownCanvas = &g_canvas2;
+    Frame();
 }
 
 TEST_F(Panel, EPicturesAreAskedForOnlyFromALiveCanvas) {

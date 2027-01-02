@@ -189,11 +189,14 @@ bool AskAtlas(const std::string& guild, Live* live, std::string* error) {
   std::vector<Row> found;
   for (const auto& row : rows) {
     if (!row.is_object()) continue;
-    const std::string code = row.value("code", "");
-    const int total = row.value("total", 0);
-    if (code.empty() || code == "default" || total <= 0) continue;
-    const std::string label = RegionLabel(code, row.value("location", ""));
-    if (!label.empty()) found.push_back(Row{code, label, row.value("ping_min_ms", 0)});
+    try {
+      const std::string code = row.value("code", "");
+      const int total = row.value("total", 0);
+      if (code.empty() || code == "default" || total <= 0) continue;
+      const std::string label = RegionLabel(code, row.value("location", ""));
+      if (!label.empty()) found.push_back(Row{code, label, row.value("ping_min_ms", 0)});
+    } catch (const nlohmann::json::exception&) {
+    }
   }
   std::stable_sort(found.begin(), found.end(), [](const Row& a, const Row& b) { return a.ping < b.ping; });
   for (const Row& row : found) {

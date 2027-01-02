@@ -17,6 +17,7 @@
 #include "friends/evr_compat.h"
 #include "friends/friends_panel_platform.h"
 #include "friends/menu_friends_avatars.h"
+#include "logs/logs.h"
 #include "party/party_request.h"
 #include "social/social.h"
 
@@ -347,6 +348,7 @@ bool OpenForFriend(std::uint64_t id, std::uint64_t event) {
     G().sinceOpen.store(0);
   }
   nevr_menu_friends_avatars::ShowProfile(id);
+  evr_logs::ProfileOpens();
   Rewrite(event, kOpenEvent, &kSocialCardElement);
   Log(Level::Info, "[NEVR.MENU] friend profile opened account=%llu online=%d",
       static_cast<unsigned long long>(id), online ? 1 : 0);

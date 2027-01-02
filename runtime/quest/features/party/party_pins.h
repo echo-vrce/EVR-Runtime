@@ -64,6 +64,22 @@ constexpr Pin kRequestProfile = {"RequestProfile", "_ZN10NRadEngine8NRadGame11CR
                                  0x01257fa4, 0x2e8, 0xf81c0ffc};
 // CR15NetClientLobby::GameType() (0x0124786c): +0x458, or +0x6a0 while that is -1. The lobby is net game +0x40.
 constexpr std::uint64_t kLobbyInNetGame = 0x40, kGameTypeInLobby = 0x458, kGameTypeInLobby2 = 0x6a0;
+// CR15NetClientLobby::Join(game type, lobby ID, team), and that lobby's state (party/full_lobby.h).
+constexpr Pin kJoinLobby = {"JoinLobby", "_ZN10NRadEngine8NRadGame18CR15NetClientLobby4JoinENS_9CSymbol64ERKNS_5SUuidEt", 0x012462a8,
+                            0x308, 0xd102c3ff};
+constexpr std::uint64_t kStateInLobby = 0x448;
+
+// CNSProvider::LoginConnected asks the broadcaster it keeps whether the login connection, under the name it keeps, is alive;
+// CTcpBroadcaster::ConnectionPeer gives its number. Both only read, under the game's own lock.
+constexpr Pin kLoginConnected = {"LoginConnected", "_ZN10NRadEngine11CNSProvider14LoginConnectedEv", 0x0192f6f8, 0x2c, 0xf81f0ffe};
+constexpr Pin kConnectionPeer = {"ConnectionPeer", "_ZNK10NRadEngine15CTcpBroadcaster14ConnectionPeerENS_9CSymbol64E", 0x025072b0, 0x134,
+                                 0xd100c3ff};
+// CR15NetGame::ServiceConnectionLostCB compares the message with these two names (login/held_loss.h).
+constexpr Pin kServiceLost = {"ServiceConnectionLostCB",
+                              "_ZN10NRadEngine8NRadGame11CR15NetGame23ServiceConnectionLostCBERKNS_7STcpMsgINS_23STcpConnectionLostEventEEE",
+                              0x0125ef64, 0x10c, 0xa9bf7bf3};
+constexpr std::uint64_t kLoginServiceVaddr = 0x0376d208, kMatchServiceVaddr = 0x0376d210;
+constexpr std::uint64_t kLoginBroadcasterVaddr = 0x0379d3e8, kLoginNameVaddr = 0x0379d3c0;
 
 constexpr Pin kOpenFriend = {"OpenFriendRequestUI", "_ZN10NRadEngine8NRadGame11CR15NetGame19OpenFriendRequestUIENS_9SNSUserIDE",
                              0x0129bd50, 388, 0xa9be53f5};

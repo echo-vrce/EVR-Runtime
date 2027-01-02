@@ -293,6 +293,25 @@ Result Remove(void* target_p) {
     return Result{true, ""};
 }
 
+Result Replace(void* at_p, const std::vector<uint32_t>& code) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    const uint64_t at = reinterpret_cast<uint64_t>(at_p);
+    const size_t ps = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+    if (code.empty() || code.size() * 4 + 4 > ps) return Fail("no code, or more than a page");
+    const uint64_t page = AllocPage(at, ps);
+    if (!page) return Fail("cannot allocate a page");
+    const uint64_t end = page + 4 * code.size();
+    const uint32_t there = EncodeB(at, page), back = EncodeB(end, at + 4);
+    if (there == 0 || back == 0) return Fail("no page near enough");
+    std::memcpy(reinterpret_cast<void*>(page), code.data(), 4 * code.size());
+    std::memcpy(reinterpret_cast<void*>(end), &back, 4);
+    if (mprotect(reinterpret_cast<void*>(page), ps, PROT_READ | PROT_EXEC) != 0) return Fail("cannot make the page executable");
+    __builtin___clear_cache(reinterpret_cast<char*>(page), reinterpret_cast<char*>(page + ps));
+    std::string why;
+    if (!Poke(at, {there}, BtiGuarded(at), nullptr, &why)) return Fail(why);
+    return Result{true, ""};
+}
+
 bool GetInfo(void* target, Info* out) {
     std::lock_guard<std::mutex> lk(g_mu);
     auto it = g_hooks.find(reinterpret_cast<uint64_t>(target));

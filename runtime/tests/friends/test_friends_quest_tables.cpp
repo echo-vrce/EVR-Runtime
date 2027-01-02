@@ -14,6 +14,10 @@
 #include "menu/menu_slots.h"
 #include "updates/updates_level.h"
 
+namespace evr_logs {
+bool Offered() { return true; }  // friends_edits.h asks; logs/logs.cpp is not in this program
+}  // namespace evr_logs
+
 namespace {
 
 namespace fe = nevr_friends_edits;

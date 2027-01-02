@@ -25,12 +25,14 @@
 #include "effects/effects.h"
 #include "menu/wording.h"
 #include "friends/friends_install.h"
+#include "logs/logs.h"
 #include "login/login.h"
 #include "maps/maps.h"
 #include "login/sign_in_pc.h"
 #include "login/ovr_platform.h"
 #include "login/ovr_diag.h"
 #include "login/unlocks_probe.h"
+#include "maps/combat_terminal_install.h"
 #include "menu/create_join.h"
 #include "menu/invite.h"
 #include "menu/regions.h"
@@ -44,6 +46,8 @@
 #include "combat/links.h"
 #include "party/party.h"
 #include "updates/updates.h"
+#include "tablet/volume_pc.h"
+#include "voice/voice_pc.h"
 
 namespace {
 
@@ -226,6 +230,7 @@ extern "C" __declspec(dllexport) int EvrRuntimeStart(const char* version) {
     if (combat) evr_combat::InstallGear(true);
     return 0;
   }
+  evr_volume::RegisterPc();  // VOLUME on the tablet: its touch box, its press
   evr::InstallResourceHook();
   evr_earlyquit::Install();  // registers frame and event callbacks
   evr_cdn::InstallTerminal();  // the lobby terminals wait for the CDN (a text filter and a frame callback)
@@ -234,10 +239,24 @@ extern "C" __declspec(dllexport) int EvrRuntimeStart(const char* version) {
   evr::InstallUiText();
   evr_party::Install();  // the Social object and party replies; registers a frame callback
   evr::InstallFrameHook();
+  {  // SEND LOGS: before the friends panel, which has its button
+    evr_logs::Settings s;
+    try {
+      const nlohmann::json c = ReadConfig();
+      s.address = c.value("log_upload", std::string());
+      s.test = c.value("log_upload_test", std::string());
+    } catch (const nlohmann::json::exception&) {
+    }
+    s.runtimeLog = evr::PluginsDir() + "\\evr-runtime.log";
+    s.loaderLog = evr::PluginsDir() + "\\evr-loader.log";
+    s.version = EVR_VERSION;
+    evr_logs::Install(s);
+  }
   evr_friends::Install();  // registers its frame and event callbacks
   evr_content::Install(ContentSettings());  // the package sets of the release and the CDN's packs (after friends: same AddPackage hook)
   evr_cosmetics::Install();  // Story rarity, booth source lines, release chassis (needs content; before the CDN)
   evr_create_join::Install();
+  evr_combat_terminal::Install(false, [](const char* s) { evr::Log(evr::LogLevel::Info, "[EVR.MAPS] %s", s); });
   evr_multiplayer::Install();  // the menu cannot begin multiplayer twice
   const int logEvents = LogEventsSetting();
   evr_updates::Install(UpdateArtSetting());  // after the friends panel: its level edits run first
@@ -252,6 +271,7 @@ extern "C" __declspec(dllexport) int EvrRuntimeStart(const char* version) {
   evr::InstallEventHook();
   evr::InstallActorHooks(logEvents);
   evr_effects::Install();  // no particle effect plays on at 0,0,0 without its actor
+  evr_volume::InstallPc(evr_voice::Install());  // other players' voices at lost packets and slow frames, and how loud each is
   evr_invite::Install(logEvents > 0);
   evr_regions::Install();  // SERVER REGION shows Atlas's live regions
   evr_config_switch::Install();  // CHANGE LOBBY becomes CHANGE CONFIG

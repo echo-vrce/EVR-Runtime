@@ -18,6 +18,12 @@ void SetDataDir(const std::string& dir);
 /// The data folder, without a trailing '/'. On Quest it plays the part of PluginsDir() on PC.
 std::string DataDir();
 
+/// Puts evr-runtime.log in `dir` (the EVR folder, beside evr-loader.log), with private values hidden (log/redact.h).
+/// False when the file cannot be opened there: the log then stays in the data folder.
+bool SetLogDir(const std::string& dir);
+/// Where evr-runtime.log is: SetLogDir's folder, else the data folder; "" before either is set.
+std::string LogPath();
+
 /// The whole file, or "" when it cannot be opened (as on PC: an empty file and a missing one look the same).
 std::string ReadFile(const std::string& path);
 

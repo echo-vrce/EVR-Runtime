@@ -112,6 +112,10 @@ The runtime logs it once at start: `features stage B: <name> (default|on-file), 
 | nullbuffers | B | `evr-off-nullbuffers` (off entirely) | `evr-on-nullbuffers` (no change) | zeros in the buffer slots a draw leaves empty (GPU page faults) |
 | fullview | B | `evr-off-fullview` (off entirely) | `evr-on-fullview` (no change) | models that vanish in view: the culling view holds both eyes |
 | drawset | B | `evr-off-drawset` (off entirely) | `evr-on-drawset` (no change) | less work for each draw (`features/drawset`) |
+| fencepool | B | `evr-off-fencepool` (off entirely) | `evr-on-fencepool` (no change) | no two uploads get the same Vulkan fence: Echo froze while loading a lobby (`features/fencepool`) |
+| uploadpools | B | `evr-off-uploadpools` (off entirely) | `evr-on-uploadpools` (no change) | two uploads at once spoiled each other's commands and the graphics chip stopped (`features/uploadpools`) |
+| leandraw | B | `evr-off-leandraw` (off entirely) | `evr-on-leandraw` (no change) | no unused tables for each draw (`features/leandraw`) |
+| framewait | B | `evr-off-framewait` (off entirely) | `evr-on-framewait` (no change) | a slow frame does not wait for the display on top (`features/framewait`) |
 | sharpmenu | B | `evr-off-sharpmenu` (off entirely) | `evr-on-sharpmenu` (no change) | the headset sharpens the menu's image |
 | foveation | B | `evr-off-foveation` (off entirely) | `evr-on-foveation` (no change) | Echo's own foveation, in Echo Arena only; `evr-test-foveation`: everywhere, for a test |
 | settingspage | B | `evr-off-settingspage` (off entirely) | `evr-on-settingspage` (no change) | the page EVR-Runtime in the settings menu |
@@ -204,7 +208,7 @@ What changed:
   `/data/data/com.readyatdawn.afk/files/evr/data` (found with `dladdr`, no package name compiled in), writes and reads
   back `write-test` there and logs `[EVR] platform ok data=<dir> write-test ok`.
 - ONE log function: `evr::Log` (core.h's PC interface, implemented in `platform/files_quest.cpp`: Android log tag
-  `EVR` + `<data>/evr-runtime.log`). `log::Log` (B2's) is now only a printf formatter that passes `"[EVR] <line>"` to
+  `EVR` + `evr-runtime.log` in the EVR folder, beside `evr-loader.log`, private values hidden). `log::Log` (B2's) is now only a printf formatter that passes `"[EVR] <line>"` to
   it. Kept `evr::Log` because the PC code still to be ported calls it and it writes the PC's log file. The engine's
   test programs link without the platform layer, so `log.cpp` references `evr::Log` weakly and prints itself when
   it is absent.
@@ -379,7 +383,7 @@ nothing is installed, every guarded read is the plain read it was before, and th
 means nothing loads (it is checked first).
 
 **The crash line.** A fatal SIGSEGV, SIGBUS, SIGILL, SIGFPE or SIGABRT writes one line, once per process, to
-`<data>/evr-runtime.log` and to the Android log (tag `EVR`, priority E), then the handler that was there before ours
+`evr-runtime.log` in the EVR folder and to the Android log (tag `EVR`, priority E), then the handler that was there before ours
 runs exactly as if we were not there (debuggerd's tombstone is still written):
 
     00:12:19.828 E [EVR] [EVR.CRASH] SIGSEGV (11) code 1 addr 0x0000000000000010 pc libr15+0x1a2b4c lr libr15+0x1a2a10 tid 4321

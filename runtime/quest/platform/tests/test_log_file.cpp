@@ -33,7 +33,7 @@ std::size_t Count(const std::string& s, const std::string& what) {
 }
 
 // First: the child needs a process in which nothing has logged yet.
-TEST(LogFile, ACrashKeepsTheLinesBeforeItEvenAfterRotation) {
+TEST(LogFile, ACrashKeepsTheLinesBeforeItEvenAfterTheOldOnesWent) {
     const std::string dir = NewDir("crash"), path = dir + "/evr-runtime.log";
     ASSERT_TRUE(evr::WriteFileAtomic(path, std::string(9 * 1024 * 1024, 'o') + "\n"));
     const pid_t pid = fork();
@@ -52,11 +52,44 @@ TEST(LogFile, ACrashKeepsTheLinesBeforeItEvenAfterRotation) {
     waitpid(pid, &status, 0);
     EXPECT_TRUE(WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV) << status;
     const std::string log = evr::ReadFile(path);
-    EXPECT_LT(log.size(), 1024u * 1024);  // the old one was moved aside
+    EXPECT_LT(log.size(), 1024u * 1024);  // what was there is gone
     EXPECT_EQ(Count(log, "before "), 500u);
     const std::size_t crash = log.find("[EVR.CRASH]");
     ASSERT_NE(crash, std::string::npos);
     EXPECT_LT(log.find("before 499."), crash);
+}
+
+// The log is cut while the game runs, and the crash handler's descriptor, opened before that, still writes into the same file.
+TEST(LogFile, ItStaysSmallWhileTheGameRunsAndACrashIsStillInIt) {
+    const std::string dir = NewDir("cut"), path = dir + "/evr-runtime.log";
+    ASSERT_TRUE(evr::WriteFileAtomic(dir + "/evr-runtime.1.log", "old"));
+    const pid_t pid = fork();
+    if (pid == 0) {
+        alarm(60);
+        evr::SetDataDir(dir);
+        evr::Log(evr::LogLevel::Info, "first");
+        evr::FlushLog(5000);
+        std::string why;
+        if (!evr::quest::crash::Install(path.c_str(), &why)) _exit(98);
+        const std::string fill(1000, 'x');
+        for (int i = 0; i < 14000; ++i) {
+            evr::Log(evr::LogLevel::Info, "line %d. %s", i, fill.c_str());
+            if (i % 500 == 0) evr::FlushLog(5000);
+        }
+        *reinterpret_cast<volatile int*>(8) = 1;
+        _exit(99);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    EXPECT_TRUE(WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV) << status;
+    const std::string log = evr::ReadFile(path);
+    EXPECT_LT(log.size(), 10u * 1024 * 1024);
+    EXPECT_GT(log.size(), 5u * 1024 * 1024);
+    EXPECT_EQ(log.substr(2, 1), ":") << "begins with a whole line";
+    EXPECT_NE(log.find("line 13999."), std::string::npos);
+    EXPECT_GT(log.find("[EVR.CRASH]"), log.find("line 13999."));
+    EXPECT_NE(log.find("[EVR.CRASH]"), std::string::npos);
+    EXPECT_NE(access((dir + "/evr-runtime.1.log").c_str(), F_OK), 0) << "an older version's second file";
 }
 
 TEST(LogFile, AnExitKeepsTheLastLines) {
@@ -71,6 +104,30 @@ TEST(LogFile, AnExitKeepsTheLastLines) {
     waitpid(pid, &status, 0);
     EXPECT_EQ(status, 0);
     EXPECT_EQ(Count(evr::ReadFile(dir + "/evr-runtime.log"), "line "), 500u);
+}
+
+TEST(LogFile, InTheEvrFolderPrivateValuesAreHidden) {
+    const std::string data = NewDir("data"), root = NewDir("root");
+    const pid_t pid = fork();
+    if (pid == 0) {
+        evr::SetDataDir(data);
+        if (evr::SetLogDir(root + "/missing") || evr::LogPath() != data + "/evr-runtime.log") _exit(97);
+        if (!evr::SetLogDir(root) || evr::LogPath() != root + "/evr-runtime.log") _exit(98);
+        // More than the writer's 1 MB ring: some line comes in two pieces.
+        for (int i = 0; i < 30000; ++i) {
+            evr::Log(evr::LogLevel::Info, "line %d. token=abcSECRETdef at https://example.com/SECRET", i);
+            if (i % 1000 == 0) evr::FlushLog(5000);
+        }
+        std::exit(0);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    EXPECT_EQ(status, 0);
+    const std::string log = evr::ReadFile(root + "/evr-runtime.log");
+    EXPECT_EQ(Count(log, "line "), 30000u);
+    EXPECT_EQ(Count(log, "\n"), 30000u);
+    EXPECT_EQ(Count(log, "SECRET"), 0u);
+    EXPECT_TRUE(evr::ReadFile(data + "/evr-runtime.log").empty());
 }
 
 TEST(LogFile, ThreadsMayLogWhileTheProcessExits) {

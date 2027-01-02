@@ -5,12 +5,14 @@ On by default. `evr-off-login`: nothing of this happens. `evr-look-login`: hooks
 1. A new install has no `config.json`: one is written with EchoVRCE's public addresses (`g.echovrce.com`, the same text as on PC) and no
    account. An existing one is never touched, also when it is empty, broken or an earlier version's default; the log says which.
 2. The game's login-failed page shows a code. The player enters it at echovrce.com/device. The server's own code (Discord `/link`) is
-   on the page too. A SIGN IN button under the text opens that page in the headset's browser, with the code under it; RETRY logs in
-   again. The button is only there for a failure that is about linking.
+   on the page too. A SIGN IN button under the text opens that page in the headset's browser with the code filled in
+   (`?code=`), so the player only presses Authorize Device there; the code stands under the button too. RETRY logs in again. The button is only there for a failure that is about linking.
 3. The session (a refresh token) is kept in the app's private folder. From then on the login connection carries it, and friends,
    parties, invites and regions use the same one.
 4. A config with a password signs in by itself, as on PC; then nothing here is used.
 5. The server refuses a session: the next connection goes without it and the session is renewed.
+6. "Logging in" never lasts for ever: a login or profile request that got lost is sent again, and after four tries or 90 seconds the game
+   shows its failure page with RETRY (`runtime/src/login/login_watch.h`). The log says what was missing: `login: still waiting for ...`.
 
 To see the button with a linked account: a file `evr-test-login-failure` beside the switches holds a text that takes the place of the
 server's in any login that fails (`Your Code is: >>> HSHD <<<`). On PC `test_login_failure` in `plugins\config.json` also makes the first

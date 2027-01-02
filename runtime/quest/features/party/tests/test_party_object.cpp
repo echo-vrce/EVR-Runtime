@@ -95,6 +95,7 @@ bool FakeSend(void* b, std::uint64_t peer, std::uint64_t symbol, const void* ite
     g_sent.push_back({b, peer, symbol, std::vector<std::uint8_t>(p, p + n)});
     return true;
 }
+std::uint64_t g_linePeer = 0;
 bool g_gameCode = true;
 bool FakeIsGameCode(const void*) { return g_gameCode; }
 std::uint64_t g_self = kMe;
@@ -146,6 +147,8 @@ void Fresh() {
     ops.jsonReset = FakeReset;
     ops.jsonEncode = FakeEncode;
     ops.sendToPeer = FakeSend;
+    g_linePeer = 0;
+    ops.loginPeer = [] { return g_linePeer; };
     ops.isGameCode = FakeIsGameCode;
     ops.selfId = FakeSelf;
     ops.download = [] { return g_download; };
@@ -352,6 +355,33 @@ TEST(PartyObject, CallbacksOutsideGameCodeAreNotCalled) {
     EXPECT_EQ(PartyId(), kParty);
 }
 
+// A player's log, 2026-12-29: the network dropped, the game had a new login connection and said nothing.
+TEST(PartyObject, RequestsFollowTheGamesNewLoginConnection) {
+    Fresh();
+    Login();
+    g_linePeer = kPeer;
+    Frame();
+    Slot<void (*)(void*, std::uint64_t)>(8)(Object(), kAliceKey);
+    Frame();
+    ASSERT_EQ(g_sent.size(), 1u);
+    EXPECT_EQ(g_sent[0].peer, kPeer);
+    Dispatch(g_broadcaster, sym::kCreateSuccess, kPeer, Two(kParty, kMe).data(), 16);
+    EXPECT_EQ(PartyId(), kParty);
+    g_sent.clear();
+    g_linePeer = ~0ull;  // down
+    Frame();
+    EXPECT_EQ(PartyId(), kParty);  // it may come back
+    g_linePeer = kPeer + 0x100000000;
+    Frame();
+    EXPECT_EQ(PartyId(), 0u);  // Atlas took us out of it
+    Slot<void (*)(void*, std::uint64_t)>(8)(Object(), kAliceKey);
+    Frame();
+    ASSERT_FALSE(g_sent.empty());
+    EXPECT_EQ(g_sent.back().peer, kPeer + 0x100000000);
+    Dispatch(g_broadcaster, sym::kCreateSuccess, kPeer + 0x100000000, Two(kParty, kMe).data(), 16);
+    EXPECT_EQ(PartyId(), kParty);
+}
+
 TEST(PartyObject, OtherMessagesPassToTheGame) {
     Fresh();
     EXPECT_FALSE(Dispatch(g_broadcaster, kLoginSuccess, kPeer, nullptr, 0));
@@ -484,6 +514,9 @@ TEST(PartyObject, FriendSlotsReadTheRoster) {
     EXPECT_EQ(Slot<std::uint32_t (*)(void*, std::uint32_t)>(52)(Object(), 0), 2u);     // online
     const auto status = Slot<const char* (*)(void*, std::uint32_t)>(53);               // the line under the name
     EXPECT_STREQ(status(Object(), 0), "Online");
+    evr_social::g_roster.friends_[0].account = 223456789012345678ULL;
+    EXPECT_EQ(Slot<std::uint64_t (*)(void*, std::uint32_t)>(50)(Object(), 0), 223456789012345678ULL) << "the number Atlas knows";
+    evr_social::g_roster.friends_[0].account = 0;
     evr_social::g_roster.friends_[0].online = false;
     EXPECT_STREQ(status(Object(), 0), "Offline");
     evr_social::g_roster.friends_[0].online = true;
@@ -677,6 +710,22 @@ TEST(PartyObject, FourComeBackFromArenaAndTheLeaderChanges) {
     Dispatch(g_broadcaster, sym::kPassNotify, kPeer, Two(kParty, others[1]).data(), 16);
     Update();
     EXPECT_EQ(partyJson(), "");  // not ARENA-1 again: the game would go there
+}
+
+// As CR15NetGame::EndMultiplayer and FollowParty: Leave (18), the lobby is gone, then IsHost (25) decides about following.
+TEST(PartyObject, AMemberWhoLeavesHasNobodyToFollow) {
+    Fresh();
+    Login();
+    Slot<void (*)(void*, std::uint64_t)>(8)(Object(), kAliceKey);
+    Frame();
+    Dispatch(g_broadcaster, sym::kCreateSuccess, kPeer, Two(kParty, kMe).data(), 16);
+    Dispatch(g_broadcaster, sym::kJoinNotify, kPeer, Two(kParty, 0xA11CE).data(), 16);
+    Dispatch(g_broadcaster, sym::kPassNotify, kPeer, Two(kParty, 0xA11CE).data(), 16);
+    Update();
+    const auto host = Slot<std::uint32_t (*)(void*)>(25);
+    EXPECT_EQ(host(Object()), 0u);
+    Slot<void (*)(void*)>(18)(Object());
+    EXPECT_EQ(host(Object()), 1u);
 }
 
 TEST(PartyObject, TheTerminalsHearThatSomeoneLeft) {

@@ -14,6 +14,6 @@ struct BrowserCalls {
     void* (*env)() = nullptr;                // CSysJava::JNI: this thread's JNIEnv, the thread attached to Java
     unsigned (*open)(const char*) = nullptr;  // CSysJava::OpenHyperlink
 };
-bool OpenInBrowser(const BrowserCalls& calls);
+bool OpenInBrowser(const BrowserCalls& calls, const char* address);
 
 }  // namespace evr::quest::login

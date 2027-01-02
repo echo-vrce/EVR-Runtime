@@ -179,11 +179,13 @@ void Run(const std::string& path, const std::string& logPath) {
                 tm local{};
                 std::strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", localtime_r(&now, &local));
                 // On disk before our own log is touched: its lock may be what everybody waits for.
+                const std::string all = Describe(g_game.load());
                 bool saved = Save(path, std::string("The game stood still at ") + when + ". The game's thread comes first.\n\n" +
-                                            Describe(g_game.load()), O_TRUNC);
+                                            all, O_TRUNC);
                 saved = Save(path, "\n---- the end of the log ----\n" + LogEnd(logPath), O_APPEND) && saved;
                 log::Log("freeze: no frame for %llu s; evr-freeze.txt %s", static_cast<unsigned long long>(Watch::kStillMs / 1000),
                          saved ? "written" : "NOT written");
+                for (const std::string& line : Brief(all)) log::Log("freeze: %s", line.c_str());  // the file is not in what a player sends
                 break;
             }
             case Watch::Say::kGoesOn:

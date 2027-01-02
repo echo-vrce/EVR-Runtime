@@ -44,9 +44,9 @@ void LogIn(void* netgame) {
 std::atomic<void*> g_netgame{nullptr};
 std::atomic<bool> g_waiting{false};  // the page still has the server's text: the menu was not loaded when the login failed
 
-bool OpenPage() {
+bool OpenPage(const char* address) {
   const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-  const auto r = reinterpret_cast<INT_PTR>(ShellExecuteA(nullptr, "open", kPage, nullptr, nullptr, SW_SHOWNORMAL));
+  const auto r = reinterpret_cast<INT_PTR>(ShellExecuteA(nullptr, "open", address, nullptr, nullptr, SW_SHOWNORMAL));
   if (SUCCEEDED(com)) CoUninitialize();
   return r > 32;
 }

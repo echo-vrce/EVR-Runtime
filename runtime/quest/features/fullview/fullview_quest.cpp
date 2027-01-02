@@ -91,6 +91,7 @@ std::string (*g_source)() = nullptr;
 std::mutex g_mutex;  // all below, to g_count
 Sight g_sight;
 std::atomic<std::string (*)()> g_combatSource{nullptr};
+std::atomic<u32> g_addedFirst{0}, g_addedCount{0};  // the runtime's own pieces in combat's part
 Sight g_combatSight;  // the pieces of combat's part, a level of its own with a system of its own
 struct {
     u32 frames = 0, matched = 0, hidden = 0;
@@ -382,7 +383,7 @@ bool HideCombat(void* system) {
     for (const Point& p : g_eyes)
         if (!g_combatSight.AddSeen(p, &seen)) return false;
     u32 matched = 0;
-    const u32 hidden = HidePieces(system, g_combatSight, seen, &PlaceOf, &matched);
+    const u32 hidden = HidePieces(system, g_combatSight, seen, &PlaceOf, &matched, nullptr, {g_addedFirst.load(), g_addedCount.load()});
     if (matched == 0) return false;
     g_combatCount.matched += matched, g_combatCount.hidden += hidden;
     if (++g_combatCount.frames == 900) {
@@ -528,7 +529,7 @@ void ShowAll(void* system) {
     std::memcpy(self + kSpaceMask, &all, 2);
 }
 
-u32 HidePieces(void* system, const Sight& sight, const std::vector<std::uint8_t>& seen, void (*sphere)(void*, u32, bool, float*), u32* matched, Probe* probe) {
+u32 HidePieces(void* system, const Sight& sight, const std::vector<std::uint8_t>& seen, void (*sphere)(void*, u32, bool, float*), u32* matched, Probe* probe, Added added) {
     u8* self = static_cast<u8*>(system);
     u16 n = 0;
     u8 *masks = nullptr, *entries = nullptr;
@@ -549,6 +550,10 @@ u32 HidePieces(void* system, const Sight& sight, const std::vector<std::uint8_t>
         std::memcpy(&piece, entries + i * 16, 2);
         std::memcpy(&flags, entries + i * 16 + 2, 2);
         std::memcpy(&handle, entries + i * 16 + 8, 4);
+        if (piece >= added.first && added.count != 0) {
+            if (piece < added.first + added.count) continue;
+            piece = u16(piece - added.count);
+        }
         if (piece >= sight.Pieces() || (handle & 0xffff) == 0xffff) continue;  // not the table's, or without a place
         float s[4];
         sphere(frustum, handle, (flags & kIsBox) != 0, s);
@@ -688,6 +693,8 @@ void SetBlocksForTest(const Blocks* blocks, std::vector<Look> looks, bool level)
     g_levelAt.store(level ? Now() : 0);
 }
 
+void SetAddedToCombat(Added added) { g_addedCount.store(0), g_addedFirst.store(added.first), g_addedCount.store(added.count); }
+
 bool HideCombatForTest(void* system, std::string (*source)(), float x, float y, float z, bool lobby, void (*place)(std::uint32_t handle, float* sphere)) {
     static void (*s_place)(std::uint32_t, float*);
     s_place = place;
@@ -738,7 +745,7 @@ void Install(void* lib, std::uint64_t bias, const std::string& root) {
     r = hook::HookImport("libr15.so", kCollect, reinterpret_cast<void*>(&DCollect), &before);
     if (!r.ok) return log::Log("fullview: large models are drawn whole: %s", r.reason.c_str());
     g_collect = before, g_draw = draw;  // g_draw is what turns the blocks on
-    r = hook::HookImport("libr15.so", kDraw, reinterpret_cast<void*>(&DDraw), &before);
+    r = hook::ChainImport("libr15.so", kDraw, reinterpret_cast<void*>(&DDraw), &before);
     if (r.ok) g_draw = before;
     else g_blocksSource[kChristmas] = g_blocksSource[kPlain] = nullptr, log::Log("fullview: large models are drawn whole: %s", r.reason.c_str());
 }

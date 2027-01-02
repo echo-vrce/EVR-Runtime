@@ -117,6 +117,12 @@ void OnComponentEvent(EventListener fn) {
 
 bool SendComponentEvent(std::uint64_t space, const void* event) {
   if (g_original[0] == nullptr || space == 0 || event == nullptr) return false;
+  if (!IsGameSpace(space)) {
+    static std::atomic<int> left{10};
+    if (left.load() > 0 && left.fetch_sub(1) > 0)
+      Log(LogLevel::Info, "[EVR.EVENT] an event for a level that is gone was not sent");
+    return false;
+  }
   Detour<0>(reinterpret_cast<void*>(space), event, 1);
   return true;
 }

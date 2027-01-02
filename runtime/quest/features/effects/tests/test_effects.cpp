@@ -13,7 +13,7 @@ namespace {
 using u8 = std::uint8_t;
 using u64 = std::uint64_t;
 
-int g_updates, g_transform, g_model;
+int g_updates, g_transform, g_model, g_unloads;
 bool g_live, g_found;
 void* g_vtable[0x1d8 / 8];
 struct {
@@ -42,10 +42,11 @@ struct Effect {
 struct Effects : testing::Test {
     Effect e;
     void SetUp() override {
-        g_updates = g_transform = g_model = 0, g_live = g_found = true, g_attachTo = nullptr;
+        g_updates = g_transform = g_model = g_unloads = 0, g_live = g_found = true, g_attachTo = nullptr;
         g_vtable[0x1d0 / 8] = reinterpret_cast<void*>(&IsLive);
         Game g;
         g.update = [](u8*, float dt) { ++g_updates; EXPECT_EQ(dt, 0.5f); };
+        g.unload = [](u8*) { ++g_unloads; return 5u; };
         g.createAttach = g.spawnAttach = &Attach;
         g.findTransform = [](void* t) { ++g_transform, Find(t); };
         g.findModel = [](void* t) { ++g_model, Find(t); };
@@ -109,6 +110,19 @@ TEST_F(Effects, AttachedOrPlacedInTheWorldIsLeftAlone) {
     EXPECT_EQ(e.At(0x350), 1u);
     node.At(0x10) = 0, g_attachTo = nullptr;
     SpawnAttach(node.b, data.b);  // the game made none
+}
+TEST_F(Effects, FreedWithoutItsScriptsLostMemory) {
+    Effect good;
+    good.At(0) = ~0ull, good.At(8) = reinterpret_cast<u64>(e.b);  // the player's crash of 2026-12-29
+    e.At(0) = reinterpret_cast<u64>(good.b);
+    EXPECT_EQ(Unload(e.b), 5u);  // the game asks for its answer
+    EXPECT_EQ(e.At(0), reinterpret_cast<u64>(good.b));
+    EXPECT_EQ(good.At(0), 0u);
+    EXPECT_EQ(g_unloads, 1);
+    e.At(0) = 0x7f0000000000;  // no memory there
+    Unload(e.b);
+    EXPECT_EQ(e.At(0), 0u);
+    EXPECT_EQ(g_unloads, 2);
 }
 TEST_F(Effects, NoneInEchoArena) {
     InArena(true);

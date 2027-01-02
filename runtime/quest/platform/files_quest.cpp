@@ -19,7 +19,9 @@
 #endif
 
 #include "evr/log_writer.h"
+#include "log/redact.h"
 #include "log/tap.h"
+#include "../../src/logs/log_trim.h"
 #include "platform/platform.h"
 
 namespace evr {
@@ -27,7 +29,7 @@ namespace {
 // Never destroyed: at exit() other threads still log, and Android ends a process that locks a destroyed mutex.
 struct Kept {
   std::mutex dirMutex, tmpMutex;
-  std::string dataDir;  // under dirMutex
+  std::string dataDir, logDir;  // under dirMutex
   std::string logPath;  // the log's own thread only
 };
 Kept& K() {
@@ -52,36 +54,55 @@ bool WriteAll(int fd, const char* p, std::size_t n) {
 }
 
 // The open log file. It stays open (opening it for every line cost two file-system calls a line) and is
-// opened again when the folder changed or the file was deleted. Past kLogMax the old file moves to evr-runtime.1.log,
-// but only at the first line of a process: the crash handler keeps its own descriptor on the file afterwards.
-constexpr off_t kLogMax = 8 * 1024 * 1024;
-int g_logFd = -1;        // the log's own thread only, as are the next two
-bool g_logFull = false;
+// opened again when the folder changed or the file was deleted. It is cut in place (logs/log_trim.h), not replaced: the crash
+// handler keeps its own descriptor on the file.
+int g_logFd = -1;             // the log's own thread only, as is the next
+std::uint64_t g_logNext = 0;  // after a cut, not again at every line
+
+void TrimLog(const std::string& path, off_t size) {
+  std::string kept;
+  g_logNext = LogThread::NowMs() + 10000;
+  if (evr_logs::Trimmed(path, static_cast<std::uint64_t>(size), &kept) && ::ftruncate(g_logFd, 0) == 0) WriteAll(g_logFd, kept.data(), kept.size());
+}
 
 int LogFile(const std::string& path) {
   struct stat st {};
   if (g_logFd >= 0 && path == K().logPath && ::fstat(g_logFd, &st) == 0 && st.st_nlink > 0) {
-    if (st.st_size < 4 * kLogMax) return g_logFd;
-    if (!g_logFull) {
-      static const char kFull[] = "(this log is full: later lines go to the Android log only)\n";
-      WriteAll(g_logFd, kFull, sizeof(kFull) - 1);
-    }
-    g_logFull = true;
-    return -1;
+    if (static_cast<std::uint64_t>(st.st_size) > evr_logs::kLogMost && LogThread::NowMs() >= g_logNext) TrimLog(path, st.st_size);
+    return g_logFd;
   }
   if (g_logFd >= 0) ::close(g_logFd);
-  if (path != K().logPath && ::stat(path.c_str(), &st) == 0 && st.st_size > kLogMax)
-    ::rename(path.c_str(), (path.substr(0, path.size() - 4) + ".1.log").c_str());
+  const bool first = path != K().logPath;
   g_logFd = ::open(path.c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
   K().logPath = path;
-  g_logFull = false;
+  if (first && g_logFd >= 0) {
+    ::unlink((path.substr(0, path.size() - 4) + ".1.log").c_str());  // where versions before 1.0.8 moved a large log
+    if (::fstat(g_logFd, &st) == 0 && st.st_size > 0) TrimLog(path, st.st_size);
+  }
   return g_logFd;
 }
 
+// In the EVR folder other apps can read the file and players send it to others, so private values are hidden there.
 void WriteLog(const char* bytes, std::size_t size, void*) {
-  const std::string dir = DataDir();
-  const int fd = dir.empty() ? -1 : LogFile(dir + "/evr-runtime.log");
-  if (fd >= 0) WriteAll(fd, bytes, size);
+  bool shared;
+  {
+    std::lock_guard<std::mutex> lock(K().dirMutex);
+    shared = !K().logDir.empty();
+  }
+  const std::string path = LogPath();
+  const int fd = path.empty() ? -1 : LogFile(path);
+  if (fd < 0) return;
+  if (!shared) {
+    WriteAll(fd, bytes, size);
+    return;
+  }
+  static std::string& part = *new std::string;  // a line may come in two pieces (the writer's ring wraps)
+  part.append(bytes, size);
+  std::string out;
+  std::size_t at = 0;
+  for (std::size_t e; (e = part.find('\n', at)) != std::string::npos; at = e + 1) out += log::Redact(part.substr(at, e - at)) + "\n";
+  part.erase(0, at);
+  WriteAll(fd, out.data(), out.size());
 }
 }  // namespace
 
@@ -95,6 +116,21 @@ void SetDataDir(const std::string& dir) {
 std::string DataDir() {
   std::lock_guard<std::mutex> lock(K().dirMutex);
   return K().dataDir;
+}
+
+bool SetLogDir(const std::string& dir) {
+  const int fd = ::open((dir + "/evr-runtime.log").c_str(), O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
+  if (fd < 0) return false;
+  ::close(fd);
+  std::lock_guard<std::mutex> lock(K().dirMutex);
+  K().logDir = dir;
+  return true;
+}
+
+std::string LogPath() {
+  std::lock_guard<std::mutex> lock(K().dirMutex);
+  const std::string& dir = K().logDir.empty() ? K().dataDir : K().logDir;
+  return dir.empty() ? "" : dir + "/evr-runtime.log";
 }
 
 // core.h's paths. On PC they hang off the folder of echovr.exe; on Quest everything the runtime writes lives under the
@@ -149,7 +185,7 @@ bool MakeDirs(const std::string& path) {
 }
 
 // evr::Log (core.h): Android's log with tag "EVR" (what lanes read through their EVR filter), plus the PC's file,
-// <data>/evr-runtime.log, once the data folder is set. Off Android (the container tests) it writes to stderr.
+// evr-runtime.log (LogPath), once a folder is set. Off Android (the container tests) it writes to stderr.
 void Log(LogLevel level, const char* format, ...) {
   char line[2048];
   va_list args;
@@ -168,7 +204,7 @@ void Log(LogLevel level, const char* format, ...) {
   std::fprintf(stderr, "EVR %s %s\n", tag, line);
 #endif
   if (const auto tap = quest::log::g_tap.load(std::memory_order_acquire)) tap(tag, line);
-  if (DataDir().empty()) return;
+  if (LogPath().empty()) return;
   timeval tv {};
   ::gettimeofday(&tv, nullptr);
   tm t {};

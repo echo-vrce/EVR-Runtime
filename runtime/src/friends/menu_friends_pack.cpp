@@ -17,6 +17,7 @@
 #include "friends/friends_panel_platform.h"
 #include "friends/menu_friends_profile.h"
 #include "friends/menu_friends_recents.h"
+#include "logs/logs.h"
 #include "social/social.h"
 
 namespace nevr_menu_friends_pack {
@@ -210,6 +211,7 @@ void OnComponentEvent(std::uint64_t space, std::uint64_t event) noexcept {
     // Ours when the panel actor sent it, or when it names one of the panel's ids (an event can be sent on the page's
     // behalf, naming the element clicked).
     const std::uint64_t owner = SenderOf(space, words[nevr_invite_choices::kEventSenderOffset / 8]);
+    if (evr_logs::OnEvent(space, event, symbol, owner)) return;
     if (owner == nevr_menu_friends_profile::kPopupActor || nevr_menu_friends_profile::IsProfileEvent(symbol)) {
       nevr_menu_friends_profile::OnPopupEvent(event, symbol);
       return;
@@ -265,6 +267,7 @@ void OnComponentEvent(std::uint64_t space, std::uint64_t event) noexcept {
 void OnFrame() {
   if (!PackageAdded() || !nevr_ui_text::Ready()) return;
   nevr_menu_friends_profile::OnFrame();
+  evr_logs::OnFrame();
   State& s = S();
   const std::uint64_t now = nevr_friends_platform::NowMs();
   const bool changed = nevr_menu_friends_recents::TakeChanged();
@@ -272,9 +275,10 @@ void OnFrame() {
   if (!dirty && !changed && now - s.lastCheckMs < kCheckIntervalMs) return;
   s.lastCheckMs = now;
   // A new canvas (the menu after a match) has its own texts and places once more.
-  const std::uint64_t canvas = nevr_friends_platform::FindPicture(kPanelActor, evr::Symbol64("friend0_avatar")).generation;
+  const std::uint64_t canvas = nevr_friends_platform::FindPicture(kPanelActor, evr::Symbol64("friend0_avatar")).menu;
   if (canvas != 0 && canvas != s.canvas) {
     if (s.canvas != 0) ForgetShown();
+    evr_logs::MenuShows();
     s.canvas = canvas;
   }
   const auto friends = evr_social::Friends();

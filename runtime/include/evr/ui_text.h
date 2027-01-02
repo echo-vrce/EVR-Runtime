@@ -54,6 +54,14 @@ int BlankFollowedUiText();
 /// Dev aid: logs the first `limit` distinct (item, text) pairs the game itself sets ([EVR.TEXT] game sets ...).
 void ProbeUiText(int limit);
 
+/// PC: whether the two below work.
+bool CanReachUiCanvas();
+/// PC: the canvas component of `actor` in `space`; *system null: none. Where the game itself uses its canvases (the game
+/// loop, a component system's update).
+void FindUiCanvas(void* space, std::uint64_t actor, void** system, std::uint32_t* handle);
+/// PC: writes a text at once, past the filters.
+void SetUiCanvasText(void* system, std::uint32_t handle, std::uint64_t item, const char* text);
+
 /// Hooks the game's text setter and registers the frame callback that drains the queue.
 bool InstallUiText();
 

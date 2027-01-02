@@ -9,8 +9,8 @@ namespace evr_sign_in {
 
 struct Platform {
   bool quest = false;
-  /// Opens kPage in the player's browser. Called on a thread of its own, for one click at a time; it may take seconds.
-  bool (*open)() = nullptr;
+  /// Opens `address` (PageAddress) in the player's browser. Called on a thread of its own, for one click at a time; it may take seconds.
+  bool (*open)(const char* address) = nullptr;
   /// Whether an event can be read; none on Quest, whose listeners get a copy of it.
   bool (*readable)(const void* at, std::size_t length) = nullptr;
 };

@@ -82,6 +82,12 @@ TEST(SignIn, TheTextsAreWhatTheGameCanDraw) {
   EXPECT_LE(lines, 4u);
 }
 
+TEST(SignIn, TheAddressHasTheCodeAndNothingElse) {
+  EXPECT_EQ(si::PageAddress("HSHD"), "https://echovrce.com/device?code=HSHD");
+  for (const char* bad : {"", "HS D", "HS&D", "HS#D", "../x", "HS\nD", "H\xC3\x89", "TOOLONGCODE"})
+    EXPECT_EQ(si::PageAddress(bad), si::kPage) << bad;
+}
+
 TEST(SignIn, OneClickOpensOnePage) {
   si::ClickGuard g;
   EXPECT_TRUE(g.Take(10));

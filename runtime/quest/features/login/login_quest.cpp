@@ -23,6 +23,7 @@
 #include "hook/hook.h"
 #include "log/log.h"
 #include "login/login.h"
+#include "login/login_watch.h"
 #include "login/sign_in.h"
 #include "login/sign_in_card.h"
 #include "social/login_key.h"
@@ -255,6 +256,42 @@ void FailedHook(std::uint8_t* game, void* user, std::uint32_t code, const char* 
     orig(game, user, code, page.c_str(), json);
 }
 
+// ---- a login that would wait for ever (login/login_watch.h) ----
+
+void* volatile g_updateParty = nullptr;
+void (*g_logIn)(void* game) = nullptr;
+void (*g_refreshProfile)(void* game) = nullptr;
+unsigned (*g_loginConnected)() = nullptr;
+
+void WatchLogin(std::uint8_t* game) {
+    using evr_login::LoginWatch;
+    static LoginWatch watch;  // this thread only
+    const std::uint64_t at = reinterpret_cast<std::uint64_t>(game);
+    std::int32_t state = 0;
+    std::uint64_t user = 0;
+    std::uint32_t flags = 0;
+    if (!SafeRead(at, &state, 4)) return;
+    if (state != LoginWatch::kLoggingIn || !SafeRead(at + P::kUserInNetGame, &user, 8) || !SafeRead(user + P::kUserFlags, &flags, 4)) {
+        watch.Step(0, 0, false, 0);
+        return;
+    }
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    const LoginWatch::Do what = watch.Step(state, flags, g_loginConnected() != 0, static_cast<std::uint64_t>(now));
+    if (what == LoginWatch::Do::kNothing) return;
+    log::Log("login: still waiting for %s (0x%x): %s", watch.MissingText(), flags,
+             what == LoginWatch::Do::kFail ? "the failure page, with RETRY" : "asking again");
+    if (what == LoginWatch::Do::kProfile) return g_refreshProfile(game);
+    // As the game's own CNSUser::LogInFailed does; with one of them set LogIn would do nothing.
+    *reinterpret_cast<std::uint32_t*>(user + P::kUserFlags) = flags & ~(LoginWatch::kBegun | LoginWatch::kSent);
+    if (what == LoginWatch::Do::kLogIn) return g_logIn(game);
+    FailedHook(game, reinterpret_cast<void*>(user), 503, "Login took too long.\nPress RETRY.", nullptr);  // json: read for code 403 only
+}
+
+void UpdatePartyHook(std::uint8_t* game) {
+    reinterpret_cast<void (*)(std::uint8_t*)>(g_updateParty)(game);
+    WatchLogin(game);
+}
+
 // ---- evr_runtime in the login ----
 
 std::uint64_t SendLoginHook(void* user, void* json) {
@@ -337,6 +374,11 @@ void Install(void* libr15, std::uint64_t bias) {
     if (!S().passwordLogin)  // the config's own query already authenticates the connection
         Hook(fn[P::kSendHandshake], reinterpret_cast<void*>(&HandshakeHook), &g_handshake, "WsHandshake");
     Hook(fn[P::kLogInFailed], reinterpret_cast<void*>(&FailedHook), &g_failed, "LogInFailed");
+    g_logIn = reinterpret_cast<void (*)(void*)>(fn[P::kLogIn]);
+    g_refreshProfile = reinterpret_cast<void (*)(void*)>(fn[P::kRefreshProfile]);
+    g_loginConnected = reinterpret_cast<unsigned (*)()>(fn[P::kLoginConnected]);
+    if (Acts() && g_failed != nullptr && g_logIn != nullptr && g_refreshProfile != nullptr && g_loginConnected != nullptr)
+        Hook(fn[P::kUpdateParty], reinterpret_cast<void*>(&UpdatePartyHook), &g_updateParty, "UpdateParty");
 }
 
 void OnProviderCreated() {

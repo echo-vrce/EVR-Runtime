@@ -1,7 +1,7 @@
 // One log function in evr-runtime.so: evr::Log (runtime/include/evr/core.h, implemented for Android in
 // platform/files_quest.cpp). This file keeps the short printf-style log::Log the hook engine and game/ call, formats
 // the line and hands it to evr::Log with the "[EVR] " prefix, so every line goes through one place: the Android log
-// (tag EVR) and <data>/evr-runtime.log once the data folder is set.
+// (tag EVR) and evr-runtime.log in the EVR folder (evr::LogPath).
 //
 // Why evr::Log is the one kept: it is the PC runtime's own interface (core.h), which the shared code to be ported
 // (cdn, resources, ...) already calls, and it also writes the PC's log file. log::Log is only a formatter in front.

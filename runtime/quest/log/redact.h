@@ -35,6 +35,21 @@ inline bool Private(const std::string& w) {
     }
     return false;
 }
+/// "login: config is there": our own lines about the login, whose first word is no name. Only at the start of a message (after
+/// its time and "[EVR]") or after "after" and "the game's", as we write them; anywhere else "login: x" may name a player.
+inline bool OwnLoginLine(const std::string& s, std::size_t i, const std::string& w) {
+    constexpr const char* kTag = "login: ";
+    if (i < 7 || s.compare(i - 7, 7, kTag) != 0) return false;
+    for (const char c : w)
+        if (!std::isalpha(static_cast<unsigned char>(c))) return false;
+    const std::string head = s.substr(0, i - 7);
+    const auto ends = [&head](const char* e) {
+        const std::size_t n = std::strlen(e);
+        return head.size() >= n && head.compare(head.size() - n, n, e) == 0;
+    };
+    return head.empty() || (head.size() > 1 && head.back() == ' ' && Digit(head[head.size() - 2])) || ends("[EVR] ") || ends("channel after ") ||
+           ends("the game's ");
+}
 }  // namespace redact_detail
 
 inline std::string Redact(const std::string& s) {
@@ -94,7 +109,7 @@ inline std::string Redact(const std::string& s) {
         const bool bearer = before == "bearer" || before == "basic";
         if (id) {
             out += "<id>";
-        } else if (((assigned && Private(before)) || bearer) && !harmless) {
+        } else if (((assigned && Private(before)) || bearer) && !harmless && !OwnLoginLine(s, i, w)) {
             while (e < s.size() && !std::isspace(static_cast<unsigned char>(s[e])) && s[e] != ',' && s[e] != ')' && s[e] != ';') ++e;
             out += "<hidden>";
         } else {

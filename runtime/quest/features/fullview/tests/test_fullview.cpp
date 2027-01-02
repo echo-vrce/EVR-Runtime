@@ -222,6 +222,26 @@ TEST(Sight, CombatsPartHasATableOfItsOwn) {
         hidden += masks[i] == 0;
     }
     EXPECT_GT(hidden, 0);
+    // two pieces of the runtime's own in the middle: those behind them keep what the table says of them
+    std::vector<std::uint16_t> plain = masks;
+    for (std::uint32_t i = 0; i < 12; ++i) {
+        const std::uint16_t piece = std::uint16_t(i < 4 ? i : i + 2);
+        std::memcpy(&entries[i * 16], &piece, 2);
+    }
+    SetAddedToCombat({4, 2});
+    masks.assign(12, 0x55);
+    EXPECT_TRUE(ask(1, true));
+    EXPECT_EQ(masks, plain);
+    const std::uint16_t own = 5;  // and its own are always drawn
+    std::memcpy(&entries[0], &own, 2);
+    masks.assign(12, 0x55);
+    EXPECT_TRUE(ask(1, true));
+    EXPECT_EQ(masks[0], 0xffff);
+    SetAddedToCombat({});
+    for (std::uint32_t i = 0; i < 12; ++i) {
+        const std::uint16_t piece = std::uint16_t(i);
+        std::memcpy(&entries[i * 16], &piece, 2);
+    }
     masks.assign(12, 0x55);
     const std::uint16_t few = 4;  // another level's
     std::memcpy(&self[0xf4], &few, 2);

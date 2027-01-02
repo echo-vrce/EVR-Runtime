@@ -33,6 +33,8 @@ struct GameOps {
     // not the known broadcaster, nothing sent.
     bool (*sendToPeer)(void* broadcaster, std::uint64_t peer, std::uint64_t symbol, const void* item,
                        std::uint64_t n) = nullptr;
+    // The game's login connection now: evr_party::LoginLine's numbers. Game-loop thread.
+    std::uint64_t (*loginPeer)() = nullptr;
     // Whether a callback's proxy is game code (libr15's executable range).
     bool (*isGameCode)(const void* fn) = nullptr;
     // The player's party id (social::AccountId), 0 = none: then no party request is made.

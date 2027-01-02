@@ -297,3 +297,9 @@ TEST_F(Regions, TheWizardOptionResourceIsRefused) {
   EXPECT_FALSE(served);
   EXPECT_EQ(out, w);
 }
+TEST(RegionsReply, ARowOfWrongTypesIsLeftOut) {
+  rg::Live live;
+  ASSERT_TRUE(rg::ReadRegions(R"([{"code":null,"total":1},{"code":"us-tx-dallas","total":2,"ping_min_ms":null},
+      {"code":"gb-london","location":"London","total":1,"ping_min_ms":20}])", &live));
+  EXPECT_EQ(live.labels.size(), 2u);  // London and AUTO
+}

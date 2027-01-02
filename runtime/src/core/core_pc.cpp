@@ -10,6 +10,7 @@
 #include <map>
 #include <mutex>
 
+#include "../logs/log_trim.h"
 #include "page_check.h"
 #include "evr/core.h"
 #include "evr/log_writer.h"
@@ -20,7 +21,32 @@ namespace {
 LogWriter g_logWriter;  // static, never freed: other threads log until the process is gone
 char g_logPath[MAX_PATH] = {};
 
+// Old days go at a run's first line, and what is too much whenever it is (logs/log_trim.h). A new file takes the old one's place, so
+// a game that ends in the middle leaves one of the two.
+void TrimLog(std::uint64_t size) {
+  std::string kept;
+  if (!evr_logs::Trimmed(g_logPath, size, &kept)) return;
+  const std::string fresh = std::string(g_logPath) + ".new";
+  HANDLE f = CreateFileA(fresh.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (f == INVALID_HANDLE_VALUE) return;
+  DWORD wrote = 0;
+  const bool ok = WriteFile(f, kept.data(), static_cast<DWORD>(kept.size()), &wrote, nullptr) && wrote == kept.size();
+  CloseHandle(f);
+  if (!ok || !MoveFileExA(fresh.c_str(), g_logPath, MOVEFILE_REPLACE_EXISTING)) DeleteFileA(fresh.c_str());  // somebody has it open
+}
+
 void WriteLog(const char* bytes, std::size_t size, void*) {
+  static bool first = true;
+  static ULONGLONG next = 0;  // after a try that did not work, not again at every line
+  WIN32_FILE_ATTRIBUTE_DATA a{};
+  if ((first || GetTickCount64() >= next) && GetFileAttributesExA(g_logPath, GetFileExInfoStandard, &a)) {
+    const std::uint64_t now = (std::uint64_t{a.nFileSizeHigh} << 32) | a.nFileSizeLow;
+    if (first || now > evr_logs::kLogMost) {
+      TrimLog(now);
+      next = GetTickCount64() + 10000;
+    }
+  }
+  first = false;
   // Opened anew for every batch: the player may delete or move the file while the game runs.
   HANDLE f = CreateFileA(g_logPath, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS,
                          FILE_ATTRIBUTE_NORMAL, nullptr);

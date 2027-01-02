@@ -32,7 +32,7 @@ namespace evr_sign_in {
 
 using Bytes = std::vector<std::uint8_t>;
 
-/// The only address the button opens. Never one from the server's text.
+/// The only page the button opens. Never an address from the server's text.
 inline constexpr const char* kPage = "https://echovrce.com/device";
 
 inline constexpr std::uint64_t kLevel = nevr_friends_level::kLevel;            // mnu_master (PC)
@@ -74,10 +74,19 @@ inline std::string LinkCode(const std::string& text) {
   return letter && code.size() >= 4 && code.size() <= 8 ? code : "";
 }
 
+/// The page with the code filled in: the player only confirms it there. The plain page for a code that is not just letters
+/// and digits, so that nothing else from a server ever gets into the address.
+inline std::string PageAddress(const std::string& code) {
+  if (code.empty() || code.size() > 8) return kPage;
+  for (const char c : code)
+    if (static_cast<unsigned char>(c) > 126 || !std::isalnum(static_cast<unsigned char>(c))) return kPage;
+  return std::string(kPage) + "?code=" + code;
+}
+
 inline std::string CodeLine(const std::string& code) { return code.empty() ? "" : "This is your code: " + code; }
 
 /// The failure's own text while the button shows the code (the game splits it on '\n').
-inline constexpr const char* kPageText = "1. Press SIGN IN\n2. Type your code\n3. Press RETRY\nOr use /link in discord";
+inline constexpr const char* kPageText = "1. Press SIGN IN\n2. Press Authorize Device\n3. Press RETRY\nOr use /link in discord";
 
 enum class Browser { kNotAsked, kOpening, kOpened, kFailed };
 
@@ -86,7 +95,7 @@ inline const char* Note(Browser b, bool quest) {
   switch (b) {
     case Browser::kNotAsked: return quest ? "Opens a website" : "Opens on your desktop";
     case Browser::kOpening: return "Opening...";
-    case Browser::kOpened: return quest ? "Type your code there" : "Look at your desktop";
+    case Browser::kOpened: return quest ? "Press Authorize Device there" : "Look at your desktop";
     case Browser::kFailed: return "Go to echovrce.com/device";
   }
   return "";

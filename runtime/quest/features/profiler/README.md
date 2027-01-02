@@ -32,7 +32,7 @@ These are rules, not proof: a compile on another thread counts in full although 
   `W` and `w` lines, every 2 s: what one frame draws (`draw_census.h`). `W` all draws and the time they took the threads that made them;
   `w L|A|I <resource> ` by model (level, a model that moves, copies; `copies` = how many of it); `w l <number>` the level's meshes one by
   one with their place. Off with `evr-nocensus`.
-- `runtime.log` ...: 4 files of 1 MB at most, a copy of the private `evr-runtime.log`, led by its last 192 KB (a crash of the run before
+- `runtime.log` ...: 4 files of 1 MB at most, a copy of `evr-runtime.log`, led by its last 192 KB (a crash of the run before
   is there). `log/redact.h` hides links, addresses, ids, tokens, codes and names.
 
 - `samples.log` ...: 4 files of 8 MB at most, about 3 MB a minute, and `maps.txt`. Every 5 ms of the game thread's own CPU time: where it

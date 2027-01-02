@@ -323,7 +323,7 @@ fn load_local_plugins(skip: &[&str]) {
         }
         // A plugin that starts threads usually hooks the engine from them. The next plugin hooking the same function
         // at the same moment can copy the stock bytes from before the first one's jump went in, and its call-through
-        // then skips that plugin for good (EDITHHud's thread cut ForceGrab out of CR15NetGame::Update, 2026-12-21).
+        // then skips that plugin for good (one plugin's thread cut another out of CR15NetGame::Update, 2026-12-21).
         // So the next plugin waits until this one's start-up threads have had their moment.
         if process_threads() > threads {
             std::thread::sleep(std::time::Duration::from_millis(300));

@@ -23,7 +23,9 @@
 
 namespace evr::quest::friends {
 
-inline constexpr std::size_t kMaxReplyBytes = 256u * 1024u;  // the friend list reply (100 friends ~ 40 KB, INFERRED)
+// The friend list reply. Atlas sends each friend's whole metadata: about 8.6 KB a friend (180034 bytes for 21, a player's log,
+// 2026-12-29). With 256 KB everyone with some 30 friends had an empty list.
+inline constexpr std::size_t kMaxReplyBytes = 4u * 1024u * 1024u;
 inline constexpr std::size_t kMaxFriends = 100;              // the request's own limit=100
 inline constexpr std::size_t kMaxAddressChars = 200;
 inline constexpr std::size_t kMaxNameChars = 64;

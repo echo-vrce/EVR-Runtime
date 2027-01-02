@@ -82,7 +82,7 @@ not compiled for Quest; a Quest port of them uses `"/"`.
 
 | Name | PC (READ) | Quest (`files_quest.cpp`) |
 |---|---|---|
-| `enum class LogLevel { Info, Warning, Error }; void Log(LogLevel level, const char* format, ...)` | `core.h:11-12`, `core_pc.cpp:42-56`: printf into 2048 bytes, appended with a time and I/W/E to `<plugins>\evr-runtime.log` | the same line to Android's log, tag `EVR` (Info/Warn/Error priority), and to `<data>/evr-runtime.log` once `SetDataDir` was called; stderr off Android |
+| `enum class LogLevel { Info, Warning, Error }; void Log(LogLevel level, const char* format, ...)` | `core.h:11-12`, `core_pc.cpp:42-56`: printf into 2048 bytes, appended with a time and I/W/E to `<plugins>\evr-runtime.log` | the same line to Android's log, tag `EVR` (Info/Warn/Error priority), and to `evr-runtime.log` in the EVR folder (`SetLogDir`, private values hidden), else in `<data>`; stderr off Android |
 
 B2's `runtime/quest/log/log.h` (`evr::quest::log::Log(fmt, ...)`) is a different function in another namespace; the two
 do not collide. Which one the runtime keeps is lane B3's call.

@@ -164,7 +164,7 @@ TEST(FriendsStandIn, MalformedAnswerHandled) {
     StandIn s;
     s.Answer(200, "{\"friends\": [ {\"state\":0, \"user\": ");
     evr_social::Roster r;
-    r.friends_.push_back({1, "keep", "keep", "", true});
+    r.friends_.push_back({1, 0, "keep", "keep", "", true});
     EXPECT_EQ(FetchRoster(s.Base(), "t", RealHttp, &r).status, FetchStatus::kMalformed);
     EXPECT_EQ(r.Count(), 1u);
     s.Answer(500, "{\"error\":\"x\"}");

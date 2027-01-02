@@ -21,6 +21,7 @@
 #include "features/login/login_quest.h"
 #include "features/settingspage/settingspage_quest.h"
 #include "features/sharpmenu/sharpmenu_quest.h"
+#include "features/framewait/framewait_quest.h"
 #include "game/game.h"
 #include "hook/hook.h"
 #include "log/log.h"
@@ -87,13 +88,15 @@ std::string DataDirBesideSelf() {
 }
 
 // Sets evr::DataDir and proves it is writable (write, read back, compare). Logs the platform line.
-void StartPlatform() {
+void StartPlatform(const std::string& root) {
+    const bool shared = evr::SetLogDir(root);
     const std::string dir = DataDirBesideSelf();
     if (dir.empty() || !evr::MakeDirs(dir)) {
         log::Log("platform FAILED: data folder '%s' cannot be made", dir.c_str());
         return;
     }
     evr::SetDataDir(dir);
+    if (!shared) log::Log("evr-runtime.log cannot be written in %s: it stays in the data folder", root.c_str());
     char probe[64];
     std::snprintf(probe, sizeof probe, "evr write-test pid %d", static_cast<int>(getpid()));
     const std::string f = dir + "/write-test";
@@ -129,7 +132,7 @@ extern "C" __attribute__((visibility("default"))) int EvrRuntimeStart(const char
     const std::string v = (version && *version) ? version : EVR_QUEST_VERSION;
     const std::string pkg = Package();
     const std::string root = Root(pkg);
-    StartPlatform();  // first: the data folder, before anything reads or writes files
+    StartPlatform(root);  // first: the log and data folders, before anything reads or writes files
     log::Log("runtime %s (build %s) started pkg=%s root=%s", v.c_str(), EVR_QUEST_VERSION, pkg.c_str(), root.c_str());
     // Kill switch: `adb shell touch <root>/evr-disable` turns every hook off with no reinstall.
     if (access((root + "/evr-disable").c_str(), F_OK) == 0) {
@@ -138,10 +141,10 @@ extern "C" __attribute__((visibility("default"))) int EvrRuntimeStart(const char
     }
     // Crash safety (lane CS1, crash/): the [EVR.CRASH] handler and the hook-read guard, one line
     // "crash log on, guard on"; with evr-off-crashlog AND evr-off-guard nothing is installed and no line is logged.
-    const std::string dataDir = DataDirBesideSelf();
+    const std::string logPath = evr::LogPath();
     log::Flush(5000);  // a full log has been moved aside before the crash handler opens the file for itself
-    crash::StartSafety(root, dataDir.empty() ? "" : dataDir + "/evr-runtime.log");
-    freeze::Start(root, dataDir.empty() ? "" : dataDir + "/evr-runtime.log");
+    crash::StartSafety(root, logPath);
+    freeze::Start(root, logPath);
     std::string why;
     const bool ok = SelfCheck(&why);
     if (ok) log::Log("hook self-check ok (%s)", why.c_str());
@@ -152,6 +155,7 @@ extern "C" __attribute__((visibility("default"))) int EvrRuntimeStart(const char
     arena::Prepare(root);
     settingspage::Prepare(root);  // before game::Start reads which content packs are wanted
     foveation::Prepare(root);
+    framewait::Prepare(root);
     sharpmenu::Prepare(root);  // before the VrApi library starts OpenXR
     gameheap::Prepare(root);
     game::Start(root);  // M2..M7 on its own thread: libr15 is not loaded yet when the loader runs
@@ -164,6 +168,7 @@ extern "C" __attribute__((visibility("default"))) void EvrRuntimeVrapiReady() {
     cdn::HookVrapi();
     settingspage::HookVrapi();
     sharpmenu::HookVrapi();
+    framewait::HookVrapi();
     foveation::HookVrapi();  // after sharpmenu's, whose imports it shares
     game::LibraryReady();
     gameheap::LibraryReady();  // this comes once more after libr15.so, before the game's thread exists

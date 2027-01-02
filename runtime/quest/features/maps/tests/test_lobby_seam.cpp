@@ -144,7 +144,7 @@ int main(int argc, char** argv) {
     const uint64_t at = reinterpret_cast<uint64_t>(packages);
     std::memcpy(g_lib + kPackages, &at, 8);
     if (mode == "config") g_files[root + "/config.json"] = "{\"maps\": false}";
-    if (mode == "deaths") g_files[root + "/evr-maps-guard.json"] = "{\"loading\":\"pack1\",\"deaths\":1,\"rules\":2}";
+    if (mode == "deaths") g_files[root + "/evr-maps-guard.json"] = "{\"loading\":\"pack1\",\"deaths\":1,\"rules\":3}";
 
     // The server: answers every ask as `mode` says.
     const int s = socket(AF_INET, SOCK_DGRAM, 0);

@@ -350,6 +350,20 @@ TEST(PartyRules, KickedOrLeftClearsParty) {
   EXPECT_FALSE(q.InParty());
 }
 
+// The game deletes its lobby right after Leave; a member still told to follow the host crashed there (Quest log, 1.0.10).
+TEST(PartyRules, NobodyToFollowWhileLeaving) {
+  Party p = Leading();
+  Feed(p, sym::kJoinNotify, Two(kParty, kAlice));
+  Feed(p, sym::kPassNotify, Two(kParty, kAlice));
+  EXPECT_FALSE(p.HostForGame());
+  ASSERT_EQ(p.Leave().size(), 1u);
+  EXPECT_TRUE(p.HostForGame());  // before the server answers
+  EXPECT_FALSE(p.IsHost());      // our own rules still know who leads
+  const std::vector<std::uint8_t> none{0};
+  Feed(p, sym::kLeaveSuccess, none);
+  EXPECT_TRUE(p.HostForGame());
+}
+
 TEST(PartyRules, DataForMembersAndParty) {
   Party p = Leading();
   Feed(p, sym::kJoinNotify, Two(kParty, kAlice));

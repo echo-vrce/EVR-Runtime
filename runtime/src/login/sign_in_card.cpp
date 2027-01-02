@@ -60,8 +60,9 @@ std::uint64_t NowMs() {
       std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
-void OpenPage() {
-  const bool ok = g_platform.open != nullptr && g_platform.open();
+void OpenPage(const std::string& address) {
+  const bool ok = g_platform.open != nullptr && g_platform.open(address.c_str());
+  // The log never has the code: players post their logs.
   evr::Log(ok ? evr::LogLevel::Info : evr::LogLevel::Warning, "[EVR.SIGNIN] %s %s", kPage, ok ? "opened in the browser" : "NOT opened");
   std::lock_guard<std::mutex> lock(g_mutex);
   g_card.SetBrowser(ok ? Browser::kOpened : Browser::kFailed);
@@ -103,15 +104,17 @@ void Event(std::uint64_t space, std::uint64_t event) {
     return;
   }
   if (symbol != kClicked) return;
+  std::string address;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_card.Visible() || !g_clicks.Take(NowMs())) return;
+    address = PageAddress(g_card.Code());
     g_card.SetBrowser(Browser::kOpening);
     g_wait = 0;
     g_look = true;
   }
   evr::Log(evr::LogLevel::Info, "[EVR.SIGNIN] SIGN IN clicked");
-  std::thread(&OpenPage).detach();
+  std::thread(&OpenPage, address).detach();
 }
 
 }  // namespace
