@@ -1,3 +1,3 @@
-1.0.14
+1.1.0
 - Quest: lobby freezes fixed
-- Mods: SUSPEND saves a replay
+- New: player volume, SEND LOGS

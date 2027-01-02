@@ -1,7 +1,35 @@
 # Changelog
 
 Every release of EVR-Runtime, newest first. "Beta" is the DevTest channel, "stable" is Main. The current stable release is
-1.0.1: everything above it is new for stable players.
+1.1.0. A beta raises the last number; when the betas go to Main, the second one goes up.
+
+## 1.1.0 stable (2027-01-02)
+
+Everything of the betas 1.0.8 to 1.0.14, in short. What stable players get that 1.0.7 did not have:
+
+**New**
+- PC and Quest: how loud each player is, on the tablet: LOBBY or PARTY, press a player, then VOLUME. Only for you, and remembered.
+- PC and Quest: SEND LOGS in the main menu. Private values such as tokens and addresses are taken out first.
+- PC and Quest: SIGN IN opens the website with your code already filled in.
+- PC and Quest: a lobby terminal in the Combat section, between the two equipment stations.
+- PC: ADD FRIEND on the tablet, as on Quest.
+- PC and Quest: a MOD tab on the tablet, for moderators only. SUSPEND saves the last 2 minutes as a replay, with the voice of the
+  suspended player only.
+
+**Fixes (PC and Quest)**
+- Voices cut out less when packets get lost or the FPS is low.
+- After a network drop of up to 60 seconds the game goes on, and parties work again without a restart.
+- Party members no longer ask for the leader's full match again and again.
+- The crash when a party member leaves, and crashes by empty or wrong values from the server.
+- Friends' stats show on the tablet again. The log keeps 3 days and 10 MB at most.
+
+**Fixes (PC)**
+- The crash in the lobby when the party changes, from the second lobby visit on.
+
+**Fixes (Quest)**
+- Freezes while a lobby loads and in Combat's part of the lobby, and the crash on leaving a lobby.
+- "Logging in" no longer lasts for ever, and the friends list shows for players with about 30 or more friends.
+- More FPS in the lobby.
 
 ## 1.0.14 beta (2027-01-01)
 
